@@ -1996,33 +1996,47 @@ static bool measurement_protocol(void)
         simulation_tool_reply(&p, "The simulation says it drained eight seconds.") == SIM_REGENERATE &&
         simulation_tool_reply(&p, "The tank drained for 8 seconds.") == SIM_NO_PROSE &&
         simulation_tool_reply(&p, "The tank drained 81.525 liters over ten seconds. The clock chimed eight seconds later.") == SIM_NARRATIVE &&
-        !physics_prose_matches(p.readings, p.reading_count, "The tank drained 18 liters over ten seconds.") &&
-        !physics_prose_matches(p.readings, p.reading_count, "The tank emptied in ten seconds.") &&
-        !physics_prose_matches(p.readings, p.reading_count, "The simulation says the tank holds 0.95924 cubic meters.") &&
-        !physics_prose_matches(p.readings, p.reading_count, "The water level is already 80% full.") &&
-        !physics_prose_matches(p.readings, p.reading_count, "The 0.62% drain coefficient lets the water flow.") &&
-        !physics_prose_matches(p.readings, p.reading_count, "The water in the tank is thinning, the flow accelerating.") &&
-        physics_prose_matches(p.readings, p.reading_count, "The tank holds about 1.91848 cubic meters.");
+        !physics_prose_matches(p.readings, p.reading_count, "The tank drained 18 liters over ten seconds.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count, "The tank emptied in ten seconds.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count, "The simulation says the tank holds 0.95924 cubic meters.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count, "The water level is already 80% full.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count, "The 0.62% drain coefficient lets the water flow.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count, "The water in the tank is thinning, the flow accelerating.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count,
+            "The water was quietly receding, flowing outward into the surrounding fields.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count, "It reached the nearby fields.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count, "The water pooled beside the shed.", false) &&
+        !physics_prose_matches(p.readings, p.reading_count,
+            "The keeper closes the valve, letting the remaining water settle in the trough.", false) &&
+        physics_prose_matches(p.readings, p.reading_count, "The water settles in the tank.", false) &&
+        physics_prose_matches(p.readings, p.reading_count, "The water flowed through the narrow outlet.", false) &&
+        physics_prose_matches(p.readings, p.reading_count, "The keeper watched the falling water level from a field.", false) &&
+        physics_prose_matches(p.readings, p.reading_count, "The water pooled across the east floor.", true) &&
+        physics_prose_matches(p.readings, p.reading_count, "The tank holds about 1.91848 cubic meters.", false);
     Text prose = {0};
     append(&prose, "Iona listens to the water rushing away.");
     physics_prose_readouts(p.readings, p.reading_count, &prose);
     ok = ok && strstr(str(&prose), "81.525 liters over 10 seconds") &&
-         physics_prose_matches(p.readings, p.reading_count, str(&prose));
+         physics_prose_matches(p.readings, p.reading_count, str(&prose), false);
+    p.tool_measurement_retry = false;
+    ok = ok && simulation_tool_reply(&p,"The water flowed out into the nearby fields.")==SIM_REGENERATE &&
+        strstr(str(&p.tool_results),"went beyond the simulator readings") &&
+        simulation_tool_reply(&p,"She watches the water level drop.")==SIM_NARRATIVE;
     free_protocol(&p);
     p = (Preview){.story = cJSON_Parse("{\"simEnabled\":true,\"nodes\":[]}")};
     ok = ok && simulation_tool_reply(&p,
          "{\"neutrino_tool\":\"acoustic\",\"min\":[0,0,0],\"max\":[6,5,4],\"source\":[1,2,2],\"listener\":[4,2,2]}") == SIM_REGENERATE &&
-         !physics_prose_matches(p.readings, p.reading_count, "The direct sound was blocked.") &&
-         !physics_prose_matches(p.readings, p.reading_count, "The first echo arrived at 20.39 ms.") &&
-         !physics_prose_matches(p.readings, p.reading_count, "Iona saw the display flash 81.525 liters and ten seconds.") &&
-         physics_prose_matches(p.readings, p.reading_count, "She remembered the earlier 81.525 liters.") &&
-         !physics_prose_matches(p.readings, p.reading_count, "The direct sound arrives at 14.57 ms and the first echo at 8.74 ms.") &&
-         physics_prose_matches(p.readings, p.reading_count, "The direct sound arrives at 8.74 ms and the first echo at 14.57 ms.");
+         !physics_prose_matches(p.readings, p.reading_count, "The direct sound was blocked.", false) &&
+         !physics_prose_matches(p.readings, p.reading_count, "The first echo arrived at 20.39 ms.", false) &&
+         !physics_prose_matches(p.readings, p.reading_count, "Iona saw the display flash 81.525 liters and ten seconds.", false) &&
+         physics_prose_matches(p.readings, p.reading_count, "She remembered the earlier 81.525 liters.", false) &&
+         !physics_prose_matches(p.readings, p.reading_count, "The direct sound arrives at 14.57 ms and the first echo at 8.74 ms.", false) &&
+         physics_prose_matches(p.readings, p.reading_count, "The direct sound arrives at 8.74 ms and the first echo at 14.57 ms.", false);
     clear(&prose);
     append(&prose, "Iona hears the bell and a soft echo.");
     physics_prose_readouts(p.readings, p.reading_count, &prose);
     ok = ok && strstr(str(&prose), "first audible wall echo arrives at 14.57 milliseconds") &&
-         physics_prose_matches(p.readings, p.reading_count, str(&prose));
+         physics_prose_matches(p.readings, p.reading_count, str(&prose), false);
     release(&prose);
     free_protocol(&p);
     p = (Preview){.story = cJSON_Parse("{\"simEnabled\":true,\"nodes\":[]}")};
@@ -2033,15 +2047,15 @@ static bool measurement_protocol(void)
         "\"blockers\":[{\"min\":[3,1,1],\"max\":[4,3,3]}]}") == SIM_REGENERATE &&
         p.reading_count == 2 && strstr(str(&p.tool_results), "Direct blocked.") &&
         physics_prose_matches(p.readings, p.reading_count,
-            "Over ten seconds the tank drained 81.525 liters, and the first echo arrived at 14.57 milliseconds.") &&
+            "Over ten seconds the tank drained 81.525 liters, and the first echo arrived at 14.57 milliseconds.", false) &&
         physics_prose_matches(p.readings, p.reading_count,
-            "The drain ran for ten seconds, and the first echo arrived after 0.01457 seconds.") &&
+            "The drain ran for ten seconds, and the first echo arrived after 0.01457 seconds.", false) &&
         !physics_prose_matches(p.readings, p.reading_count,
-            "The tank drained 18 liters over ten seconds, and the first echo arrived at 14.57 milliseconds.") &&
+            "The tank drained 18 liters over ten seconds, and the first echo arrived at 14.57 milliseconds.", false) &&
         !physics_prose_matches(p.readings, p.reading_count,
-            "The tank drained 81.525 liters over eight seconds, and the first echo arrived at 14.57 milliseconds.") &&
+            "The tank drained 81.525 liters over eight seconds, and the first echo arrived at 14.57 milliseconds.", false) &&
         !physics_prose_matches(p.readings, p.reading_count,
-            "The drain ran for ten seconds, and the direct sound reached Iona.");
+            "The drain ran for ten seconds, and the direct sound reached Iona.", false);
     free_protocol(&p);
     return ok;
 }

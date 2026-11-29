@@ -829,6 +829,14 @@ void simulation_prompt(const Preview *p, Text *system)
     if (p->reading_count)
         append(system, "\nDescribe the effect of the readings in words. Leave numbers, percentages and units "
                "to the instrument readout that will be appended. Keep drain duration, water depth and volume distinct.\n");
+    for (int i = 0; i < p->reading_count; ++i)
+        if (p->readings[i].kind == READING_FLUID) {
+            append(system,p->measured_runoff ?
+                "Use only destinations established by the runoff report.\n" :
+                "The tank reading ends at the outlet. Describe the water level, outflow at the outlet, or a character's reaction. "
+                "Leave receiving containers and every route or destination beyond the outlet unspecified.\n");
+            break;
+        }
 }
 
 static bool apply_tool(Json *story, int head, Json *state, const Json *op)
@@ -897,11 +905,12 @@ static SimulationReply check_prose(Preview *p, const char *body)
         append(&p->tool_results, "Discarded prose that broke character. Retrying in character.\n");
         return SIM_REGENERATE;
     }
-    if (physics_prose_matches(p->readings, p->reading_count, body)) return SIM_NARRATIVE;
+    if (physics_prose_matches(p->readings, p->reading_count, body, p->measured_runoff)) return SIM_NARRATIVE;
     if (p->tool_measurement_retry) return SIM_NO_PROSE;
     p->tool_measurement_retry = true;
     p->tool_prose_only = true;
-    append(&p->tool_results, "Discarded prose with a measurement that conflicted with the simulator. Retrying with the verified readings.\n");
+    append(&p->tool_results,"Discarded prose with a claim that conflicted with or went beyond the simulator readings. "
+        "Retrying with the verified readings.\n");
     return SIM_REGENERATE;
 }
 
@@ -1314,6 +1323,7 @@ static void execute_tool(Preview *p, const Json *op, const char *json, PlanBudge
             else if ((reading.kind == READING_FLUID || reading.kind == READING_ACOUSTIC) &&
                      p->reading_count < SIM_TOOL_LIMIT)
                 p->readings[p->reading_count++] = reading;
+            else if (reading.kind == READING_RUNOFF) p->measured_runoff = true;
         }
         cJSON_Delete(world);
         cJSON_Delete(state);
@@ -1410,6 +1420,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
     PhysicsReading *evidence = typed ? calloc((size_t)count, sizeof *evidence) : nullptr;
     if (typed && !evidence) abort();
     int measured = 0;
+    bool measured_runoff = false;
     bool valid = typed || (cJSON_IsObject(plan) && cJSON_GetArraySize(plan) == (continuation ? 2 : 1) &&
                  (!continuation || cJSON_IsBool(continuation)) && cJSON_IsArray(actions) && count > 0);
     PlanBudget budget = plan_budget(p->story);
@@ -1494,6 +1505,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
             valid = run_sim_read(tool,effective,scratch ? scratch : p->story,p->parent,state,&result,&reading,&cache,&detail) &&
                 !reading.unavailable;
             if (evidence) evidence[index - 1] = reading;
+            if (valid && !restricted && reading.kind == READING_RUNOFF) measured_runoff = true;
             if (reading.unavailable) {
                 append(&failure, str(&result));
                 append(&failure, str(&detail));
@@ -1557,7 +1569,8 @@ static bool execute_action_order(Preview *p, const Json *plan)
     }
     bool pending_commit = !scenario.hypothetical && pending->child;
     if (valid && typed) {
-        simulation_plan_report_view(&scenario,at(state,"physics"),evidence,index,true,pending_commit,restricted,&report);
+        simulation_plan_report_view(&scenario,at(state,"physics"),evidence,index,true,pending_commit,restricted,
+            &report,&measured_runoff);
         valid = reserve_budget(&budget, &(PhysicsCost){0}, report.len, &failure);
     }
     if (valid) {
@@ -1568,6 +1581,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
         while (accepted->child) cJSON_AddItemToArray(p->tool_requests, cJSON_DetachItemFromArray(accepted, 0));
         if (typed) cJSON_AddItemToArray(p->tool_requests, cJSON_Duplicate(plan, true));
         for (int i = 0; i < measured; ++i) p->readings[p->reading_count++] = readings[i];
+        p->measured_runoff |= measured_runoff && !restricted;
         p->unresolved_parameters = unresolved;
         p->private_simulation |= restricted;
         append(&p->tool_results, "Ordered actions executed in sequence:\n");
@@ -1593,7 +1607,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
         }
         if (typed) {
             clear(&report);
-            simulation_plan_report_view(&scenario,at(state,"physics"),evidence,index,false,false,restricted,&report);
+            simulation_plan_report_view(&scenario,at(state,"physics"),evidence,index,false,false,restricted,&report,nullptr);
             if ((double)report.len <= budget.limit[BUDGET_REPORT]) {
                 append(&p->tool_feedback, str(&report));
                 append(&p->tool_results, str(&report));

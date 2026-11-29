@@ -313,7 +313,7 @@ int simulation_plan_condition(const Json *query, const Json *settings,
 
 void simulation_plan_report_view(const SimulationPlan *plan, const Json *settings,
                             const PhysicsReading readings[], int steps, bool complete,
-                            bool pending_commit, bool compact, Text *out)
+                            bool pending_commit, bool compact, Text *out, bool *measured_runoff)
 {
     Json *report = cJSON_CreateObject(), *results = cJSON_CreateArray();
     set(report, "simulation", plan->name);
@@ -334,8 +334,12 @@ void simulation_plan_report_view(const SimulationPlan *plan, const Json *setting
             !strcmp(predicate,"signal.intelligible") || !strcmp(predicate,"traction.supports_load") ||
             !strcmp(predicate,"prop.fails");
         Json *scratch = compact ? cJSON_CreateObject() : result;
-        set(result,"result",!complete ? "SIMULATION_FAILED" : compact && !physical_outcome ?
-            "UNAUTHORIZED" : evaluate(query,settings,readings,steps,scratch));
+        const char *outcome = !complete ? "SIMULATION_FAILED" : compact && !physical_outcome ?
+            "UNAUTHORIZED" : evaluate(query,settings,readings,steps,scratch);
+        if (measured_runoff && !compact && *js(query,"target") && !strcmp(outcome,"TRUE") &&
+            (!strcmp(predicate,"fluid.pools_on") || !strcmp(predicate,"fluid.depth_exceeds")))
+            *measured_runoff = true;
+        set(result,"result",outcome);
         if (compact) cJSON_Delete(scratch);
         cJSON_AddItemToArray(results, result);
     }
@@ -349,5 +353,5 @@ void simulation_plan_report(const SimulationPlan *plan, const Json *settings,
                             const PhysicsReading readings[], int steps, bool complete,
                             bool pending_commit, Text *out)
 {
-    simulation_plan_report_view(plan,settings,readings,steps,complete,pending_commit,false,out);
+    simulation_plan_report_view(plan,settings,readings,steps,complete,pending_commit,false,out,nullptr);
 }

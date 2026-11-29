@@ -28,7 +28,7 @@ enum { SIM_TOOL_LIMIT = 12, ACOUSTIC_BLOCKERS = 16, ACOUSTIC_ROOM_PATHS = 7,
        PHYSICS_ACOUSTIC_PATHS = ACOUSTIC_ROOM_PATHS + 6 * ACOUSTIC_BLOCKERS,
        PHYSICS_RECURSIVE_ARRIVALS = 24 };
 typedef enum { READING_NONE, READING_FLUID, READING_ACOUSTIC, READING_OPTICAL, READING_FLOW,
-               READING_MASS_TRANSFER, READING_THERMAL, READING_TRACTION, READING_PROP } ReadingKind;
+               READING_MASS_TRANSFER, READING_THERMAL, READING_TRACTION, READING_PROP, READING_RUNOFF } ReadingKind;
 typedef struct {
     ReadingKind kind;
     double seconds, level_m, drained_l, remaining_l, flow_lps, initial_flow_lps;
@@ -66,7 +66,7 @@ void simulation_plan_report(const SimulationPlan *plan, const Json *settings,
                             bool pending_commit, Text *out);
 void simulation_plan_report_view(const SimulationPlan *plan, const Json *settings,
                                  const PhysicsReading readings[], int steps, bool complete,
-                                 bool pending_commit, bool compact, Text *out);
+                                 bool pending_commit, bool compact, Text *out, bool *measured_runoff);
 int physics_scene_relation(const Json *settings, const char *entity, const char *target);
 const Json *physics_scene_body(const Json *settings, const char *entity);
 bool physics_scene_spill(const Json *settings, const char *entity, const char *surface,
@@ -96,6 +96,7 @@ typedef struct {
     int narrator_requests;
     uint64_t narrator_prompt_tokens;
     bool tool_prose_only, tool_prose_retry, tool_measurement_retry;
+    bool measured_runoff;
     Inference *recall_job;
     Inference *auto_research_job;
     bool planning_research, inline_research, searched_web, definition_research;
@@ -247,7 +248,7 @@ struct PhysicsCache;
 bool physics_run_cached(const char *name, const Json *args, const Json *settings, Text *out,
                         PhysicsReading *reading, struct PhysicsCache *cache);
 bool physics_scene_edit(Json *settings, const Json *op);
-bool physics_prose_matches(const PhysicsReading *readings, int count, const char *body);
+bool physics_prose_matches(const PhysicsReading *readings, int count, const char *body, bool measured_runoff);
 void physics_prose_readouts(const PhysicsReading *readings, int count, Text *body);
 bool physics_tune(Json *settings, const Json *op);
 void physics_describe(const Json *settings, Text *out);

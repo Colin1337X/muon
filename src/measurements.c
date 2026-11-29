@@ -169,13 +169,71 @@ static MeasurementTopic seconds_topic(const char *sentence, const char *number, 
     return topic;
 }
 
-static bool sentence_matches(const PhysicsReading *readings, int count, const char *sentence)
+static bool word_list(const char *text, const char *const words[], size_t count, bool anywhere)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (anywhere ? mentions(text,words[i]) : token(text,words[i])) return true;
+    return false;
+}
+
+static bool unmeasured_runoff(const char *sentence)
+{
+    static const char *const liquid[] = {"water","liquid","stream","runoff","outflow","discharge","puddle","overflow"};
+    static const char *const movement[] = {"flow","flows","flowed","flowing","spill","spills","spilled","spilling",
+        "drains","drained","draining","pours","poured","pouring","rushes","rushed","rushing",
+        "runs","ran","running","spread","spreads","spreading","trickles","trickled","trickling"};
+    static const char *const arrival[] = {"reach","reaches","reached","reaching","pool","pools","pooled","pooling",
+        "collects","collected","collecting","soaks","soaked","soaking","floods","flooded","flooding",
+        "fills","filled","filling","wet","wetting","settle","settles","settled","settling"};
+    static const char *const surfaces[] = {"field","fields","ground","floor","ditch","ditches","garden",
+        "marsh","soil","road","river","pond","creek","grass","land","yard","gutter","basin","bucket","trough"};
+    static const char *const directions[] = {"into","onto","across","toward","towards","through",
+        "over","under","along","down","to","in","on","beside","around","beyond","outside"};
+    static const char *const local[] = {"outlet","drain","valve","tank","opening","spout","nozzle","water","level",
+        "stream","trickle","drip","stop","halt","view","sight"};
+    static const char *const articles[] = {"a","an","the","its"};
+    if (!word_list(sentence,liquid,sizeof liquid/sizeof *liquid,true) && !mentions(sentence,"it")) return false;
+    for (const char *verb = sentence; *verb; ++verb) {
+        if (!isalpha((unsigned char)*verb) || (verb>sentence && isalnum((unsigned char)verb[-1]))) continue;
+        const bool arriving = word_list(verb,arrival,sizeof arrival/sizeof *arrival,false);
+        if (!arriving && !word_list(verb,movement,sizeof movement/sizeof *movement,false)) continue;
+        const char *cursor = verb + strcspn(verb," \t,;:()");
+        for (int gap = 0; gap < 7 && *cursor; ++gap) {
+            cursor = space(cursor);
+            if (!isalpha((unsigned char)*cursor) || token(cursor,"as") || token(cursor,"while") ||
+                token(cursor,"and") || token(cursor,"but")) break;
+            if (word_list(cursor,directions,sizeof directions/sizeof *directions,false)) {
+                const char *target = space(cursor + strcspn(cursor," \t,;:()"));
+                if (word_list(target,articles,sizeof articles/sizeof *articles,false))
+                    target = space(target + strcspn(target," \t,;:()"));
+                double value, rounding;
+                const char *end;
+                if (quantity(target,&value,&rounding,&end) && measurement_unit(end)==SECONDS) break;
+                if (!isalpha((unsigned char)*target)) break;
+                bool inside = false;
+                for (int i = 0; i < 3 && isalpha((unsigned char)*target); ++i) {
+                    if (word_list(target,surfaces,sizeof surfaces/sizeof *surfaces,false)) break;
+                    if (word_list(target,local,sizeof local/sizeof *local,false)) { inside = true; break; }
+                    target = space(target + strcspn(target," \t,;:()"));
+                }
+                if (!inside) return true;
+                break;
+            }
+            if (arriving && word_list(cursor,surfaces,sizeof surfaces/sizeof *surfaces,false)) return true;
+            cursor += strcspn(cursor," \t,;:()");
+        }
+    }
+    return false;
+}
+
+static bool sentence_matches(const PhysicsReading *readings, int count, const char *sentence, bool measured_runoff)
 {
     bool has_fluid = false, has_acoustic = false;
     for (int i = 0; i < count; ++i) {
         has_fluid |= readings[i].kind == READING_FLUID;
         has_acoustic |= readings[i].kind == READING_ACOUSTIC;
     }
+    if (has_fluid && !measured_runoff && unmeasured_runoff(sentence)) return false;
     const bool fluid = strstr(sentence, "drain") || strstr(sentence, "tank") ||
         strstr(sentence, "outlet") || strstr(sentence, "water level") || strstr(sentence, "flow") ||
         strstr(sentence, "simulation") || strstr(sentence, "took") || strstr(sentence, "elapsed");
@@ -288,7 +346,7 @@ static bool sentence_matches(const PhysicsReading *readings, int count, const ch
     return true;
 }
 
-bool physics_prose_matches(const PhysicsReading *readings, int count, const char *body)
+bool physics_prose_matches(const PhysicsReading *readings, int count, const char *body, bool measured_runoff)
 {
     if (!count) return true;
     Text sentence = {0};
@@ -296,7 +354,7 @@ bool physics_prose_matches(const PhysicsReading *readings, int count, const char
     for (const char *p = body; ok; ++p) {
         if (!*p || *p == '\n' || *p == '!' || *p == '?' ||
             (*p == '.' && !isdigit((unsigned char)p[1]))) {
-            ok = sentence_matches(readings, count, str(&sentence));
+            ok = sentence_matches(readings, count, str(&sentence), measured_runoff);
             clear(&sentence);
             if (!*p) break;
         } else {

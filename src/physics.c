@@ -1699,6 +1699,7 @@ static bool scene_query(const char *tool, const Json *args, const Json *settings
         bool found = puddles ? runoff_evidence(room, &bounds, entity, surface, evidence, &litres, &depth) :
             spill_evidence(room, entity, surface, evidence, &litres);
         if (found) {
+            if (puddles && reading && *surface && litres>0) reading->kind = READING_RUNOFF;
             if (!puddles) put(evidence, "selected_l", cJSON_CreateNumber(litres));
             char *json = cJSON_PrintUnformatted(evidence);
             if (json) append(out, json);
@@ -1848,7 +1849,7 @@ static bool fluid(const Json *args, const Json *settings, Text *out, PhysicsRead
     const double level = remaining * remaining;
     const double drained = (height - level) * tank * 1000, flow = rate * remaining * 1000;
     format(out, "Tank drain estimate: final level %.5g m, drained %.5g L, final flow %.5g L/s. "
-           "Elapsed drainage interval: %.9g seconds.", level, drained, flow, seconds);
+           "Elapsed drainage interval: %.9g seconds. This estimate ends at the outlet.", level, drained, flow, seconds);
     if (reading) *reading = (PhysicsReading){.kind = READING_FLUID, .seconds = seconds,
         .level_m = level, .drained_l = drained, .remaining_l = level * tank * 1000, .flow_lps = flow,
         .initial_flow_lps = rate * sqrt(height) * 1000};
