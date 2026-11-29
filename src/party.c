@@ -157,6 +157,10 @@ static void synchronize(App *a)
     cJSON_Delete(p->draft); p->draft = nullptr;
     clear(&p->control_story); append(&p->control_story,id);
     clear(&p->premise); clear(&p->references);
+    clear(&p->draft_direction);
+    p->draft_state=DRAFT_IDLE;
+    p->draft_batches=0;
+    p->draft_failures=0;
     p->selected = p->steps = p->party_size = p->room_count = p->draft_page = p->wave = 0;
     p->event_count = p->event_next = 0;
     p->event_mode = p->wake = false;
@@ -376,6 +380,11 @@ static bool target_met(const PhaseMenu *p)
         (!p->party_size || actors==p->party_size);
 }
 
+static bool exact_targets(const PhaseMenu *p)
+{
+    return p->room_count>0 || p->party_size>0;
+}
+
 static void draft_page_option(App *a, const char *label, int page)
 {
     char command[64];
@@ -387,18 +396,30 @@ static void bootstrap_menu(App *a)
 {
     PhaseMenu *p = &a->phase;
     menu(a,"World bootstrap");
-    format(&a->info,"Premise: %s\nReference: %s\n",str(&p->premise),str(&p->references));
-    if (p->room_count) format(&a->info,"Room target: %d\n",p->room_count);
-    else append(&a->info,"Room target: automatic\n");
-    if (p->party_size) format(&a->info,"Character target: %d\n",p->party_size);
-    else append(&a->info,"Character target: automatic\n");
-    option(a,"Edit premise","/bootstrap premise ",true);
-    option(a,"Set reference notes","/bootstrap reference ",true);
-    option(a,"Set room count (auto or a number)","/bootstrap rooms ",true);
-    option(a,"Set party size (auto or a number)","/bootstrap party ",true);
-    option(a,"Generate a draft","/bootstrap generate",false);
+    const int rooms=draft_count(p->draft,"rooms"), actors=draft_count(p->draft,"characters");
+    if (p->room_count) format(&a->info,"Rooms: %d / %d\n",rooms,p->room_count);
+    else format(&a->info,"Rooms: %d (automatic target)\n",rooms);
+    if (p->party_size) format(&a->info,"Controllable characters: %d / %d\n",actors,p->party_size);
+    else format(&a->info,"Controllable characters: %d (automatic target)\n",actors);
+    const char *progress=p->draft_state==DRAFT_PAUSED ? (p->job ? "Pausing after this batch" : "Paused") :
+        p->draft_state==DRAFT_FILLING || p->job ? "Generating" :
+        target_met(p) ? "Ready to review" : "Waiting";
+    format(&a->info,"%s · %zu valid %s\nPremise: %s\nReference: %s\n",
+        progress,p->draft_batches,p->draft_batches==1 ? "batch" : "batches",str(&p->premise),str(&p->references));
+    const bool busy=p->job || p->draft_state==DRAFT_FILLING;
+    if (p->draft_state==DRAFT_FILLING) option(a,"Pause after this batch","/bootstrap pause",false);
+    else if (p->draft_state==DRAFT_PAUSED || (p->draft && exact_targets(p) && !target_met(p)))
+        option(a,"Resume generation","/bootstrap resume",false);
+    if (busy || p->draft_state==DRAFT_PAUSED || p->draft)
+        option(a,"Discard this draft","/bootstrap discard",false);
+    if (!busy) {
+        option(a,"Edit premise","/bootstrap premise ",true);
+        option(a,"Set reference notes","/bootstrap reference ",true);
+        option(a,"Set room count (auto or a number)","/bootstrap rooms ",true);
+        option(a,"Set party size (auto or a number)","/bootstrap party ",true);
+        option(a,"Generate a draft","/bootstrap generate",false);
+    }
     if (p->draft) {
-        const int rooms=draft_count(p->draft,"rooms"), actors=draft_count(p->draft,"characters");
         const int links=draft_count(p->draft,"links");
         const size_t total=(size_t)rooms+(size_t)actors+(size_t)links, page=(size_t)p->draft_page;
         const size_t first=page*DRAFT_PAGE_SIZE, last=first+DRAFT_PAGE_SIZE;
@@ -418,10 +439,23 @@ static void bootstrap_menu(App *a)
         }
         if (page) draft_page_option(a,"Previous draft page",p->draft_page);
         if (last<total) draft_page_option(a,"Next draft page",p->draft_page+2);
-        option(a,"Extend this draft","/bootstrap extend",false);
-        if (target_met(p)) option(a,"Accept this draft","/bootstrap accept",false);
-        option(a,"Discard this draft","/bootstrap discard",false);
+        if (!busy) {
+            option(a,"Extend this draft","/bootstrap extend",false);
+            if (target_met(p)) option(a,"Accept this draft","/bootstrap accept",false);
+        }
     }
+}
+
+static void refresh_bootstrap(App *a)
+{
+    if (!a->view_panel || !a->phase.menu || strcmp(a->info_title,"World bootstrap")) return;
+    const Focus focus=a->focus;
+    const int scroll=a->panel_scroll, cursor=a->phase.cursor;
+    bootstrap_menu(a);
+    a->focus=focus;
+    a->panel_scroll=scroll;
+    const int count=cJSON_GetArraySize(a->phase.menu);
+    if (count) a->phase.cursor=cursor<count ? cursor : count-1;
 }
 
 static bool fields(const Json *value, const char *const keys[], size_t length)
@@ -526,11 +560,12 @@ static void generate_draft(App *a, const char *direction)
         "\"links\":[],\"characters\":[{\"name\":\"Sam\",\"room\":\"Studio\",\"description\":\"A designer.\"}]}");
     Text details={0};
     format(&details,"Premise: %s\nReference notes: %s",str(&p->premise),str(&p->references));
-    const int rooms=p->room_count ? p->room_count-draft_count(p->draft,"rooms") : -1;
-    const int characters=p->party_size ? p->party_size-draft_count(p->draft,"characters") : -1;
+    const int automatic=p->draft && p->draft_state==DRAFT_FILLING ? 0 : -1;
+    const int rooms=p->room_count ? p->room_count-draft_count(p->draft,"rooms") : automatic;
+    const int characters=p->party_size ? p->party_size-draft_count(p->draft,"characters") : automatic;
     /* Keep the requested response small for providers with short outputs. The
        aggregate validator also accepts larger complete batches. */
-    int batch=4;
+    int batch=p->draft_failures ? 2 : 4;
     draft_target(&details,rooms,&batch,"rooms");
     draft_target(&details,characters,&batch,"controllable characters");
     if (p->draft) {
@@ -539,14 +574,29 @@ static void generate_draft(App *a, const char *direction)
         draft_hint(&details,p->draft,"rooms");
         draft_hint(&details,p->draft,"characters");
     } else append(&details,"\nFor a new world, provide at least one room.");
+    if (p->draft_failures) append(&details,"\nThe previous batch could not be added. Check for duplicate names, "
+        "unknown rooms, and additions that exceed the requested counts.");
     if (*direction) format(&details,"\nExtend in this direction: %s",direction);
     message(messages,"user",str(&details));
     clear(&p->output); clear(&p->thinking); clear(&p->error);
-    p->draft_base=party_revision(a->story);
     p->cancelled=false;
     p->job=app_inference(a,"narrator-bootstrap",messages);
-    app_status(a,p->job ? "Generating a world draft" : "Inference gateway unavailable.");
+    if (p->job) app_status(a,"Generating a world draft");
+    else {
+        if (p->draft_state==DRAFT_FILLING) p->draft_state=DRAFT_PAUSED;
+        app_status(a,"Inference gateway unavailable.");
+    }
     release(&details); cJSON_Delete(messages);
+}
+
+static void reset_draft(PhaseMenu *p)
+{
+    cJSON_Delete(p->draft); p->draft=nullptr;
+    p->draft_page=0;
+    p->draft_state=DRAFT_IDLE;
+    p->draft_batches=0;
+    p->draft_failures=0;
+    clear(&p->draft_direction);
 }
 
 static void bootstrap_command(App *a, const char *arg)
@@ -555,8 +605,25 @@ static void bootstrap_command(App *a, const char *arg)
     if (!*arg) { bootstrap_menu(a); return; }
     if (!strcmp(arg,"discard")) {
         if (p->job) { p->cancelled=true; inference_cancel(p->job); }
-        cJSON_Delete(p->draft); p->draft=nullptr;
-        p->draft_page=0;
+        reset_draft(p);
+        app_status(a,"World draft discarded.");
+    } else if (!strcmp(arg,"pause")) {
+        if (p->draft_state!=DRAFT_FILLING) { app_status(a,"No automatic draft generation is running."); return; }
+        p->draft_state=DRAFT_PAUSED;
+        app_status(a,p->job ? "Pausing after the current draft batch." : "Draft generation paused.");
+    } else if (!strcmp(arg,"resume") || !strncmp(arg,"resume ",7)) {
+        const char *direction=spaces(arg+6);
+        if (strlen(direction)>2000) { app_status(a,"Use at most 2,000 bytes of direction."); return; }
+        if (!(p->draft_state==DRAFT_PAUSED || (p->draft && exact_targets(p) && !target_met(p) && !p->job))) {
+            app_status(a,"No incomplete draft is ready to resume."); return;
+        }
+        if (!same_revision(p->draft_base,party_revision(a->story))) {
+            app_status(a,"The story changed after this draft. Generate a new draft for the current branch."); return;
+        }
+        if (*direction) { clear(&p->draft_direction); append(&p->draft_direction,direction); }
+        p->draft_failures=0;
+        p->draft_state=DRAFT_FILLING;
+        app_status(a,"Draft generation resumed.");
     } else if (!strncmp(arg,"page ",5) && p->draft) {
         const int page=bounded_number(arg+5,INT_MAX);
         const size_t total=(size_t)draft_count(p->draft,"rooms")+(size_t)draft_count(p->draft,"characters")+
@@ -565,7 +632,7 @@ static void bootstrap_command(App *a, const char *arg)
             app_status(a,"Choose an existing draft page."); return;
         }
         p->draft_page=page-1;
-    } else if (p->job || p->wave_size || a->preview.open || preview_busy(&a->preview)) {
+    } else if (p->job || p->draft_state==DRAFT_FILLING || p->wave_size || a->preview.open || preview_busy(&a->preview)) {
         app_status(a,"Finish the current inference before editing this draft."); return;
     } else if (p->draft && (!strcmp(arg,"accept") || !strcmp(arg,"extend") || !strncmp(arg,"extend ",7)) &&
                !same_revision(p->draft_base,party_revision(a->story))) {
@@ -576,8 +643,7 @@ static void bootstrap_command(App *a, const char *arg)
         if (strlen(input)>2000) { app_status(a,"Use at most 2,000 bytes of notes."); return; }
         Text *field=premise ? &p->premise : &p->references;
         clear(field); append(field,input);
-        cJSON_Delete(p->draft); p->draft=nullptr;
-        p->draft_page=0;
+        reset_draft(p);
     } else if (!strncmp(arg,"party ",6) || !strncmp(arg,"rooms ",6)) {
         const bool rooms=arg[0]=='r';
         const bool automatic=!strcmp(arg+6,"auto") || !strcmp(arg+6,"unlimited");
@@ -587,20 +653,19 @@ static void bootstrap_command(App *a, const char *arg)
             app_status(a,"That target is smaller than the current draft."); return;
         }
         *(rooms ? &p->room_count : &p->party_size)=count;
+        if (target_met(p)) p->draft_state=DRAFT_IDLE;
     } else if (!strcmp(arg,"generate")) {
         if (!p->premise.len) { app_status(a,"Set the premise first."); return; }
-        cJSON_Delete(p->draft); p->draft=nullptr;
-        p->draft_page=0;
-        bootstrap_menu(a);
+        reset_draft(p);
+        p->draft_base=party_revision(a->story);
+        if (exact_targets(p)) p->draft_state=DRAFT_FILLING;
         generate_draft(a,"");
-        return;
     } else if ((!strcmp(arg,"extend") || !strncmp(arg,"extend ",7)) && p->draft) {
         const char *direction=spaces(arg+6);
         if (strlen(direction)>2000) { app_status(a,"Use at most 2,000 bytes of direction."); return; }
         generate_draft(a,direction);
-        return;
     } else if (!strcmp(arg,"accept") && p->draft) {
-        if (!target_met(p)) { app_status(a,"Extend the draft to reach the requested counts before accepting."); return; }
+        if (!target_met(p)) { app_status(a,"Reach the requested counts before accepting the draft."); return; }
         const int head=p->draft_base.head;
         Json *staged=world_bootstrap_events(a->story,head,p->draft);
         if (staged) {
@@ -617,8 +682,7 @@ static void bootstrap_command(App *a, const char *arg)
             cJSON_AddItemToArray(runs,record);
             a->ws.dirty=true;
             app_status(a,"World draft accepted.");
-            cJSON_Delete(p->draft); p->draft=nullptr;
-            p->draft_page=0;
+            reset_draft(p);
         } else app_status(a,"The draft was rejected. No world changes were accepted.");
         cJSON_Delete(staged);
     } else {
@@ -833,25 +897,47 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
     PhaseMenu *p=&a->phase;
     if (!inference_read(p->job,&p->output,&p->thinking,&p->error)) return false;
     inference_free(p->job); p->job=nullptr;
-    const bool rejected=p->cancelled || !same_revision(p->draft_base,revision) || p->error.len || !available;
+    const bool obsolete=!same_revision(p->draft_base,revision);
+    const bool failed=p->error.len>0;
+    const bool rejected=p->cancelled || obsolete || failed || !available;
     Json *result=rejected ? nullptr : proposal(&p->output);
     release(&p->output); release(&p->thinking); release(&p->error);
-    if (rejected) {
-        app_status(a,"Phase III.1 request discarded before commit."); return true;
+    if (p->cancelled) { refresh_bootstrap(a); return true; }
+    if (obsolete || !available) {
+        if (p->draft_state==DRAFT_FILLING) p->draft_state=DRAFT_PAUSED;
+        app_status(a,obsolete ? "The story changed after this draft." : "Draft generation paused during another operation.");
+        refresh_bootstrap(a);
+        return true;
     }
     Json *combined=draft_shape(result) ? merge_drafts(p->draft,result) : nullptr;
-    const bool fits=combined && (!p->room_count || draft_count(combined,"rooms")<=p->room_count) &&
+    const bool advances=(!p->draft && !p->room_count && draft_count(result,"rooms")>0) ||
+                        (p->room_count>0 && draft_count(result,"rooms")>0) ||
+                        (p->party_size>0 && draft_count(result,"characters")>0);
+    const bool fits=combined && (p->draft_state!=DRAFT_FILLING || advances) &&
+        (!p->room_count || draft_count(combined,"rooms")<=p->room_count) &&
         (!p->party_size || draft_count(combined,"characters")<=p->party_size);
     Json *staged=fits ? world_bootstrap_events(a->story,p->draft_base.head,combined) : nullptr;
     cJSON_Delete(combined);
     if (staged && staged->child) {
         keep_draft(p,result); result=nullptr;
-        bootstrap_menu(a);
-        app_status(a,target_met(p) ? "Review the world draft before accepting it." :
-                   "Review the world draft. Extend it to reach the requested counts.");
-    } else app_status(a,"The provider returned an invalid world draft.");
+        ++p->draft_batches;
+        p->draft_failures=0;
+        if (target_met(p)) {
+            p->draft_state=DRAFT_IDLE;
+            app_status(a,"Review the world draft before accepting it.");
+        } else if (p->draft_state==DRAFT_PAUSED) app_status(a,"Draft generation paused.");
+        else if (p->draft_state==DRAFT_FILLING) app_status(a,"Continuing world draft generation.");
+        else app_status(a,"Review the world draft. Resume generation to reach the requested counts.");
+    } else if (p->draft_state==DRAFT_FILLING && ++p->draft_failures<2) {
+        app_status(a,"Draft batch made no progress. Retrying.");
+    } else {
+        if (p->draft_state==DRAFT_FILLING) p->draft_state=DRAFT_PAUSED;
+        app_status(a,failed ? "The provider did not complete the draft batch." :
+                   "The provider returned an invalid world draft.");
+    }
     cJSON_Delete(staged);
     cJSON_Delete(result);
+    refresh_bootstrap(a);
     return true;
 }
 
@@ -874,7 +960,7 @@ static void queue_event(App *a, const Json *party)
 bool phase_tick(App *a)
 {
     PhaseMenu *p=&a->phase;
-    if (!p->job && !p->wave_size && !(p->event_mode && p->running)) return false;
+    if (!p->job && p->draft_state!=DRAFT_FILLING && !p->wave_size && !(p->event_mode && p->running)) return false;
     synchronize(a);
     const PartyRevision revision=party_revision(a->story);
     const bool available=a->roleplay && a->story && !a->session.open && !a->preview.open &&
@@ -885,6 +971,15 @@ bool phase_tick(App *a)
     }
     if (p->job) return tick_bootstrap(a,revision,available);
     if (p->wave_size) return tick_wave(a,revision,available);
+    if (p->draft_state==DRAFT_FILLING) {
+        if (!available) return false;
+        if (!same_revision(p->draft_base,revision)) {
+            p->draft_state=DRAFT_PAUSED;
+            app_status(a,"The story changed after this draft.");
+        } else generate_draft(a,str(&p->draft_direction));
+        refresh_bootstrap(a);
+        return true;
+    }
     if (!available || !p->event_mode || !p->running || (!p->wake && p->event_next==p->event_count)) return false;
     Json *party=world_party(a->story,revision.head);
     if (p->wake) {
@@ -922,4 +1017,5 @@ void phase_close(App *a)
     cJSON_Delete(p->menu); cJSON_Delete(p->running); cJSON_Delete(p->draft);
     release(&p->control_story); release(&p->output); release(&p->thinking);
     release(&p->error); release(&p->premise); release(&p->references);
+    release(&p->draft_direction);
 }

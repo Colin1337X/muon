@@ -6,6 +6,9 @@
 | --- | --- |
 | `/bootstrap` | Opens the world setup panel. Set a premise and optional reference notes, then generate and review a draft. |
 | `/bootstrap rooms auto\|N` and `/bootstrap party auto\|N` | Let the model choose the counts or set exact targets for new rooms and controllable characters. An exact target may take several replies. |
+| `/bootstrap generate` | Starts a new draft and requests batches automatically until the exact targets are met. The panel shows counts and completed batches. |
+| `/bootstrap pause` | Finishes the current batch and waits before requesting the next one. |
+| `/bootstrap resume [direction]` | Continues an incomplete draft, with optional guidance for following batches. |
 | `/bootstrap extend [direction]` | Ask for another batch of rooms, links, or characters and add it to the current draft. |
 | `/bootstrap page N` | Review another page of the current draft. |
 | `/party` and `/autopilot` | Open the party panel. Select a character to configure their objective, preset, and action budget. |
@@ -22,7 +25,11 @@ Terminal panels use ↑ and ↓ to select, Enter to activate, and Escape to clos
 
 ## Bootstrap and placement
 
-Bootstrap sends the user's premise and optional reference notes to the configured inference provider. Rooms, controllable characters, and links have no fixed draft count limit. The provider's output limit determines how much it can return in one reply. Use **Extend this draft** or `/bootstrap extend` to build a larger draft across replies. The preview is paginated, and exact targets must be met before acceptance. Update remote gateways alongside clients so they can serve the bootstrap inference route.
+Bootstrap sends the user's premise and optional reference notes to the configured inference provider. Rooms, controllable characters, and links have no fixed draft count limit. With a numeric room or character target, **Generate a draft** requests additional batches automatically. The panel shows current counts and the number of valid batches. Pause lets the active batch finish and keeps everything validated so far. Resume picks up from those counts. After a failed or non-progressing batch, bootstrap requests a smaller batch. Two consecutive failures pause generation so you can adjust the guidance and resume.
+
+With both targets set to `auto`, **Generate a draft** requests one batch. Use **Extend this draft** or `/bootstrap extend` for another batch in any mode. The preview is paginated, and exact targets must be met before acceptance. Update remote gateways alongside clients so they can serve the bootstrap inference route.
+
+With the gateway's llama.cpp slot routing enabled (`NEUTRINO_LLAMA_SLOTS=1`), bootstrap limits model reasoning to 256 tokens per reply so the model has room to finish the draft JSON.
 
 Each extension is validated against the earlier draft and the story. Duplicate room or character names and invalid references reject the batch while preserving the previous draft. Accepting validates the combined draft against the same story revision and records the entire draft at a single branch anchor. Accepted bootstrap runs keep the original premise and supplied reference notes.
 

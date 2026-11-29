@@ -335,6 +335,8 @@ static char *request_body(const char *model, const Json *messages, RequestOption
         put(body, "cache_prompt", cJSON_CreateTrue());
     }
     if (options.max_tokens > 0) integer(body, "max_tokens", options.max_tokens);
+    if (options.reasoning_budget_tokens > 0)
+        integer(body, "reasoning_budget_tokens", options.reasoning_budget_tokens);
     if (options.json_schema) {
         Json *format = cJSON_CreateObject();
         Json *wrapper = cJSON_CreateObject();

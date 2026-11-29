@@ -122,7 +122,7 @@ Inference *session_request(const char *url, const char *path, const char *passwo
                            const Json *settings);
 enum { NEUTRINO_GATEWAY_MESSAGE_LIMIT = 512 };
 typedef struct {
-    int slot, max_tokens, timeout_ms;
+    int slot, max_tokens, timeout_ms, reasoning_budget_tokens;
     const char *json_schema;
     bool include_usage;
 } RequestOptions;

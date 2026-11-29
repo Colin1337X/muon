@@ -158,14 +158,19 @@ typedef struct {
 
 enum { PARTY_PLANNERS = 2, PARTY_SESSION_STEPS = 24 };
 
+typedef enum { DRAFT_IDLE, DRAFT_FILLING, DRAFT_PAUSED } DraftState;
+
 typedef struct {
     Json *menu, *running, *draft;
     Inference *job;
-    Text control_story, output, thinking, error, premise, references;
+    Text control_story, output, thinking, error, premise, references, draft_direction;
     PartyRevision draft_base, observed, wave_base;
     PartyPlan plans[PARTY_PLANNERS];
     int event_actors[PARTY_SESSION_STEPS], event_count, event_next;
     int selected, cursor, steps, party_size, room_count, draft_page, wave_size, next_commit, wave, committed, planned_head;
+    DraftState draft_state;
+    size_t draft_batches;
+    int draft_failures;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
 

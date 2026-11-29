@@ -80,6 +80,7 @@ static bool route_for(const Provider *provider, const char *name, Route *route)
     if (!strcmp(name, "narrator-bootstrap") ||
         (!strncmp(name, "narrator-bootstrap/", 19) && !strcmp(name + 19, route->model))) {
         route->options.max_tokens = 3072;
+        if (slots) route->options.reasoning_budget_tokens = 256;
         return *route->model != 0;
     }
     if (!strcmp(name, "narrator-acoustic") ||
