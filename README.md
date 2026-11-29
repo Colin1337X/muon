@@ -54,7 +54,7 @@ To host a persistent workspace, start the gateway as described below and run `ne
 
 ### GitHub release builds
 
-Push a new `vMAJOR.MINOR.PATCH` or `build-NNN` tag from a commit that contains the release workflow. The workflow runs CTest and a demo smoke check on Windows x64, Linux x64 and ARM64, and macOS Intel and Apple Silicon. After every build passes, GitHub publishes the five archives and `SHA256SUMS.txt` on the tagged release. A tag such as `v0.16.0-rc.1` publishes as a prerelease.
+Push a new `vMAJOR.MINOR.PATCH` tag from a commit that contains the release workflow. The workflow runs CTest and a demo smoke check on Windows x64, Linux x64 and ARM64, and macOS Intel and Apple Silicon. After every build passes, GitHub publishes the five archives and `SHA256SUMS.txt` on the tagged release. A tag such as `v0.21.0-rc.1` publishes as a prerelease.
 
 For a build without publishing, run the **Release packages** workflow manually from the Actions tab and download its `release-packages-and-checksums` artifact. The Windows ZIP bundles libcurl. The Linux archives use system libcurl and, starting with `v0.20.4`, libcrypto on a glibc distribution. The macOS archives target macOS 15 or later.
 
