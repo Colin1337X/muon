@@ -145,11 +145,28 @@ static inline bool preview_busy(const Preview *preview)
     return preview->recall_job != nullptr || preview->auto_research_job != nullptr || preview->active > 0;
 }
 typedef struct {
+    int head;
+    uintptr_t world, simulation, knowledge;
+} PartyRevision;
+
+typedef struct {
+    Inference *job;
+    Text output, thinking, error;
+    int actor, profile_revision;
+    bool cancelled;
+} PartyPlan;
+
+enum { PARTY_PLANNERS = 2, PARTY_SESSION_STEPS = 24 };
+
+typedef struct {
     Json *menu, *running, *draft;
     Inference *job;
-    Text story_id, control_story, output, thinking, error, premise, references;
-    int selected, actor, cursor, head, revision, sim_revision, profile_revision, steps, party_size;
-    bool cancelled, bootstrap;
+    Text control_story, output, thinking, error, premise, references;
+    PartyRevision draft_base, observed, wave_base;
+    PartyPlan plans[PARTY_PLANNERS];
+    int event_actors[PARTY_SESSION_STEPS], event_count, event_next;
+    int selected, cursor, steps, party_size, wave_size, next_commit, wave, committed, planned_head;
+    bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
 
 typedef struct {
@@ -248,6 +265,7 @@ bool world_has_room(const Json *story, int head, const char *name);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_manual_allowed(App *a);
 bool phase_tick(App *a);
+Json *phase_status(const App *a);
 void phase_close(App *a);
 Json *world_local_cast(const Json *story, int head);
 void world_context(const Json *story, int head, Text *out);

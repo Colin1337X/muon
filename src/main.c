@@ -120,7 +120,7 @@ const Command commands[] = {
     {"unpin", " source ID", "Restore default source inclusion"},
     {"premise", " text", "Set the current scene's premise"},
     {"control", " [NAME|all|name | value]", "Reclaim a party member or set a manuscript control"},
-    {"autopilot", " [NAME|step]", "Configure autonomous party members or advance one action"},
+    {"autopilot", " [NAME|step|mode event|mode step]", "Configure autonomous party members and scheduling"},
     {"switch", " [NAME]", "Choose a party perspective"},
     {"bootstrap", " [generate|accept]", "Configure and preview a generated world"},
     {"place", " ITEM [in|on|under|beside] PLACE", "Place an item relative to a nearby target"},
@@ -3024,7 +3024,7 @@ static void rebind_workspace(App *a)
 
 static bool session_busy(const App *a)
 {
-    return a->editing || a->phase.job || a->preview.open || preview_busy(&a->preview) ||
+    return a->editing || a->phase.job || a->phase.wave_size || a->preview.open || preview_busy(&a->preview) ||
            a->memory.job || a->research_job || a->provider_job;
 }
 
@@ -3558,6 +3558,7 @@ static Json *browser_state(const App *a)
         }
     }
     if (a->roleplay) {
+        put(state, "autopilot", phase_status(a));
         put(state, "messages", browser_messages(a, 80));
         if (busy && p->count && a->story == p->story) set(state, "stream", str(&p->candidates[0].body));
         put(state, "hasHistory", cJSON_CreateBool(cJSON_GetArraySize(at(a->story, "nodes")) > 80));

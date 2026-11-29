@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CHARACTER_STEPS = 8, SESSION_STEPS = 24, BOOTSTRAP_ROOMS = 8 };
+enum { CHARACTER_STEPS = 8, BOOTSTRAP_ROOMS = 8 };
 
 static bool same_name(const char *a, const char *b)
 {
@@ -114,28 +114,49 @@ static int remaining(const App *a, int id)
     return number(a->phase.running,key);
 }
 
+static bool planning(const PhaseMenu *p, int id)
+{
+    for (int i=p->next_commit;i<p->wave_size;++i)
+        if (p->plans[i].actor==id && !p->plans[i].cancelled) return true;
+    return false;
+}
+
 static bool autonomous(const App *a, int id)
 {
-    return remaining(a,id)>0 || (a->phase.job && !a->phase.bootstrap && !a->phase.cancelled && a->phase.actor==id);
+    return remaining(a,id)>0 || planning(&a->phase,id);
+}
+
+static void cancel_plans(PhaseMenu *p, int id)
+{
+    if (!id && p->wave_size) p->wave_interrupted=true;
+    for (int i=p->next_commit;i<p->wave_size;++i) {
+        PartyPlan *plan=&p->plans[i];
+        if (id && plan->actor!=id) continue;
+        plan->cancelled=true;
+        if (plan->job) inference_cancel(plan->job);
+    }
 }
 
 static int action_budget(const Json *settings)
 {
     const int limit=number(settings,"budget");
-    return limit>0 && limit<=SESSION_STEPS ? limit : CHARACTER_STEPS;
+    return limit>0 && limit<=PARTY_SESSION_STEPS ? limit : CHARACTER_STEPS;
 }
 
 static void synchronize(App *a)
 {
     PhaseMenu *p = &a->phase;
-    const char *id = js(a->story,"id");
+    const char *id = a->roleplay ? js(a->story,"id") : "";
     if (!strcmp(id,str(&p->control_story))) return;
     if (p->job) { p->cancelled = true; inference_cancel(p->job); }
+    cancel_plans(p,0);
     cJSON_Delete(p->running); p->running = nullptr;
     cJSON_Delete(p->draft); p->draft = nullptr;
     clear(&p->control_story); append(&p->control_story,id);
     clear(&p->premise); clear(&p->references);
-    p->selected = p->steps = p->party_size = 0;
+    p->selected = p->steps = p->party_size = p->wave = 0;
+    p->event_count = p->event_next = 0;
+    p->event_mode = p->wake = false;
 }
 
 static void menu(App *a, const char *title)
@@ -173,7 +194,13 @@ static void roster(App *a, const Json *party, const char *verb)
     }
     if (!strcmp(verb,"switch")) option(a,"Default player","/switch @default",false);
     if (!strcmp(verb,"control")) option(a,"Stop all party autopilots","/control all",false);
-    if (!strcmp(verb,"autopilot")) option(a,"Advance one autonomous action","/autopilot step",false);
+    if (!strcmp(verb,"autopilot")) {
+        format(&a->info,"Scheduler: %s · %d parallel planners\n",
+            a->phase.event_mode ? "event-driven" : "manual step",PARTY_PLANNERS);
+        option(a,a->phase.event_mode ? "Use manual steps" : "Run on world events",
+            a->phase.event_mode ? "/autopilot mode step" : "/autopilot mode event",false);
+        option(a,"Advance one autonomous action","/autopilot step",false);
+    }
     if (!party->child) append(&a->info,"Create a party character with /character create NAME | DESCRIPTION.\n");
 }
 
@@ -191,7 +218,7 @@ static void configure(App *a, const Json *member)
         "Budget %d per activation · %d of %d session attempts used\nObjective: %s\n",
         js(member,"name"),id,autonomous(a,id) ? "autopilot" : "manual",js(member,"text"),
         *js(settings,"preset") ? js(settings,"preset") : "faithful",remaining(a,id),completed,
-        action_budget(settings),a->phase.steps,SESSION_STEPS,js(settings,"objective"));
+        action_budget(settings),a->phase.steps,PARTY_SESSION_STEPS,js(settings,"objective"));
     actor_option(a,"Set objective","autopilot objective",id,true);
     actor_option(a,"Set preset (faithful, cautious, exploratory, social, goal-driven)","autopilot preset",id,true);
     actor_option(a,"Set action budget (1–24)","autopilot budget",id,true);
@@ -201,13 +228,29 @@ static void configure(App *a, const Json *member)
     option(a,"Back to the party","/autopilot",false);
 }
 
-static int world_revision(const Json *story)
+static const Json *tail(const Json *list)
 {
-    int revision = 0;
-    const Json *event;
-    cJSON_ArrayForEach(event,at(at(story,"world"),"events"))
-        if (strcmp(js(event,"type"),"character_switch")) ++revision;
-    return revision;
+    return list && list->child ? list->child->prev : nullptr;
+}
+
+static PartyRevision party_revision(const Json *story)
+{
+    /* These logs are append-only while a workspace is bound. A perspective
+       change does not invalidate the actors' individual world snapshots. */
+    const Json *events=at(at(story,"world"),"events"), *event=tail(events);
+    while (event && !strcmp(js(event,"type"),"character_switch"))
+        event=event==events->child ? nullptr : event->prev;
+    return (PartyRevision){
+        .head=number(story,"head"),
+        .world=(uintptr_t)event,
+        .simulation=(uintptr_t)tail(at(story,"simLog")),
+        .knowledge=(uintptr_t)tail(at(story,"characterKnowledge"))
+    };
+}
+
+static bool same_revision(PartyRevision a, PartyRevision b)
+{
+    return a.head==b.head && a.world==b.world && a.simulation==b.simulation && a.knowledge==b.knowledge;
 }
 
 static void message(Json *messages, const char *role, const char *content)
@@ -217,37 +260,21 @@ static void message(Json *messages, const char *role, const char *content)
     cJSON_AddItemToArray(messages,item);
 }
 
-static void launch(App *a, const Json *messages, int actor, bool bootstrap)
+static const Json *next_member(const App *a, const Json *party)
 {
-    PhaseMenu *p = &a->phase;
-    cJSON_Delete(p->draft); p->draft = nullptr;
-    clear(&p->output); clear(&p->thinking); clear(&p->error);
-    clear(&p->story_id); append(&p->story_id,js(a->story,"id"));
-    p->head = number(a->story,"head");
-    p->revision = world_revision(a->story);
-    p->sim_revision = cJSON_GetArraySize(at(a->story,"simLog"));
-    p->actor = actor;
-    p->bootstrap = bootstrap;
-    p->cancelled = false;
-    p->job = app_inference(a,"narrator",messages);
-    app_status(a,p->job ? (bootstrap ? "Generating a world draft" : "Planning one character action") :
-               "Inference gateway unavailable.");
-}
-
-static void step(App *a, const Json *party)
-{
-    PhaseMenu *p = &a->phase;
-    if (p->job || preview_busy(&a->preview)) { app_status(a,"An inference request is already running."); return; }
-    if (p->steps>=SESSION_STEPS) { app_status(a,"Autopilot session budget exhausted."); return; }
     const Json *member, *first=nullptr, *next=nullptr;
     cJSON_ArrayForEach(member,party) {
         const int id = number(member,"id");
         if (remaining(a,id)<=0) continue;
         if (!first) first=member;
-        if (!next && id>p->selected) next=member;
+        if (!next && id>a->phase.selected) next=member;
     }
-    if (!next) next=first;
-    if (!next) { app_status(a,"Enable autopilot for a party member first."); return; }
+    return next ? next : first;
+}
+
+static bool plan_actor(App *a, const Json *next)
+{
+    PhaseMenu *p=&a->phase;
     const int id = number(next,"id"), head = number(a->story,"head");
     const Json *settings = profile(a,id,false);
     size_t preset = 0;
@@ -266,29 +293,62 @@ static void step(App *a, const Json *party)
         "Return only the object, without commentary.",
         js(settings,"objective"),guidance[preset]);
     message(messages,"user",str(&visible));
-    launch(a,messages,id,false);
-    if (p->job) {
-        p->profile_revision=number(settings,"revision");
+    Inference *job=app_inference(a,"narrator",messages);
+    if (job) {
+        p->plans[p->wave_size++]=(PartyPlan){.job=job,.actor=id,.profile_revision=number(settings,"revision")};
         p->selected=id;
         ++p->steps;
         char key[24]; actor_key(id,key);
         integer(p->running,key,remaining(a,id)-1);
     }
     release(&context.speaker); release(&visible); cJSON_Delete(messages);
+    return job!=nullptr;
+}
+
+static bool plan_wave(App *a, const Json *party, bool event)
+{
+    PhaseMenu *p=&a->phase;
+    p->wave_base=party_revision(a->story);
+    p->planned_head=p->wave_base.head;
+    p->committed=0;
+    p->wave_interrupted=false;
+    const int limit=event ? PARTY_PLANNERS : 1;
+    while (p->wave_size<limit && p->steps<PARTY_SESSION_STEPS) {
+        const Json *member;
+        if (event) {
+            if (p->event_next==p->event_count) break;
+            const int id=p->event_actors[p->event_next++];
+            member=member_by_id(party,id);
+            if (!member || remaining(a,id)<=0) continue;
+        } else member=next_member(a,party);
+        if (!member || !plan_actor(a,member)) break;
+    }
+    if (p->wave_size) ++p->wave;
+    return p->wave_size>0;
+}
+
+static void step(App *a, const Json *party)
+{
+    PhaseMenu *p=&a->phase;
+    if (p->job || p->wave_size || a->preview.open || preview_busy(&a->preview))
+        app_status(a,"Finish the current inference before advancing autopilot.");
+    else if (p->steps>=PARTY_SESSION_STEPS) app_status(a,"Autopilot session budget exhausted.");
+    else if (!next_member(a,party)) app_status(a,"Enable autopilot for a party member first.");
+    else app_status(a,plan_wave(a,party,false) ? "Planning one character action" : "Inference gateway unavailable.");
 }
 
 static void stop_actor(App *a, int id, bool all)
 {
     PhaseMenu *p = &a->phase;
-    if (all) { cJSON_Delete(p->running); p->running=nullptr; }
+    if (all) {
+        cJSON_Delete(p->running); p->running=nullptr; p->wake=false;
+        p->event_count=p->event_next=0;
+    }
     else {
         char key[24]; actor_key(id,key);
         cJSON_DeleteItemFromObjectCaseSensitive(p->running,key);
     }
-    if (p->job && !p->bootstrap && (all || p->actor==id)) {
-        p->cancelled=true;
-        inference_cancel(p->job);
-    }
+    cancel_plans(p,all ? 0 : id);
 }
 
 static void profile_changed(App *a, Json *settings, int id)
@@ -296,10 +356,7 @@ static void profile_changed(App *a, Json *settings, int id)
     const int revision=number(settings,"revision");
     integer(settings,"revision",revision>=0 && revision<2147483647 ? revision+1 : 1);
     a->ws.dirty=true;
-    if (a->phase.job && !a->phase.bootstrap && a->phase.actor==id) {
-        a->phase.cancelled=true;
-        inference_cancel(a->phase.job);
-    }
+    cancel_plans(&a->phase,id);
 }
 
 static void bootstrap_menu(App *a)
@@ -395,22 +452,14 @@ static bool add_draft(const Json *draft, Json *story, int head, int count)
     return true;
 }
 
-static bool current(const App *a)
-{
-    const PhaseMenu *p=&a->phase;
-    return a->roleplay && a->story && !strcmp(js(a->story,"id"),str(&p->story_id)) &&
-        p->head==number(a->story,"head") && p->revision==world_revision(a->story) &&
-        p->sim_revision==cJSON_GetArraySize(at(a->story,"simLog"));
-}
-
 static void bootstrap_command(App *a, const char *arg)
 {
     PhaseMenu *p=&a->phase;
     if (!*arg) { bootstrap_menu(a); return; }
     if (!strcmp(arg,"discard")) {
-        if (p->job && p->bootstrap) { p->cancelled=true; inference_cancel(p->job); }
+        if (p->job) { p->cancelled=true; inference_cancel(p->job); }
         cJSON_Delete(p->draft); p->draft=nullptr;
-    } else if (p->job || preview_busy(&a->preview)) {
+    } else if (p->job || p->wave_size || a->preview.open || preview_busy(&a->preview)) {
         app_status(a,"Finish the current inference before editing this draft."); return;
     } else if (!strncmp(arg,"premise ",8) || !strncmp(arg,"reference ",10)) {
         const bool premise=arg[0]=='p';
@@ -440,14 +489,19 @@ static void bootstrap_command(App *a, const char *arg)
         format(&details,"Premise: %s\nReference notes: %s\nGenerate exactly %d controllable characters.",
             str(&p->premise),str(&p->references),p->party_size>0 ? p->party_size : 2);
         message(messages,"user",str(&details));
-        launch(a,messages,0,true);
+        clear(&p->output); clear(&p->thinking); clear(&p->error);
+        p->draft_base=party_revision(a->story);
+        p->cancelled=false;
+        p->job=app_inference(a,"narrator",messages);
+        app_status(a,p->job ? "Generating a world draft" : "Inference gateway unavailable.");
         release(&details); cJSON_Delete(messages);
         return;
-    } else if (!strcmp(arg,"accept") && p->draft && current(a)) {
+    } else if (!strcmp(arg,"accept") && p->draft && same_revision(p->draft_base,party_revision(a->story))) {
         Json *scratch=cJSON_Duplicate(a->story,true);
-        if (add_draft(p->draft,scratch,p->head,p->party_size>0 ? p->party_size : 2)) {
+        const int head=p->draft_base.head;
+        if (add_draft(p->draft,scratch,head,p->party_size>0 ? p->party_size : 2)) {
             const int before=cJSON_GetArraySize(at(at(a->story,"world"),"events"));
-            const int anchor=story_push(&a->ws,a->story,p->head,"assistant","The configured world is ready.");
+            const int anchor=story_push(&a->ws,a->story,head,"assistant","The configured world is ready.");
             Json *world=cJSON_DetachItemFromObjectCaseSensitive(scratch,"world"), *event;
             int index=0;
             cJSON_ArrayForEach(event,at(world,"events")) if (index++>=before) integer(event,"at",anchor);
@@ -498,7 +552,20 @@ bool phase_command(App *a, const char *verb, const char *arg)
     Json *party=world_party(a->story,head);
     if (!*arg) roster(a,party,verb);
     else if (autopilot && !strcmp(arg,"step")) step(a,party);
-    else if (control && !strcmp(arg,"all")) { stop_actor(a,0,true); roster(a,party,verb); }
+    else if (autopilot && (!strcmp(arg,"mode event") || !strcmp(arg,"mode step"))) {
+        PhaseMenu *p=&a->phase;
+        const bool event=!strcmp(arg,"mode event");
+        if (p->event_mode!=event) {
+            p->event_mode=p->wake=event;
+            p->event_count=p->event_next=0;
+            p->observed=party_revision(a->story);
+        }
+        roster(a,party,verb);
+    }
+    else if (control && !strcmp(arg,"all")) {
+        stop_actor(a,0,true); roster(a,party,verb);
+        app_status(a,"All party autopilots stopped.");
+    }
     else {
         const char *operand=arg, *edit=nullptr;
         char operation[24], key[80];
@@ -524,16 +591,19 @@ bool phase_command(App *a, const char *verb, const char *arg)
             roster(a,party,verb);
         } else if (autopilot) {
             const int id=number(member,"id");
-            if (edit && !strcmp(operation,"start") && !*edit && remaining(a,id)==0 &&
-                !(a->phase.job && a->phase.actor==id)) {
-                if (!a->phase.running) a->phase.running=cJSON_CreateObject();
-                char id_key[24]; actor_key(id,id_key);
-                integer(a->phase.running,id_key,action_budget(profile(a,id,false)));
+            if (edit && !strcmp(operation,"start") && !*edit && !autonomous(a,id)) {
+                if (a->phase.steps>=PARTY_SESSION_STEPS) app_status(a,"Autopilot session budget exhausted.");
+                else {
+                    if (!a->phase.running) a->phase.running=cJSON_CreateObject();
+                    char id_key[24]; actor_key(id,id_key);
+                    integer(a->phase.running,id_key,action_budget(profile(a,id,false)));
+                    if (a->phase.event_mode) a->phase.wake=true;
+                }
             } else if (edit && !strcmp(operation,"objective") && strlen(edit)<=600) {
                 Json *settings=profile(a,id,true);
                 set(settings,"objective",edit); profile_changed(a,settings,id);
-            } else if (edit && !strcmp(operation,"budget") && bounded_number(edit,SESSION_STEPS)>0) {
-                const int budget=bounded_number(edit,SESSION_STEPS);
+            } else if (edit && !strcmp(operation,"budget") && bounded_number(edit,PARTY_SESSION_STEPS)>0) {
+                const int budget=bounded_number(edit,PARTY_SESSION_STEPS);
                 Json *settings=profile(a,id,true);
                 integer(settings,"budget",budget); profile_changed(a,settings,id);
                 if (remaining(a,id)>budget) {
@@ -567,20 +637,21 @@ bool phase_manual_allowed(App *a)
     return allowed;
 }
 
-static bool commit_intent(App *a, const Json *intent)
+static bool commit_intent(App *a, const PartyPlan *plan, const Json *intent)
 {
     const char *const keys[]={"action","target"};
     if (!fields(intent,keys,2) || !cJSON_IsString(at(intent,"action")) || !cJSON_IsString(at(intent,"target"))) return false;
     const char *act=js(intent,"action"), *target=js(intent,"target");
     if (strlen(target)>600) return false;
     PhaseMenu *p=&a->phase;
-    Json *party=world_party(a->story,p->head), *member=member_by_id(party,p->actor), *op=cJSON_CreateObject();
+    const int head=number(a->story,"head");
+    Json *party=world_party(a->story,head), *member=member_by_id(party,plan->actor), *op=cJSON_CreateObject();
     bool allowed=member && !strcmp(act,"wait") && !*target;
     if (member) {
         set(op,"actor",js(member,"name")); set(op,"action",act); set(op,"name",target);
-        if (!strcmp(act,"move")) allowed=world_edit(a->story,p->head,op);
-        if (!strcmp(act,"say")) { set(op,"description",target); allowed=world_edit(a->story,p->head,op); }
-        if (!strcmp(act,"take") || !strcmp(act,"drop")) allowed=world_inventory_tool(a->story,p->head,op);
+        if (!strcmp(act,"move")) allowed=world_edit(a->story,head,op);
+        if (!strcmp(act,"say")) { set(op,"description",target); allowed=world_edit(a->story,head,op); }
+        if (!strcmp(act,"take") || !strcmp(act,"drop")) allowed=world_inventory_tool(a->story,head,op);
     }
     if (allowed) {
         Text text={0};
@@ -588,51 +659,159 @@ static bool commit_intent(App *a, const Json *intent)
         else if (!strcmp(act,"wait")) format(&text,"%s waits.",js(member,"name"));
         else format(&text,"%s %s %s.",js(member,"name"),!strcmp(act,"move") ? "moves to" :
                !strcmp(act,"take") ? "takes" : "drops",target);
-        int id=story_push(&a->ws,a->story,p->head,"assistant",str(&text));
+        int id=story_push(&a->ws,a->story,head,"assistant",str(&text));
         if (strcmp(act,"wait")) integer(at(at(a->story,"world"),"events")->child->prev,"at",id);
-        Preview clock = {.story=a->story,.parent=p->head};
+        Preview clock = {.story=a->story,.parent=head};
         simulation_commit(a,&clock,id);
         Json *node=story_pick(a->story,id);
         set(node,"speaker",js(member,"name")); set(node,"characterScope",js(member,"name"));
-        set(node,"actionOrigin","autopilot"); integer(node,"actorId",p->actor);
-        integer(node,"profileRevision",p->profile_revision);
+        set(node,"actionOrigin","autopilot"); integer(node,"actorId",plan->actor);
+        integer(node,"profileRevision",plan->profile_revision);
+        integer(node,"plannedAt",p->planned_head); integer(node,"planningOrder",p->next_commit+1);
+        integer(node,"planningWidth",p->wave_size);
         release(&text);
     }
     cJSON_Delete(op); cJSON_Delete(party);
     return allowed;
 }
 
-bool phase_tick(App *a)
+static void release_plan(PartyPlan *plan)
+{
+    if (plan->job) inference_free(plan->job);
+    release(&plan->output); release(&plan->thinking); release(&plan->error);
+    *plan=(PartyPlan){0};
+}
+
+static bool tick_wave(App *a, PartyRevision revision, bool available)
 {
     PhaseMenu *p=&a->phase;
-    if (!p->job) return false;
-    synchronize(a);
+    if (!a->roleplay || !same_revision(p->wave_base,revision)) cancel_plans(p,0);
+    for (int i=p->next_commit;i<p->wave_size;++i) {
+        PartyPlan *plan=&p->plans[i];
+        if (plan->job && inference_read(plan->job,&plan->output,&plan->thinking,&plan->error)) {
+            inference_free(plan->job);
+            plan->job=nullptr;
+        }
+    }
+    bool changed=false;
+    while (p->next_commit<p->wave_size) {
+        PartyPlan *plan=&p->plans[p->next_commit];
+        if (plan->job || (!plan->cancelled && !available)) break;
+        if (!plan->cancelled && !plan->error.len &&
+            plan->profile_revision==number(profile(a,plan->actor,false),"revision")) {
+            Json *intent=proposal(&plan->output);
+            const bool saved=commit_intent(a,plan,intent);
+            cJSON_Delete(intent);
+            if (saved) {
+                p->wave_base=p->observed=party_revision(a->story);
+                ++p->committed;
+            }
+            if (p->wave_size==1)
+                app_status(a,saved ? "Autonomous action saved." : "Autonomous intent rejected by the world.");
+        } else if (p->wave_size==1 && !p->wave_interrupted)
+            app_status(a,plan->cancelled ? "Autonomous request discarded before commit." :
+                       "Autonomous planning request failed.");
+        release_plan(plan);
+        ++p->next_commit;
+        changed=true;
+    }
+    if (p->next_commit==p->wave_size) {
+        if (p->wave_size>1 && !p->wave_interrupted) {
+            Text report={0};
+            format(&report,"Autopilot wave saved %d of %d actions.",p->committed,p->wave_size);
+            app_status(a,str(&report)); release(&report);
+        }
+        p->next_commit=p->wave_size=0;
+        if (p->steps>=PARTY_SESSION_STEPS) stop_actor(a,0,true);
+    }
+    return changed;
+}
+
+static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
+{
+    PhaseMenu *p=&a->phase;
     if (!inference_read(p->job,&p->output,&p->thinking,&p->error)) return false;
     inference_free(p->job); p->job=nullptr;
-    if (p->cancelled || !current(a) || p->error.len || preview_busy(&a->preview)) {
+    if (p->cancelled || !same_revision(p->draft_base,revision) || p->error.len || !available) {
         app_status(a,"Phase III.1 request discarded before commit."); return true;
     }
     Json *result=proposal(&p->output);
-    if (p->bootstrap) {
-        Json *scratch=cJSON_Duplicate(a->story,true);
-        if (add_draft(result,scratch,p->head,p->party_size>0 ? p->party_size : 2)) {
-            p->draft=result; result=nullptr;
-            bootstrap_menu(a);
-            app_status(a,"Review the world draft before accepting it.");
-        } else app_status(a,"The provider returned an invalid world draft.");
-        cJSON_Delete(scratch);
-    } else {
-        app_status(a,commit_intent(a,result) ? "Autonomous action saved." : "Autonomous intent rejected by the world.");
-    }
+    Json *scratch=cJSON_Duplicate(a->story,true);
+    if (add_draft(result,scratch,p->draft_base.head,p->party_size>0 ? p->party_size : 2)) {
+        p->draft=result; result=nullptr;
+        bootstrap_menu(a);
+        app_status(a,"Review the world draft before accepting it.");
+    } else app_status(a,"The provider returned an invalid world draft.");
+    cJSON_Delete(scratch);
     cJSON_Delete(result);
     return true;
+}
+
+static void queue_event(App *a, const Json *party)
+{
+    PhaseMenu *p=&a->phase;
+    const int limit=PARTY_SESSION_STEPS-p->steps;
+    p->event_count=p->event_next=0;
+    for (int pass=0;pass<2;++pass) {
+        const Json *member;
+        cJSON_ArrayForEach(member,party) {
+            const int id=number(member,"id");
+            if (p->event_count==limit) return;
+            if ((id<=p->selected)==(pass==1) && remaining(a,id)>0)
+                p->event_actors[p->event_count++]=id;
+        }
+    }
+}
+
+bool phase_tick(App *a)
+{
+    PhaseMenu *p=&a->phase;
+    if (!p->job && !p->wave_size && !(p->event_mode && p->running)) return false;
+    synchronize(a);
+    const PartyRevision revision=party_revision(a->story);
+    const bool available=a->roleplay && a->story && !a->session.open && !a->preview.open &&
+                         !preview_busy(&a->preview);
+    if (p->event_mode && p->running && !same_revision(revision,p->observed)) {
+        p->observed=revision;
+        p->wake=true;
+    }
+    if (p->job) return tick_bootstrap(a,revision,available);
+    if (p->wave_size) return tick_wave(a,revision,available);
+    if (!available || !p->event_mode || !p->running || (!p->wake && p->event_next==p->event_count)) return false;
+    Json *party=world_party(a->story,revision.head);
+    if (p->wake) {
+        p->wake=false;
+        queue_event(a,party);
+    }
+    const bool started=plan_wave(a,party,true);
+    cJSON_Delete(party);
+    if (started) app_status(a,"Planning party actions from a world event.");
+    return started;
+}
+
+Json *phase_status(const App *a)
+{
+    const PhaseMenu *p=&a->phase;
+    Json *status=cJSON_CreateObject();
+    set(status,"mode",p->event_mode ? "event" : "step");
+    integer(status,"parallelism",PARTY_PLANNERS);
+    integer(status,"waves",p->wave);
+    integer(status,"attempts",p->steps);
+    int pending=0, armed=0;
+    for (int i=p->next_commit;i<p->wave_size;++i) if (!p->plans[i].cancelled) ++pending;
+    const Json *budget;
+    cJSON_ArrayForEach(budget,p->running) if (budget->valueint>0) ++armed;
+    integer(status,"pending",pending); integer(status,"armed",armed);
+    return status;
 }
 
 void phase_close(App *a)
 {
     PhaseMenu *p=&a->phase;
     if (p->job) { inference_cancel(p->job); inference_free(p->job); }
+    cancel_plans(p,0);
+    for (int i=p->next_commit;i<p->wave_size;++i) release_plan(&p->plans[i]);
     cJSON_Delete(p->menu); cJSON_Delete(p->running); cJSON_Delete(p->draft);
-    release(&p->story_id); release(&p->control_story); release(&p->output); release(&p->thinking);
+    release(&p->control_story); release(&p->output); release(&p->thinking);
     release(&p->error); release(&p->premise); release(&p->references);
 }
