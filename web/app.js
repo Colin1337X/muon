@@ -400,6 +400,14 @@ function writePanel(panel, busy) {
     const actions = byId("panel-actions");
     body.replaceChildren(panel.neofetch ? telemetry(panel.neofetch) : element("pre", panel.text || (busy ? "Generating…" : "No text")));
     actions.replaceChildren();
+    for (const option of panel.options ?? []) {
+        if (option.input) {
+            const input = element("input");
+            input.setAttribute("aria-label", option.label);
+            input.placeholder = option.label;
+            actions.append(input, button("Apply " + option.label, () => submit(option.command + input.value)));
+        } else actions.append(button(option.label, () => submit(option.command)));
+    }
     if (panel.operation) {
         if (panel.candidate > 1) actions.append(button("Previous", () => submit("/preview " + (panel.candidate - 1))));
         if (panel.candidate < panel.count) actions.append(button("Next", () => submit("/preview " + (panel.candidate + 1))));

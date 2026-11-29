@@ -119,7 +119,11 @@ const Command commands[] = {
     {"exclude", " source ID", "Omit a source from context"},
     {"unpin", " source ID", "Restore default source inclusion"},
     {"premise", " text", "Set the current scene's premise"},
-    {"control", " name | value", "Set a creative control on the current scene"},
+    {"control", " [NAME|all|name | value]", "Reclaim a party member or set a manuscript control"},
+    {"autopilot", " [NAME|step]", "Configure autonomous party members or advance one action"},
+    {"switch", " [NAME]", "Choose a party perspective"},
+    {"bootstrap", " [generate|accept]", "Configure and preview a generated world"},
+    {"place", " ITEM [in|on|under|beside] PLACE", "Place an item relative to a nearby target"},
     {"preferences", " text", "Set workspace-wide writing preferences"},
     {"import", " file", "Import a workspace, chat, character card, or lorebook"},
     {"export", " file", "Write a new workspace backup"},
@@ -239,6 +243,8 @@ static void show_story(App *a, Json *story)
 }
 static void show_info(App *a, const char *title)
 {
+    cJSON_Delete(a->phase.menu);
+    a->phase.menu = nullptr;
     snprintf(a->info_title, sizeof a->info_title, "%s", title);
     clear(&a->info);
     a->view_panel = true;
@@ -256,7 +262,11 @@ static void show_preview(App *a)
     a->panel_scroll = 0;
     a->focus = PANEL;
 }
-static void close_panel(App *a) { a->view_panel = false; a->focus = COMPOSER; }
+static void close_panel(App *a)
+{
+    cJSON_Delete(a->phase.menu); a->phase.menu = nullptr;
+    a->view_panel = false; a->focus = COMPOSER;
+}
 static void messages_add(Json *messages, const char *role, const char *text);
 
 static const char *research_scope(const App *a)
@@ -2266,6 +2276,7 @@ static void roleplay_action(App *a, const char *message, const char *addressed)
 {
     if (preview_busy(&a->preview)) { status(a,"A generation is already running. Esc cancels."); return; }
     if (!a->story) show_story(a,story_add(&a->ws,"Untitled story",NULL));
+    if (!phase_manual_allowed(a)) return;
     const int parent = number(a->story,"head");
     Text actor = {0};
     world_active_character(a->story,parent,&actor);
@@ -2323,12 +2334,19 @@ static void slash_command(App *a, char *line)
         return;
     }
     if (a->browser && !strcmp(line, "quit")) { status(a, "Close this tab to leave the workspace."); return; }
+    if (phase_command(a,line,arg)) { save(a); return; }
     if (!strcmp(line,"talk") || !strcmp(line,"use")) { rpg_narration(a,!strcmp(line,"talk"),arg); return; }
     const char *const world_commands[] = {"world", "room", "connect", "go", "item",
         "take", "drop", "wear", "remove", "npc", "weather", "say", "map", "inspect", "inventory", "who", "exits",
         "look","examine","character","party","give","knowledge"};
     for (size_t i = 0; i < sizeof world_commands / sizeof *world_commands; i++) {
-        if (!strcmp(line, world_commands[i])) { world_command(a, line, arg); return; }
+        if (!strcmp(line, world_commands[i])) {
+            const char *const actor_commands[]={"go","take","drop","wear","remove","say","give"};
+            for (size_t j=0;j<sizeof actor_commands/sizeof *actor_commands;++j)
+                if (!strcmp(line,actor_commands[j]) && !phase_manual_allowed(a)) return;
+            world_command(a, line, arg);
+            return;
+        }
     }
     for (int i = 0; i < NARRATE; i++) {
         char name[32];
@@ -2885,6 +2903,21 @@ static void key_event(App *a, int key)
     if (a->session.open || a->session.admin_prompt || a->session.rotating_passwords) { login_key(a,key); return; }
     if (a->model_menu.open && key != 17) { model_menu_key(a,key); return; }
     if (a->editing && key != 17) { edit_key(a, key); return; }
+    if (a->phase.menu && a->view_panel && a->focus==PANEL) {
+        const int size=cJSON_GetArraySize(a->phase.menu);
+        if (size && (key==KEY_UP || key==KEY_DOWN)) {
+            a->phase.cursor=(a->phase.cursor+(key==KEY_UP ? size-1 : 1))%size;
+            return;
+        }
+        if (size && (key==13 || key==10)) {
+            const Json *option=cJSON_GetArrayItem(a->phase.menu,a->phase.cursor);
+            const bool input=cJSON_IsTrue(at(option,"input"));
+            prompt_set(a,js(option,"command"));
+            if (input) a->focus=COMPOSER;
+            else submit(a);
+            return;
+        }
+    }
     switch (key) {
         case 17: if (a->editing) edit_save(a); if (!a->editing) quit(a); return;
         case 3: case 27:
@@ -2974,6 +3007,8 @@ static const char *workspace_revision(const Json *root)
 
 static void rebind_workspace(App *a)
 {
+    phase_close(a);
+    a->phase=(PhaseMenu){0};
     release_preview(&a->preview);
     memory_close(a);
     a->scene = a->story = nullptr;
@@ -2989,7 +3024,7 @@ static void rebind_workspace(App *a)
 
 static bool session_busy(const App *a)
 {
-    return a->editing || a->preview.open || preview_busy(&a->preview) ||
+    return a->editing || a->phase.job || a->preview.open || preview_busy(&a->preview) ||
            a->memory.job || a->research_job || a->provider_job;
 }
 
@@ -3543,6 +3578,7 @@ static Json *browser_state(const App *a)
                 candidate->body.len && !candidate->error.len && p->op != BRAINSTORM &&
                 p->op != CRITIQUE && p->op != CONTINUITY));
         } else set(panel, "text", str(&a->info));
+        if (a->phase.menu) put(panel,"options",cJSON_Duplicate(a->phase.menu,true));
     }
     return state;
 }
@@ -4030,6 +4066,7 @@ static int run(int argc, char **argv)
             while (!interrupted) {
                 if (a.session.gateway) gateway_poll(a.session.gateway);
                 update_generation(&a);
+                if (phase_tick(&a)) save(&a);
                 tick_neofetch(&a);
                 tick_model_api(&a);
                 tick_research(&a);
@@ -4078,6 +4115,7 @@ static int run(int argc, char **argv)
             if (a.session.gateway) gateway_poll(a.session.gateway);
             if (a.session.browser) browser_poll(a.session.browser,&a);
             if (update_generation(&a)) redraw = true;
+            if (phase_tick(&a)) { save(&a); redraw = true; }
             if (tick_neofetch(&a)) redraw = true;
             if (tick_model_api(&a)) redraw = true;
             if (tick_research(&a)) redraw = true;
@@ -4102,6 +4140,7 @@ static int run(int argc, char **argv)
     }
     if (preview_busy(&a.preview)) cancel_preview(&a.preview);
     memory_close(&a);
+    phase_close(&a);
     release_preview(&a.preview);
     reset_neofetch_server(&a.neo);
     if (a.neo.probe) inference_free(a.neo.probe);

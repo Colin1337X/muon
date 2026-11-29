@@ -580,6 +580,13 @@ static void panel(App *a, const Layout *l, int x, int y, int width, int height)
     } else {
         clipped_cell(a, x, l->top, width, ROOT TXT BOLD, a->info_title);
         append(&text, str(&a->info));
+        if (a->phase.menu) {
+            append(&text,"\n↑/↓ Select · Enter Activate · Esc Close\n");
+            const Json *option;
+            int index=0;
+            cJSON_ArrayForEach(option,a->phase.menu)
+                format(&text,"%s %s\n",index++==a->phase.cursor ? "›" : " ",js(option,"label"));
+        }
     }
     rule(a, x, y - 1, width, ROOT LINE NORMAL);
     Rows rows = wrap(str(&text), text.len, width);

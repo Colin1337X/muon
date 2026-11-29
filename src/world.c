@@ -148,9 +148,21 @@ static void replay(Json *state, const Json *event)
     else if (!strcmp(type, "item") || !strcmp(type, "npc")) {
         Json *bucket = at(state, type);
         if (*name && !named(bucket, name)) cJSON_AddItemToArray(bucket, cJSON_Duplicate(event, true));
+    } else if (!strcmp(type,"placement")) {
+        Json *item = named(at(state,"item"),name);
+        if (item) {
+            set(item,"room",js(event,"room"));
+            set(item,"relation",js(event,"relation"));
+            set(item,"target",js(event,"text"));
+            set(item,"owner","");
+            put(item,"carried",cJSON_CreateFalse());
+            put(item,"worn",cJSON_CreateFalse());
+        }
     } else if (!strcmp(type, "take") || !strcmp(type, "drop")) {
         Json *item = named(at(state, "item"), name);
         if (item) {
+            cJSON_DeleteItemFromObjectCaseSensitive(item,"relation");
+            cJSON_DeleteItemFromObjectCaseSensitive(item,"target");
             put(item, "carried", cJSON_CreateBool(!strcmp(type, "take")));
             set(item,"owner",!strcmp(type,"take") ? actor : "");
             if (!strcmp(type, "drop")) {
@@ -177,6 +189,7 @@ static const char *item_state(const Json *item, const char *nearby)
     return cJSON_IsTrue(at(item, "worn")) ? "Worn" : cJSON_IsTrue(at(item, "carried")) ? "Carried" : nearby;
 }
 static Json *world_state(const Json *story, int head);
+static void describe_world(const Json *state, Text *out);
 static void inventory_panel(App *a, const char *filter)
 {
     bool held = !strcmp(filter, "held"), worn = !strcmp(filter, "worn"), nearby = !strcmp(filter, "nearby");
@@ -220,16 +233,59 @@ static Json *world_state(const Json *story, int head)
         int count = 0;
         bool *visible = path_ids(story, head, &count);
         Json *event;
+        int ordinal = 0;
         cJSON_ArrayForEach(event, events) {
+            ++ordinal;
             int anchor = number(event, "at");
             if (anchor < 0 || anchor > count || !visible[anchor]) continue;
             replay(state, event);
+            if (!strcmp(js(event,"type"),"character")) {
+                Json *member = named(at(state,"party"),js(event,"name"));
+                if (member && !number(member,"id")) integer(member,"id",ordinal);
+            }
             cJSON_AddItemReferenceToArray(at(state, "events"), event);
         }
         free(visible);
     }
     set(state,"room",actor_room(state,js(state,"active")));
     return state;
+}
+
+Json *world_party(const Json *story, int head)
+{
+    Json *state = world_state(story,head);
+    Json *party = at(state,"party"), *member;
+    cJSON_ArrayForEach(member,party) {
+        const char *name = js(member,"name");
+        set(member,"room",actor_room(state,name));
+        put(member,"perspective",cJSON_CreateBool(equal_name(name,js(state,"active"))));
+    }
+    cJSON_DetachItemFromObjectCaseSensitive(state,"party");
+    cJSON_Delete(state);
+    return party;
+}
+
+void world_actor_context(const Json *story, int head, const char *name, Text *out)
+{
+    Json *state = world_state(story,head);
+    const Json *member = named(at(state,"party"),name);
+    if (member) {
+        Text room = {0};
+        append(&room,actor_room(state,name));
+        set(state,"active",name);
+        set(state,"room",str(&room));
+        describe_world(state,out);
+        release(&room);
+    }
+    cJSON_Delete(state);
+}
+
+bool world_has_room(const Json *story, int head, const char *name)
+{
+    Json *state = world_state(story,head);
+    const bool exists = named(at(state,"rooms"),name)!=nullptr;
+    cJSON_Delete(state);
+    return exists;
 }
 
 static bool link_matches(const Json *link, const char *a, const char *b)
@@ -282,8 +338,11 @@ static void describe_world(const Json *state, Text *out)
     if (count) append(out, "\n");
     cJSON_ArrayForEach(item, at(state, "item")) {
         if (out->len > 12000) break;
-        if (held_by(item,active) || item_near(item,room))
-            format(out, "%s: %s — %s\n", item_state(item, "Nearby"), js(item, "name"), js(item, "text"));
+        if (held_by(item,active) || item_near(item,room)) {
+            format(out,"%s: %s — %s",item_state(item,"Nearby"),js(item,"name"),js(item,"text"));
+            if (*js(item,"relation")) format(out," · %s %s",js(item,"relation"),js(item,"target"));
+            append(out,"\n");
+        }
     }
     cJSON_ArrayForEach(item, at(state, "npc")) {
         if (out->len > 14000) break;
@@ -373,9 +432,36 @@ static bool save_event(Json *story, int head, const char *type, const char *name
     set(event,"name",name);
     set(event,"text",text);
     set(event,"room",room);
+    if (!strcmp(type,"character")) integer(event,"id",cJSON_GetArraySize(events)+1);
     if (*actor) set(event,"actor",actor);
     cJSON_AddItemToArray(events,event);
     return true;
+}
+
+bool world_place(Json *story, int head, const char *name, const char *relation, const char *target)
+{
+    if (strcmp(relation,"in") && strcmp(relation,"on") && strcmp(relation,"under") && strcmp(relation,"beside"))
+        return false;
+    Json *state = world_state(story,head);
+    const char *room = js(state,"room"), *actor = js(state,"active");
+    const Json *item = named(at(state,"item"),name), *surface = named(at(state,"item"),target);
+    bool room_target = !strcmp(relation,"in") && *room && equal_name(room,target);
+    bool valid = (held_by(item,actor) || item_near(item,room)) &&
+        (room_target || (item_near(surface,room) && !equal_name(name,target)));
+    int left = cJSON_GetArraySize(at(state,"item"));
+    for (const Json *parent = room_target ? nullptr : surface; valid && parent; ) {
+        if (--left<0) { valid=false; break; }
+        const char *next = js(parent,"target");
+        if (!*next || equal_name(next,room)) break;
+        if (equal_name(next,name)) { valid = false; break; }
+        parent = named(at(state,"item"),next);
+    }
+    if (valid) {
+        save_event(story,head,"placement",js(item,"name"),room_target ? room : js(surface,"name"),room,actor);
+        set(at(at(story,"world"),"events")->child->prev,"relation",relation);
+    }
+    cJSON_Delete(state);
+    return valid;
 }
 
 bool world_character_tool(Json *story, int head, const Json *args)
@@ -570,11 +656,17 @@ void world_character_messages(const Preview *p, Json *messages)
     const char *speaker = str(&p->speaker);
     Json *path = story_path(p->story, p->parent);
     Text rules = {0};
-    format(&rules, "Speak as %s. Give a short in-character reply based on this conversation and the "
-        "information shared with you below. Treat it as potentially mistaken or outdated. Express "
-        "uncertainty when needed. Return dialogue or a visible reaction in prose. No tools are available.\n", speaker);
-    append(&rules, "For recent events, report only the sensations listed as your observations. "
-                   "If none are listed, say you noticed nothing about the event. Do not guess what made a signal.\n");
+    if (p->autopilot_planning)
+        format(&rules,"Speak as %s when choosing an intent. Use only your own conversation, local information, "
+            "observations and shared beliefs. Treat beliefs as potentially mistaken or outdated. "
+            "Return one JSON intent for the runtime to validate and execute.\n",speaker);
+    else {
+        format(&rules, "Speak as %s. Give a short in-character reply based on this conversation and the "
+            "information shared with you below. Treat it as potentially mistaken or outdated. Express "
+            "uncertainty when needed. Return dialogue or a visible reaction in prose. No tools are available.\n", speaker);
+        append(&rules, "For recent events, report only the sensations listed as your observations. "
+                       "If none are listed, say you noticed nothing about the event. Do not guess what made a signal.\n");
+    }
     if (p->completion_retry) append(&rules, "Reply in one complete sentence and end with punctuation.\n");
     simulation_observations(p->story, p->parent, speaker, &rules, false);
     simulation_attitude(p->story,p->parent,speaker,&rules);
@@ -612,7 +704,7 @@ void world_character_messages(const Preview *p, Json *messages)
         const Json *turn = turns[i - 1];
         character_message(messages, js(turn, "role"), js(turn, "content"));
     }
-    if (!count || strcmp(js(turns[0], "role"), "user"))
+    if (!p->autopilot_planning && (!count || strcmp(js(turns[0], "role"), "user")))
         character_message(messages, "user", "How do you respond?");
     cJSON_Delete(path);
 }

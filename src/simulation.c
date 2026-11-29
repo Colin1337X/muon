@@ -1950,8 +1950,20 @@ void simulation_command(App *a, const char *verb, const char *arg)
             const char *policy = js(a->story,"simUncertainty");
             app_info(a,"Simulation uncertainty");
             format(&a->info,"Policy %s\n/sim uncertainty on|nominal|strict · distributions · inspect · seed [TEXT]\n"
-                   "/sim uncertainty sample COUNT NORMAL_N DEMAND_N",
+                   "/sim uncertainty sample COUNT NORMAL_N DEMAND_N\n/sim uncertainty exact NORMAL_N DEMAND_N",
                    *policy ? policy : "hidden D20");
+        } else if (!strncmp(option,"exact ",6)) {
+            double normal, demand;
+            char extra;
+            if (sscanf(option+6,"%lf %lf %c",&normal,&demand,&extra)!=2 ||
+                !isfinite(normal) || normal<0 || normal>1e6 || !isfinite(demand) || demand<0 || demand>1e6) {
+                app_status(a,"Use /sim uncertainty exact NORMAL_N DEMAND_N.");
+                return;
+            }
+            const unsigned supported=parameter_traction_exact(normal,demand);
+            app_info(a,"Exact D20 traction experiment");
+            format(&a->info,"%u of 20 equiprobable outcomes support the load (%u%%).\n"
+                "Static Coulomb friction between 0.18 and 0.62. Story state was untouched.",supported,5*supported);
         } else if (!strncmp(option,"sample ",7)) {
             double count, normal, demand;
             char extra;

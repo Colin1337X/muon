@@ -93,6 +93,7 @@ typedef struct {
     unsigned unresolved_parameters;
     unsigned tool_schema_families;
     bool simulation_operator, private_simulation;
+    bool autopilot_planning;
     int narrator_requests;
     uint64_t narrator_prompt_tokens;
     bool tool_prose_only, tool_prose_retry, tool_measurement_retry;
@@ -144,6 +145,14 @@ static inline bool preview_busy(const Preview *preview)
     return preview->recall_job != nullptr || preview->auto_research_job != nullptr || preview->active > 0;
 }
 typedef struct {
+    Json *menu, *running, *draft;
+    Inference *job;
+    Text story_id, control_story, output, thinking, error, premise, references;
+    int selected, actor, cursor, head, revision, sim_revision, profile_revision, steps, party_size;
+    bool cancelled, bootstrap;
+} PhaseMenu;
+
+typedef struct {
     Workspace ws;
     Json *scene, *story;
     bool roleplay, demo, quit, compact, editing, slash, view_panel;
@@ -155,6 +164,7 @@ typedef struct {
     Inference *provider_job;
     bool provider_switching, provider_menu_request;
     ModelMenu model_menu;
+    PhaseMenu phase;
     Session session;
     const char *request_admin;
     char info_title[96];
@@ -231,6 +241,14 @@ void memory_binding(App *app, const char *binding);
 Inference *memory_start_recall(const App *app, const Json *story, const Json *messages);
 void world_command(App *app, const char *verb, char *argument);
 void world_character_messages(const Preview *p, Json *messages);
+Json *world_party(const Json *story, int head);
+void world_actor_context(const Json *story, int head, const char *name, Text *out);
+bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
+bool world_has_room(const Json *story, int head, const char *name);
+bool phase_command(App *a, const char *verb, const char *argument);
+bool phase_manual_allowed(App *a);
+bool phase_tick(App *a);
+void phase_close(App *a);
 Json *world_local_cast(const Json *story, int head);
 void world_context(const Json *story, int head, Text *out);
 const char *world_room(const Json *story, int head, Text *out);

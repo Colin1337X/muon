@@ -79,6 +79,17 @@ unsigned parameter_traction_samples(const char *seed, unsigned samples, double n
     }
     return supported;
 }
+
+unsigned parameter_traction_exact(double normal, double demand)
+{
+    unsigned supports = 0;
+    for (unsigned roll = 1; roll <= 20; ++roll) {
+        double coefficient;
+        if (parameter_map(FRICTION_LOW,FRICTION_HIGH,roll,false,false,&coefficient) &&
+            normal*coefficient >= demand) ++supports;
+    }
+    return supports;
+}
 static bool literal_label(const char *field)
 {
     return field && (!strcmp(field,"name") || !strcmp(field,"actor") || !strcmp(field,"other") ||
