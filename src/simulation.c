@@ -618,7 +618,9 @@ static const struct { unsigned families; const char *help; } schemas[] = {
     {SCHEMA_SOUND, "For acoustic material transmission set a blocker's material to {loss_db_per_m, reflectivity (0–1 amplitude)}. "
      "Optional medium has loss_db_per_m and speed_m_s; min_level_db sets the relative cutoff.\n"},
     {SCHEMA_LIQUID, "fluid: height (m), tank_area (m²), outlet_area (m²), seconds. "
-     "Use fluid.volume_exceeds(step,threshold in L) or fluid.level_exceeds(step,threshold in m).\n"},
+     "Drain example: {\"neutrino_tool\":\"fluid\",\"height\":0.5,\"tank_area\":1,\"outlet_area\":0.01,\"seconds\":2}. "
+     "Replace the example values with the scene's values. "
+     "Plan predicates: fluid.volume_exceeds(step,threshold in L) or fluid.level_exceeds(step,threshold in m).\n"},
     {SCHEMA_SOLID, "scene_surface: name, coefficient. traction3d: normal_n, demand_n, surface or coefficient. "
      "Query traction.supports_load(step) or prop.fails(step).\n"},
     {SCHEMA_THERMAL, "Query thermal.temperature_exceeds(step,threshold in K).\n"},
@@ -721,8 +723,9 @@ void simulation_prompt(const Preview *p, Text *system)
     if (!p->tool_prose_only) {
         const unsigned flags = turn_schema_families(p);
         format(system,"\nChoose tools autonomously when needed to determine or record what happens. Otherwise write in-world prose. "
-            "You have %d tool operations left. Return a JSON object with neutrino_tool, a JSON array of independent tools, "
-            "or an object with an actions array for ordered, atomic execution. Use continue:true if you need another tool round. "
+            "You have %d tool operations left. In each JSON tool object, neutrino_tool is a string and arguments are top-level fields. "
+            "For independent tools, return a JSON array. For dependent tools, return "
+            "an object with an actions array for ordered, atomic execution. Use continue:true if you need another tool round. "
             "Return tool calls alone. If a needed schema is absent, request it with "
             "{\"neutrino_tool\":\"tool_help\",\"family\":\"sound\"}. "
             "Families: world, body, geometry, sound, light, liquid, flow, solid, thermal, transfer, plan.\n",
