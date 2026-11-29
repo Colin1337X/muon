@@ -165,7 +165,7 @@ typedef struct {
     PartyRevision draft_base, observed, wave_base;
     PartyPlan plans[PARTY_PLANNERS];
     int event_actors[PARTY_SESSION_STEPS], event_count, event_next;
-    int selected, cursor, steps, party_size, wave_size, next_commit, wave, committed, planned_head;
+    int selected, cursor, steps, party_size, room_count, draft_page, wave_size, next_commit, wave, committed, planned_head;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
 
@@ -261,7 +261,8 @@ void world_character_messages(const Preview *p, Json *messages);
 Json *world_party(const Json *story, int head);
 void world_actor_context(const Json *story, int head, const char *name, Text *out);
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
-bool world_has_room(const Json *story, int head, const char *name);
+Json *world_bootstrap_events(const Json *story, int head, const Json *draft);
+void world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_manual_allowed(App *a);
 bool phase_tick(App *a);

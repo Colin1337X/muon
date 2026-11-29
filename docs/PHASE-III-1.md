@@ -4,7 +4,10 @@
 
 | Command | Behavior |
 | --- | --- |
-| `/bootstrap` | Opens the world setup panel. Set a premise, reference notes, and a party size, then generate and review a draft. |
+| `/bootstrap` | Opens the world setup panel. Set a premise and optional reference notes, then generate and review a draft. |
+| `/bootstrap rooms auto\|N` and `/bootstrap party auto\|N` | Let the model choose the counts or set exact targets for new rooms and controllable characters. An exact target may take several replies. |
+| `/bootstrap extend [direction]` | Ask for another batch of rooms, links, or characters and add it to the current draft. |
+| `/bootstrap page N` | Review another page of the current draft. |
 | `/party` and `/autopilot` | Open the party panel. Select a character to configure their objective, preset, and action budget. |
 | `/autopilot "Alice Morgan"` | Opens one character's profile. Explicitly enable their autopilot from this panel. |
 | `/autopilot step` | Gives one eligible character a planning opportunity in round-robin order. |
@@ -19,7 +22,9 @@ Terminal panels use ↑ and ↓ to select, Enter to activate, and Escape to clos
 
 ## Bootstrap and placement
 
-Bootstrap sends the user's premise and optional reference notes to the configured inference provider. A draft can contain up to eight new rooms and one to four controllable characters, with optional links between rooms. Preview creation validates all entries in a temporary world. Accepting validates again against the same story head and world revision and records the accepted draft as one branch event. Colliding room names are rejected. A partial or invalid draft remains outside the story. Accepted bootstrap runs keep provenance for the premise and supplied notes.
+Bootstrap sends the user's premise and optional reference notes to the configured inference provider. Rooms, controllable characters, and links have no fixed draft count limit. The provider's output limit determines how much it can return in one reply. Use **Extend this draft** or `/bootstrap extend` to build a larger draft across replies. The preview is paginated, and exact targets must be met before acceptance. Update remote gateways alongside clients so they can serve the bootstrap inference route.
+
+Each extension is validated against the earlier draft and the story. Duplicate room or character names and invalid references reject the batch while preserving the previous draft. Accepting validates the combined draft against the same story revision and records the entire draft at a single branch anchor. Accepted bootstrap runs keep the original premise and supplied reference notes.
 
 Placement reuses existing inventory reachability rules and stores its relationship on the world event log. Taking the item clears its placement. An item cannot be its own target or complete a containment cycle. These relationships describe semantic position within a room. Geometric support, load capacity, moving containers with contents, and collision constraints remain open.
 

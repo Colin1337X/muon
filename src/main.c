@@ -122,7 +122,7 @@ const Command commands[] = {
     {"control", " [NAME|all|name | value]", "Reclaim a party member or set a manuscript control"},
     {"autopilot", " [NAME|step|mode event|mode step]", "Configure autonomous party members and scheduling"},
     {"switch", " [NAME]", "Choose a party perspective"},
-    {"bootstrap", " [generate|accept]", "Configure and preview a generated world"},
+    {"bootstrap", " [rooms|party|generate|extend|page|accept]", "Configure and preview a generated world"},
     {"place", " ITEM [in|on|under|beside] PLACE", "Place an item relative to a nearby target"},
     {"preferences", " text", "Set workspace-wide writing preferences"},
     {"import", " file", "Import a workspace, chat, character card, or lorebook"},
@@ -182,7 +182,8 @@ Inference *app_inference(const App *a, const char *role, const Json *messages)
     Text route = {0};
     append(&route, role);
     const char *model = js(a->ws.root, "serverNarrator");
-    if ((!strcmp(role, "narrator") || !strcmp(role, "narrator-acoustic")) && *model)
+    if ((!strcmp(role, "narrator") || !strcmp(role, "narrator-acoustic") ||
+         !strcmp(role, "narrator-bootstrap")) && *model)
         format(&route, "/%s", model);
     Inference *job = inference_start(ui_endpoint(a), server_token(a), str(&route), messages);
     release(&route);

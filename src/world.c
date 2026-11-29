@@ -255,9 +255,10 @@ Json *world_party(const Json *story, int head)
 {
     Json *state = world_state(story,head);
     Json *party = at(state,"party"), *member;
+    const char *fallback=js(cJSON_GetArrayItem(at(state,"rooms"),0),"name");
     cJSON_ArrayForEach(member,party) {
         const char *name = js(member,"name");
-        set(member,"room",actor_room(state,name));
+        if (!*js(member,"room")) set(member,"room",fallback);
         put(member,"perspective",cJSON_CreateBool(equal_name(name,js(state,"active"))));
     }
     cJSON_DetachItemFromObjectCaseSensitive(state,"party");
@@ -278,14 +279,6 @@ void world_actor_context(const Json *story, int head, const char *name, Text *ou
         release(&room);
     }
     cJSON_Delete(state);
-}
-
-bool world_has_room(const Json *story, int head, const char *name)
-{
-    Json *state = world_state(story,head);
-    const bool exists = named(at(state,"rooms"),name)!=nullptr;
-    cJSON_Delete(state);
-    return exists;
 }
 
 static bool link_matches(const Json *link, const char *a, const char *b)
@@ -422,20 +415,77 @@ bool world_item_available(const Json *story, const char *name)
     return available;
 }
 
-static bool save_event(Json *story, int head, const char *type, const char *name,
-                       const char *text, const char *room, const char *actor)
+static Json *world_event(int head, const char *type, const char *name, const char *text,
+                         const char *room, const char *actor)
 {
-    Json *events = array(world_object(story),"events");
     Json *event = cJSON_CreateObject();
     integer(event,"at",head);
     set(event,"type",type);
     set(event,"name",name);
     set(event,"text",text);
     set(event,"room",room);
-    if (!strcmp(type,"character")) integer(event,"id",cJSON_GetArraySize(events)+1);
     if (*actor) set(event,"actor",actor);
-    cJSON_AddItemToArray(events,event);
+    return event;
+}
+
+static bool save_event(Json *story, int head, const char *type, const char *name,
+                       const char *text, const char *room, const char *actor)
+{
+    Json *events = array(world_object(story),"events");
+    Json *event = world_event(head,type,name,text,room,actor);
+    if (!strcmp(type,"character")) integer(event,"id",cJSON_GetArraySize(events)+1);
+    if (!cJSON_AddItemToArray(events,event)) abort();
     return true;
+}
+
+Json *world_bootstrap_events(const Json *story, int head, const Json *draft)
+{
+    Json *state=world_state(story,head), *staged=cJSON_CreateArray();
+    const Json *rooms=at(state,"rooms"), *entry;
+    cJSON_ArrayForEach(entry,at(draft,"rooms")) {
+        const char *name=js(entry,"name"), *text=js(entry,"description");
+        if (!valid_name(name) || !*text || strlen(text)>600 || named(rooms,name)) goto invalid;
+        Json *event=world_event(head,"room",name,text,"","");
+        if (!cJSON_AddItemToArray(staged,event)) abort();
+        replay(state,event);
+    }
+    cJSON_ArrayForEach(entry,at(draft,"links")) {
+        const Json *from=named(rooms,js(entry,"from")), *to=named(rooms,js(entry,"to"));
+        if (!from || !to || from==to) goto invalid;
+        if (linked(state,js(from,"name"),js(to,"name"))) continue;
+        Json *event=world_event(head,"link",js(from,"name"),"",js(to,"name"),"");
+        if (!cJSON_AddItemToArray(staged,event)) abort();
+        replay(state,event);
+    }
+    cJSON_ArrayForEach(entry,at(draft,"characters")) {
+        const char *name=js(entry,"name"), *text=js(entry,"description");
+        const Json *room=named(rooms,js(entry,"room"));
+        if (!valid_name(name) || !*text || strlen(text)>600 || !room ||
+            named(at(state,"party"),name) || named(at(state,"npc"),name)) goto invalid;
+        Json *event=world_event(head,"character",name,text,js(room,"name"),"");
+        if (!cJSON_AddItemToArray(staged,event)) abort();
+        replay(state,event);
+    }
+    cJSON_Delete(state);
+    return staged;
+
+invalid:
+    cJSON_Delete(state);
+    cJSON_Delete(staged);
+    return nullptr;
+}
+
+void world_append_events(Json *story, int head, Json *staged)
+{
+    Json *events=array(world_object(story),"events");
+    int ordinal=cJSON_GetArraySize(events);
+    while (staged->child) {
+        Json *event=cJSON_DetachItemViaPointer(staged,staged->child);
+        ++ordinal;
+        integer(event,"at",head);
+        if (!strcmp(js(event,"type"),"character")) integer(event,"id",ordinal);
+        if (!cJSON_AddItemToArray(events,event)) abort();
+    }
 }
 
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target)
