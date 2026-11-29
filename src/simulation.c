@@ -455,14 +455,14 @@ static void clock_text(const Json *state, Text *out)
     if (step) format(out,"%" PRIu64 " min per reply\n",step);
     else append(out, "manual clock\n");
 }
-static void describe(const Json *story, int head, const Json *state, Text *out, bool bars)
+static void describe(const Json *story, int head, const Json *state, Text *out, bool bars, bool show_constants)
 {
     Text local = {0};
     world_room(story, head, &local);
     format(out, "Location: %s\n", local.len ? str(&local) : "unnamed scene");
     clock_text(state, out);
     const bool restricted = !bars && parameter_private(state);
-    if (!restricted) physics_describe(at(state, "physics"), out);
+    if (!restricted && show_constants) physics_describe(at(state, "physics"), out);
     if (!restricted && (at(at(state,"physics"),"room3d") || at(at(state,"physics"),"rooms3d"))) {
         physics_run("scene_inspect", nullptr, at(state, "physics"), out);
         append(out, "\n");
@@ -700,6 +700,85 @@ static unsigned turn_schema_families(const Preview *p)
     return schema_prerequisites(flags);
 }
 
+static const char *drain_phrase(const char *text, const char *phrase)
+{
+    while (isspace((unsigned char)*text)) ++text;
+    while (*phrase && tolower((unsigned char)*text) == (unsigned char)*phrase) { ++text; ++phrase; }
+    return !*phrase && (unsigned char)*text<128 && !cue_char((unsigned char)*text) ? text : nullptr;
+}
+
+static const char *drain_quantity(const char *text, double *value)
+{
+    while (isspace((unsigned char)*text)) ++text;
+    if (isdigit((unsigned char)*text) || *text == '.' || *text == '+' || *text == '-') {
+        char *end;
+        *value = strtod(text,&end);
+        return end != text && isfinite(*value) ? end : nullptr;
+    }
+    static const char *const words[] = {"zero","one","two","three","four","five","six","seven","eight","nine","ten"};
+    for (size_t i = 0; i < sizeof words/sizeof *words; ++i) {
+        const char *end = drain_phrase(text,words[i]);
+        if (end) { *value = (double)i; return end; }
+    }
+    const char *end = drain_phrase(text,"a");
+    if (end) *value = 1;
+    return end;
+}
+
+static bool drain_inputs(const Preview *p, double values[4])
+{
+    const Json *player = story_pick(p->story,p->parent);
+    if (p->simulation_operator || strcmp(js(player,"role"),"user")) return false;
+    const char *text = js(player,"content");
+    if (strpbrk(text,"{[") || !(cue_families(text)&SCHEMA_LIQUID)) return false;
+    enum { DEPTH, TANK_AREA, OUTLET_AREA, DURATION };
+    static const struct { unsigned field; const char *prefix, *suffix; } rules[] = {
+        {DEPTH,"water","deep"}, {DEPTH,"water is","deep"}, {DEPTH,"depth of",""},
+        {TANK_AREA,"cross section of",""}, {TANK_AREA,"cross-section of",""},
+        {TANK_AREA,"tank area of",""}, {TANK_AREA,"with a","cross section"},
+        {OUTLET_AREA,"outlet of area",""}, {OUTLET_AREA,"outlet area of",""},
+        {OUTLET_AREA,"drain of",""}, {DURATION,"for",""}
+    };
+    static const char *const length_units[] = {"metres","metre","meters","meter","m"};
+    static const char *const area_units[] = {"square metres","square metre","square meters","square meter","m²","m2"};
+    static const char *const time_units[] = {"seconds","second","s"};
+    unsigned found = 0;
+    for (const char *start = text; *start; ++start) {
+        if (!cue_char((unsigned char)*start) || (start>text && cue_char((unsigned char)start[-1]))) continue;
+        for (size_t i = 0; i < sizeof rules/sizeof *rules; ++i) {
+            const unsigned field = rules[i].field;
+            const char *prefix = drain_phrase(start,rules[i].prefix);
+            double value;
+            const char *quantity = prefix ? drain_quantity(prefix,&value) : nullptr;
+            if (!quantity) continue;
+            const char *const *units = field==DEPTH ? length_units : field==DURATION ? time_units : area_units;
+            const size_t count = field==DEPTH ? sizeof length_units/sizeof *length_units :
+                field==DURATION ? sizeof time_units/sizeof *time_units : sizeof area_units/sizeof *area_units;
+            for (size_t j = 0; j < count; ++j) {
+                const char *unit = drain_phrase(quantity,units[j]);
+                if (!unit || (*rules[i].suffix && !drain_phrase(unit,rules[i].suffix))) continue;
+                if ((found&(1u<<field)) && values[field]!=value) return false;
+                values[field] = value;
+                found |= 1u<<field;
+                break;
+            }
+        }
+    }
+    return found==(1u << (DURATION+1))-1;
+}
+
+static Json *supplied_fluid_arguments(const Preview *p, const Json *selection)
+{
+    double values[4];
+    if (strcmp(js(selection,"neutrino_tool"),"fluid") || !drain_inputs(p,values)) return nullptr;
+    Json *op = cJSON_CreateObject();
+    set(op,"neutrino_tool","fluid");
+    const char *const fields[] = {"height","tank_area","outlet_area","seconds"};
+    for (size_t i = 0; i < sizeof fields/sizeof *fields; ++i)
+        put(op,fields[i],cJSON_CreateNumber(values[i]));
+    return op;
+}
+
 void simulation_prompt(const Preview *p, Text *system)
 {
     if (!simulation_enabled(p->story)) return;
@@ -715,7 +794,8 @@ void simulation_prompt(const Preview *p, Text *system)
         append(system,str(&world));
         release(&world);
     }
-    describe(staged ? staged : p->story, p->parent, state, &context, false);
+    describe(staged ? staged : p->story, p->parent, state, &context, false,
+             !p->tool_prose_only || !p->reading_count);
     append(system, str(&context));
     release(&context);
     cJSON_Delete(state);
@@ -731,6 +811,10 @@ void simulation_prompt(const Preview *p, Text *system)
             "Families: world, body, geometry, sound, light, liquid, flow, solid, thermal, transfer, plan.\n",
             SIM_TOOL_LIMIT-p->tool_rounds);
         schema_help(system,flags);
+        double drain[4];
+        if ((flags&SCHEMA_LIQUID) && drain_inputs(p,drain))
+            append(system,"The player's tank drainage inputs are already bound to this turn. If measuring it, "
+                "reply only with {\"neutrino_tool\":\"fluid\"}. The runtime uses the supplied depth, areas and duration.\n");
         if (flags & SCHEMA_PLAN)
             append(system,"For an unknown registered parameter use PBTI (default) or EBTI in a sim_plan. "
                 "{\"known\":true} requires established data.\n");
@@ -1024,9 +1108,18 @@ bool simulation_acoustic_selection_prompt(const Preview *p, Text *out, const cha
     return true;
 }
 
-static void trace_acoustic_selection(Preview *p, const Json *expanded, const char *request)
+static Json *supplied_tool_arguments(const Preview *p, const Json *selection)
 {
-    if (expanded)
+    Json *fluid = supplied_fluid_arguments(p,selection);
+    return fluid ? fluid : supplied_acoustic_arguments(p,selection);
+}
+
+static void trace_supplied_selection(Preview *p, const Json *expanded, const char *request)
+{
+    if (!expanded) return;
+    if (!strcmp(js(expanded,"neutrino_tool"),"fluid"))
+        format(&p->tool_results,"Narrator drainage selection: %s\nUsing the exact player-supplied tank drainage inputs.\n",request);
+    else
         format(&p->tool_results, "Narrator acoustic selection: %s\nUsing the matching player-supplied acoustic arguments.\n",
                request);
 }
@@ -1266,12 +1359,12 @@ static bool execute_read_only_batch(Preview *p, const Json *batch, const char *j
     format(&p->tool_results, "Read-only batch submitted by the narrator:\n%s\n", json);
     PlanBudget budget = plan_budget(p->story);
     cJSON_ArrayForEach(item, batch) {
-        Json *expanded = supplied_acoustic_arguments(p, item);
+        Json *expanded = supplied_tool_arguments(p, item);
         const Json *selected = expanded ? expanded : item;
         char *raw = cJSON_PrintUnformatted(item);
         char *effective = expanded ? cJSON_PrintUnformatted(expanded) : raw;
         if (!raw || !effective) abort();
-        trace_acoustic_selection(p, expanded, raw);
+        trace_supplied_selection(p, expanded, raw);
         if (already_requested(p, selected))
             format(&p->tool_results, "Repeated tool request skipped inside the batch.\n%s\n", effective);
         else execute_tool(p, selected, effective, &budget);
@@ -1342,7 +1435,9 @@ static bool execute_action_order(Preview *p, const Json *plan)
             append(&failure,"Invalid action fields or authority.");
             break;
         }
-        const bool requested_unknown = parameter_syntax(op);
+        double drain[4];
+        const bool grounded = !strcmp(js(op,"neutrino_tool"),"fluid") && drain_inputs(p,drain);
+        const bool requested_unknown = !grounded && parameter_syntax(op);
         restricted |= !p->simulation_operator && requested_unknown;
         Json *conditional_op = nullptr;
         const Json *condition = typed ? at(op, "when") : nullptr;
@@ -1367,7 +1462,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
             cJSON_DeleteItemFromObjectCaseSensitive(conditional_op, "when");
         }
         const Json *requested = conditional_op ? conditional_op : op;
-        Json *expanded = supplied_acoustic_arguments(p, requested);
+        Json *expanded = supplied_tool_arguments(p, requested);
         const Json *candidate = expanded ? expanded : requested;
         Json *concrete = nullptr, *provenance = nullptr;
         ParameterResult resolution = parameter_resolve(p->story,p->parent,state,candidate,&unresolved,&concrete,&provenance);
@@ -1438,6 +1533,10 @@ static bool execute_action_order(Preview *p, const Json *plan)
             }
         }
         if (valid) {
+            if (grounded && !restricted) {
+                append(&results,"Using the exact player-supplied tank drainage inputs.\n");
+                if (typed) format(&staged_feedback,"%d. %s\n",p->tool_rounds + index,str(&result));
+            }
             char *json = cJSON_PrintUnformatted(restricted ? requested : effective);
             if (!json) abort();
             format(&results, "%d. %s\n%s\n", p->tool_rounds + index,
@@ -1640,7 +1739,7 @@ SimulationReply simulation_tool_reply(Preview *p, const char *body)
         cJSON_Delete(op);
         return SIM_REGENERATE;
     }
-    Json *expanded = supplied_acoustic_arguments(p, op);
+    Json *expanded = supplied_tool_arguments(p, op);
     const Json *selected = expanded ? expanded : op;
     const char *tool = js(selected, "neutrino_tool");
     bool duplicate = already_requested(p, selected);
@@ -1656,10 +1755,12 @@ SimulationReply simulation_tool_reply(Preview *p, const char *body)
     }
     char *effective = expanded ? cJSON_PrintUnformatted(expanded) : nullptr;
     if (expanded && !effective) abort();
-    trace_acoustic_selection(p, expanded, str(&json));
+    trace_supplied_selection(p, expanded, str(&json));
     PlanBudget budget = plan_budget(p->story);
+    const int prior_readings = p->reading_count;
     execute_tool(p, selected, expanded ? effective : str(&json), &budget);
-    if (expanded && simulation_attached_acoustic_turn(p)) p->tool_prose_only = true;
+    if (expanded && ((!strcmp(tool,"fluid") && p->reading_count>prior_readings) ||
+                     simulation_attached_acoustic_turn(p))) p->tool_prose_only = true;
     cJSON_free(effective);
     cJSON_Delete(expanded);
     release(&json);
@@ -1821,7 +1922,7 @@ void simulation_command(App *a, const char *verb, const char *arg)
                 append(&a->info, "\n/time set DAY HH:MM  ·  /time auto MINUTES|off  ·  /time advance MINUTES");
             } else {
                 format(&a->info, "Narrator tools %s · /stats on|off\n\n", simulation_enabled(a->story) ? "on" : "off");
-                describe(a->story, head, state, &a->info, true);
+                describe(a->story, head, state, &a->info, true, true);
                 append(&a->info, "\n/sim shows stat, injury, inventory and physics commands.");
             }
             cJSON_Delete(state);

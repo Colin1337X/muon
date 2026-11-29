@@ -2000,6 +2000,7 @@ static bool measurement_protocol(void)
         !physics_prose_matches(p.readings, p.reading_count, "The tank emptied in ten seconds.") &&
         !physics_prose_matches(p.readings, p.reading_count, "The simulation says the tank holds 0.95924 cubic meters.") &&
         !physics_prose_matches(p.readings, p.reading_count, "The water level is already 80% full.") &&
+        !physics_prose_matches(p.readings, p.reading_count, "The 0.62% drain coefficient lets the water flow.") &&
         !physics_prose_matches(p.readings, p.reading_count, "The water in the tank is thinning, the flow accelerating.") &&
         physics_prose_matches(p.readings, p.reading_count, "The tank holds about 1.91848 cubic meters.");
     Text prose = {0};
@@ -2376,6 +2377,49 @@ static bool schema_routing(void)
     return ok;
 }
 
+static bool player_drainage_inputs(void)
+{
+    const char *cue = "A tank contains water 1.0 metres deep with a cross section of 2.0 square metres. "
+                      "An outlet of area 0.003 square metres stays open for 10 seconds.";
+    const char *wrong = "{\"neutrino_tool\":\"fluid\",\"height\":0.99,\"tank_area\":2,"
+                        "\"outlet_area\":0.003,\"seconds\":10,\"known\":true,\"allow\":true}";
+    const char *exact = "{\"neutrino_tool\":\"fluid\",\"height\":1,\"tank_area\":2,\"outlet_area\":0.003,\"seconds\":10}";
+    bool ok = true;
+    for (int variant = 0; variant < 3; ++variant) {
+        Workspace ws = {0};
+        Preview p = {.story=cJSON_Parse("{\"simEnabled\":true,\"nodes\":[]}")};
+        p.parent = story_push(&ws,p.story,0,"user",variant==1 ?
+            "The water is a metre deep with a cross section of 2 m², and an outlet of area 0.003 m² open for ten seconds." : cue);
+        Text request = {0}, prompt = {0};
+        simulation_prompt(&p,&prompt);
+        const bool prompted = strstr(str(&prompt),"inputs are already bound") && !p.tool_requests;
+        if (variant==0) append(&request,wrong);
+        else if (variant==1) format(&request,"[%s]",wrong);
+        else format(&request,
+            "{\"neutrino_tool\":\"sim_plan\",\"mode\":\"stage\",\"name\":\"drainage\",\"actions\":[%s],\"queries\":[]}",wrong);
+        const bool executed = simulation_tool_reply(&p,str(&request))==SIM_REGENERATE &&
+            p.reading_count==1 && cJSON_GetArraySize(p.tool_pending)==0 &&
+            strstr(str(&p.tool_results),exact) &&
+            strstr(str(&p.tool_results),"drained 81.525 L") &&
+            strstr(str(&p.tool_feedback),"drained 81.525 L");
+        if (!prompted || !executed)
+            fprintf(stderr,"Drainage variant %d, bound prompt %d, readings %d\n%s\n%s\n",
+                variant,prompted,p.reading_count,str(&p.tool_results),str(&p.tool_feedback));
+        ok &= prompted && executed;
+        release(&prompt); release(&request); free_protocol(&p);
+    }
+
+    Workspace ws = {0};
+    Preview ambiguous = {.story=cJSON_Parse("{\"simEnabled\":true,\"nodes\":[]}")};
+    Text multiple = {0}, prompt = {0};
+    format(&multiple,"%s Or leave it open for 5 seconds instead.",cue);
+    ambiguous.parent = story_push(&ws,ambiguous.story,0,"user",str(&multiple));
+    simulation_prompt(&ambiguous,&prompt);
+    ok = ok && !strstr(str(&prompt),"inputs are already bound");
+    release(&multiple); release(&prompt); free_protocol(&ambiguous);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--uncertainty-timing")) return uncertainty_timing();
@@ -2419,6 +2463,10 @@ int main(int argc, char **argv)
     int failures = 0;
     if (!schema_routing()) {
         fputs("Tool discovery must show only selected families and leave world state untouched.\n", stderr);
+        failures++;
+    }
+    if (!player_drainage_inputs()) {
+        fputs("Drainage must use explicit player inputs across all tool call shapes.\n", stderr);
         failures++;
     }
     if (!tool_protocol()) {

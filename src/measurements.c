@@ -180,6 +180,8 @@ static bool sentence_matches(const PhysicsReading *readings, int count, const ch
         strstr(sentence, "outlet") || strstr(sentence, "water level") || strstr(sentence, "flow") ||
         strstr(sentence, "simulation") || strstr(sentence, "took") || strstr(sentence, "elapsed");
     const bool level = strstr(sentence, "level") || strstr(sentence, "depth") || strstr(sentence, "remaining");
+    const bool drain_coefficient = has_fluid && (strstr(sentence,"drain coefficient") ||
+        strstr(sentence,"outlet coefficient") || strstr(sentence,"discharge coefficient"));
     if (strstr(sentence, "tank emptied") || strstr(sentence, "tank is empty") ||
         strstr(sentence, "tank was empty") || strstr(sentence, "tank ran dry")) {
         bool empty = false;
@@ -226,6 +228,7 @@ static bool sentence_matches(const PhysicsReading *readings, int count, const ch
         const char *number = p;
         p = end - 1;
         Unit unit = measurement_unit(end);
+        if (drain_coefficient && (unit==PERCENT || unit==UNKNOWN_UNIT)) return false;
         MeasurementTopic seconds = NO_TOPIC;
         if (unit == SECONDS) {
             if (fluid && (direct || echo)) seconds = seconds_topic(sentence, number, end);
