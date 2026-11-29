@@ -508,111 +508,195 @@ bool simulation_enabled(const Json *story)
 {
     return cJSON_IsTrue(at(story, "simEnabled"));
 }
-static const char tool_help[] =
-    "Tools and fields\n"
-    "stat: actor, metric (hunger/thirst/bladder/bowels/mood), value (0–100). For location use metric=location and location text.\n"
-    "bond: actor, other, value (-100–100). This is directional.\n"
-    "injury: actor, part, kind, severity (mild/moderate/severe/critical).\n"
-    "treat or heal: actor, part, kind.\n"
-    "set_time: minutes since start of day one. advance: minutes to elapse. auto_time: minutes per reply (0 disables).\n"
-    "world_inspect: list the branch's rooms, connections, characters and items; optional offset for more.\n"
-    "world: action room (name, description), remove_room (name), connect/disconnect (name, room), "
-    "move (name of connected room), relocate (name for a scene transition), weather (description), "
-    "npc/item (name, room, description for new entries), "
-    "remove_npc/remove_item (name). Existing entities can be moved or edited.\n"
-    "character: action create (name, description, optional room) or switch (name, or @default).\n"
-    "inventory: action (add/edit/take/drop/wear/remove/give), name, description for add/edit, target for give. "
-    "World and inventory actions can include actor (party member name or @default); otherwise use the active character. "
-    "World actions say (description) and use (name, optional description) record events.\n";
-static const char scenario_help[] =
-    "scene_material registers a name with acoustic and/or optical property objects; scene_place can reference it with material_id.\n"
-    "scene_air selects a material_id for room-medium attenuation. scene_translate moves a named box by an offset vector. "
-    "Scene acoustic and light endpoints can use source_entity and receiver_entity instead of coordinates. "
-    "Set max_bounces (0–4) to include recursive specular reflections.\n"
-    "scene_sensor attaches a receiver for name (a character in the room), listener [x,y,z], "
-    "optional min_level_db and min_power. off:true removes the sensor. "
-    "When a real sound or flash occurs, use scene_emit with source or source_entity, sound:true and/or light:true, "
-    "optional max_bounces and wall_reflectivity for light. The simulator checks all present receivers and records "
-    "only positive detections on acceptance. Narrate only the senses each character detected and leave the source unidentified. "
-    "Use scene_acoustic or scene_light for measurements that should leave knowledge unchanged.\n"
-    "For voxel CFD, add solid_geometry:true with method:cfd to scene_medium. "
-    "raster:conservative marks every cell overlapping a solid box. "
-    "boundary:closed seals the exterior; periodic is the default. scene_flow probes concentration. "
-    "scene_flow_step advances a saved field by seconds. scene_flow_reset clears it.\n"
-    "Rigid bodies: scene_body attaches mass_kg (dry mass), optional liquid_l, restitution and velocity to a named object. "
-    "scene_constraint takes name and mode fixed/free/rail; rail uses axis x/y/z. scene_step advances the room by seconds. "
-    "Use scene_material mechanical:{fracture_j} to set an impact threshold for a brittle object. "
-    "scene_impulse takes name, impulse_ns vector, and optional center-relative offset_m. "
-    "Query entity.rotated, entity.moved, entity.contacts (with target), entity.structural_failure and fluid.leaves_container by name. "
-    "fluid.spill_deposited and fluid.deposits_on (with target) give volume and footprint. scene_spill reads this by entity.\n"
-    "scene_runoff configures min_xy, max_xy, cells, optional conductivity_m2_s and slope. "
-    "scene_step moves landed water across the grid. Query fluid.pools_on (entity,target,threshold in L), "
-    "fluid.depth_exceeds (entity,optional target,threshold in m), or use scene_puddles by entity.\n"
-    "flow3d and scene_medium accept porous:{permeability_m2,porosity,optional min/max region,optional drive_m_s2} with method:cfd. "
-    "Measure porous speed with flow.porous_speed_exceeds(step,threshold in m/s) after scene_flow.\n"
-    "gas_liquid_absorption: gas_volume_m3, liquid_volume_m3, gas_kg_m3, optional liquid_kg_m3, partition, kla_s_inv, seconds. "
-    "vapor_sorption: dry_mass_kg, relative_humidity (0..1), capacity_kg_per_kg, affinity, rate_s_inv, optional initial_kg_per_kg, seconds. "
-    "polymer_moisture_uptake: dry_mass_kg, thickness_m, diffusivity_m2_s, surface_kg_per_kg, optional initial_kg_per_kg, seconds. "
-    "Query mass_transfer.transferred_exceeds or mass_transfer.final_exceeds with step and threshold in kg.\n"
-    "sim_plan: name, mode (hypothetical/stage), actions (ordered tool objects), queries (id and predicate). "
-    "Hypothetical plans leave the story unchanged. Predicates: entity.exists(entity), entity.overlaps(entity,target), "
-    "fluid.volume_exceeds(step,threshold in L), fluid.level_exceeds(step,threshold in m), "
-    "fluid.concentration_exceeds(step,relative tracer threshold), "
-    "signal.reaches_receiver(step), signal.arrival_before(step,threshold in ms), "
-    "signal.power_exceeds(step,relative optical power threshold). Steps are one-based. "
-    "An action's optional when condition uses the same predicate fields as a query without id, "
-    "and may specify expect:false to run on a false result.\n"
-    "Valid minimal example (replace the example values with the scene's own): "
-    "{\"neutrino_tool\":\"sim_plan\",\"name\":\"drain\",\"mode\":\"hypothetical\","
-    "\"actions\":[{\"neutrino_tool\":\"fluid\",\"height\":1,\"tank_area\":2,\"outlet_area\":0.003,\"seconds\":10}],"
-    "\"queries\":[{\"id\":\"spills\",\"predicate\":\"fluid.volume_exceeds\",\"step\":1,\"threshold\":80}]}. "
-    "Use these exact field names and numeric values without unit suffixes. Send the tool object alone.\n";
+enum {
+    SCHEMA_WORLD = 1u << 0, SCHEMA_BODY = 1u << 1, SCHEMA_GEOMETRY = 1u << 2,
+    SCHEMA_SOUND = 1u << 3, SCHEMA_LIGHT = 1u << 4, SCHEMA_LIQUID = 1u << 5,
+    SCHEMA_FLOW = 1u << 6, SCHEMA_SOLID = 1u << 7, SCHEMA_THERMAL = 1u << 8,
+    SCHEMA_TRANSFER = 1u << 9, SCHEMA_PLAN = 1u << 10
+};
+static const struct { const char *name, *cues; unsigned flag; } schema_families[] = {
+    {"world","world world_inspect character inventory pick take takes took carry carrying drop dropped give gives hand handed equip remove wear pockets travel relocate enters exit inventory belongings backpack",SCHEMA_WORLD},
+    {"body","stat bond injury hurt wound injuries bruise injured treat heal hunger hungry thirst thirsty mood relationship persuade persuasion fatigue time minutes hours clock advance",SCHEMA_BODY},
+    {"geometry","geometry scene_room scene_place scene_rays ray rays map layout coordinates wall walls doorway partition distance obstruction across behind blocked",SCHEMA_GEOMETRY},
+    {"sound","acoustic scene_acoustic hear hears heard hearing listen listens listening sound sounds whistle whistles voice voices shout shouts echo echoes muffled audible audibility whisper whispers",SCHEMA_SOUND},
+    {"light","scene_light light lighting flash flashes see sees seeing sight visible visibility dark illuminate shadow reflection glare optical",SCHEMA_LIGHT},
+    {"liquid","fluid water drain drains drained drainage draining tank outlet aperture jug spill spills spilled puddle puddles runoff reservoir liquid leak bucket",SCHEMA_LIQUID},
+    {"flow","flow3d scene_medium scene_flow gas air smoke ventilation ventilate airflow exhaust inflow outflow wind fog tracer cfd porous pressure",SCHEMA_FLOW},
+    {"solid","scene_body scene_step scene_impulse elastic3d softbody3d trajectory3d traction3d scene_surface prop_load traction friction move push pulls pull force fall falls falling impact fracture breaks shatters rigid cabinet weight deformation",SCHEMA_SOLID},
+    {"thermal","thermal3d ignition3d temperature warming warm heat hot cold cooling thermal kelvin ignition",SCHEMA_THERMAL},
+    {"transfer","gas_liquid_absorption vapor_sorption polymer_moisture_uptake absorption sorption moisture humidity polymer diffusion",SCHEMA_TRANSFER},
+    {"plan","sim_plan simulate simulation hypothetical experiment",SCHEMA_PLAN},
+};
+static const struct { unsigned families; const char *help; } schemas[] = {
+    {SCHEMA_BODY, "stat: actor, metric (hunger/thirst/bladder/bowels/mood), value (0–100). For location use metric=location and location text.\n"},
+    {SCHEMA_BODY, "bond: actor, other, value (-100–100). This is directional.\n"},
+    {SCHEMA_BODY, "injury: actor, part, kind, severity (mild/moderate/severe/critical).\n"},
+    {SCHEMA_BODY, "treat or heal: actor, part, kind.\n"},
+    {SCHEMA_BODY, "set_time: minutes since start of day one. advance: minutes to elapse. auto_time: minutes per reply (0 disables).\n"},
+    {SCHEMA_WORLD, "world_inspect: list the branch's rooms, connections, characters and items; optional offset for more.\n"},
+    {SCHEMA_WORLD, "world: action room (name, description), remove_room (name), connect/disconnect (name, room), "
+     "move (name of connected room), relocate (name for a scene transition), weather (description), "
+     "npc/item (name, room, description for new entries), "
+     "remove_npc/remove_item (name). Existing entities can be moved or edited.\n"},
+    {SCHEMA_WORLD, "character: action create (name, description, optional room) or switch (name, or @default).\n"},
+    {SCHEMA_WORLD, "inventory: action (add/edit/take/drop/wear/remove/give), name, description for add/edit, target for give. "
+     "World and inventory actions can include actor (party member name or @default); otherwise use the active character. "
+     "World actions say (description) and use (name, optional description) record events.\n"},
+    {SCHEMA_GEOMETRY | SCHEMA_SOLID | SCHEMA_SOUND | SCHEMA_LIGHT, "scene_material registers a name with acoustic and/or optical property objects; scene_place can reference it with material_id.\n"},
+    {SCHEMA_SOUND | SCHEMA_LIGHT, "scene_air selects a material_id for room-medium attenuation. scene_translate moves a named box by an offset vector. "
+     "Scene acoustic and light endpoints can use source_entity and receiver_entity instead of coordinates. "
+     "Set max_bounces (0–4) to include recursive specular reflections.\n"},
+    {SCHEMA_SOUND | SCHEMA_LIGHT, "scene_sensor attaches a receiver for name (a character in the room), listener [x,y,z], "
+     "optional min_level_db and min_power. off:true removes the sensor. "
+     "When a real sound or flash occurs, use scene_emit with source or source_entity, sound:true and/or light:true, "
+     "optional max_bounces and wall_reflectivity for light. The simulator checks all present receivers and records "
+     "only positive detections on acceptance. Narrate only the senses each character detected and leave the source unidentified. "
+     "Use scene_acoustic or scene_light for measurements that should leave knowledge unchanged.\n"},
+    {SCHEMA_FLOW, "For voxel CFD, add solid_geometry:true with method:cfd to scene_medium. "
+     "raster:conservative marks every cell overlapping a solid box. "
+     "boundary:closed seals the exterior; periodic is the default. scene_flow probes concentration. "
+     "scene_flow_step advances a saved field by seconds. scene_flow_reset clears it.\n"},
+    {SCHEMA_SOLID, "Rigid bodies: scene_body attaches mass_kg (dry mass), optional liquid_l, restitution and velocity to a named object. "
+     "scene_constraint takes name and mode fixed/free/rail; rail uses axis x/y/z. scene_step advances the room by seconds. "
+     "Use scene_material mechanical:{fracture_j} to set an impact threshold for a brittle object. "
+     "scene_impulse takes name, impulse_ns vector, and optional center-relative offset_m. "
+     "Query entity.rotated, entity.moved, entity.contacts (with target), entity.structural_failure and fluid.leaves_container by name. "
+     "fluid.spill_deposited and fluid.deposits_on (with target) give volume and footprint. scene_spill reads this by entity.\n"},
+    {SCHEMA_LIQUID | SCHEMA_SOLID, "scene_runoff configures min_xy, max_xy, cells, optional conductivity_m2_s and slope. "
+     "scene_step moves landed water across the grid. Query fluid.pools_on (entity,target,threshold in L), "
+     "fluid.depth_exceeds (entity,optional target,threshold in m), or use scene_puddles by entity.\n"},
+    {SCHEMA_FLOW, "flow3d and scene_medium accept porous:{permeability_m2,porosity,optional min/max region,optional drive_m_s2} with method:cfd. "
+     "Measure porous speed with flow.porous_speed_exceeds(step,threshold in m/s) after scene_flow.\n"},
+    {SCHEMA_TRANSFER, "gas_liquid_absorption: gas_volume_m3, liquid_volume_m3, gas_kg_m3, optional liquid_kg_m3, partition, kla_s_inv, seconds. "
+     "vapor_sorption: dry_mass_kg, relative_humidity (0..1), capacity_kg_per_kg, affinity, rate_s_inv, optional initial_kg_per_kg, seconds. "
+     "polymer_moisture_uptake: dry_mass_kg, thickness_m, diffusivity_m2_s, surface_kg_per_kg, optional initial_kg_per_kg, seconds. "
+     "Query mass_transfer.transferred_exceeds or mass_transfer.final_exceeds with step and threshold in kg.\n"},
+    {SCHEMA_PLAN, "sim_plan: name, mode (hypothetical/stage), actions (ordered tool objects), queries (id and predicate). "
+     "Hypothetical plans leave the story unchanged. Step references are one-based. "
+     "An action's optional when condition uses the same predicate fields as a query without id, "
+     "and may specify expect:false to run on a false result.\n"},
+    {SCHEMA_GEOMETRY, "Predicates: entity.exists(entity), entity.overlaps(entity,target).\n"},
+    {SCHEMA_FLOW, "Predicate: fluid.concentration_exceeds(step,threshold).\n"},
+    {SCHEMA_SOUND | SCHEMA_LIGHT, "Predicates: signal.reaches_receiver(step) and signal.arrival_before(step,threshold in ms).\n"},
+    {SCHEMA_SOUND, "Predicate: signal.intelligible(step) is a relative sound level proxy.\n"},
+    {SCHEMA_LIGHT, "Predicate: signal.power_exceeds(step,threshold).\n"},
+    {SCHEMA_FLOW, "CFD ventilation: scene_medium boundary:no_slip sets stationary exterior walls. "
+     "Use boundaries keyed by x_min/x_max/y_min/y_max/z_min/z_max, with type "
+     "inflow (speed_m_s, optional tracer), outflow (optional speed_m_s), "
+     "pressure (pressure_pa, optional backflow_tracer), no_slip or free_slip. "
+     "Vent min_m and max_m are optional two-coordinate bounds in room-local tangent axes. "
+     "An outflow without speed balances the inlet on the resolved grid. Use pressure instead of that automatic exhaust.\n"},
+    {SCHEMA_GEOMETRY | SCHEMA_LIQUID | SCHEMA_THERMAL, "tune: setting and numeric value. gravity (0.1–30 m/s²), outlet_coefficient (0.1–1), ambient_kelvin (150–400 K), wall_reflectivity (0–1).\n"},
+    {SCHEMA_GEOMETRY, "ray: origin, direction, min, max (three-number arrays in metres, min/max are box corners).\n"},
+    {SCHEMA_GEOMETRY, "rays: min, max, rays (up to 4096 origin/direction objects), backend (auto/cpu/gpu/vulkan/rt). "
+     "Use rt only when hardware ray queries are requested and available.\n"},
+    {SCHEMA_GEOMETRY, "scene_room: min/max room corners in metres, Z up, optional name to create or select a named layout. "
+     "scene_select: name of saved layout (empty for the default); scene_catalog: optional offset lists layouts.\n"},
+    {SCHEMA_GEOMETRY, "scene_place: name, kind (object/wall), min/max box corners inside the room, optional acoustic material. "
+     "Use the same name to move or update an object. An omitted material makes it opaque.\n"},
+    {SCHEMA_GEOMETRY, "scene_remove: name. scene_inspect: optional offset for the next page of geometry.\n"},
+    {SCHEMA_GEOMETRY, "scene_rays: origin inside the room, count (1–4096 evenly distributed directions) or directions (array of vectors), "
+     "optional backend. Returns first contacts with named objects or the room boundary.\n"},
+    {SCHEMA_SOUND, "scene_acoustic: source, listener, optional medium, min_level_db and backend. Uses the stored room and objects. "
+     "For sound or light queries in a large room, include lists the object names in the calculation.\n"},
+    {SCHEMA_LIGHT, "scene_light: source, listener, optional wall_reflectivity and backend; traces direct and first-bounce light. "
+     "scene_place accepts optical:{transmission,reflectivity,loss_db_per_m} for light.\n"},
+    {SCHEMA_FLOW, "flow3d: size [x,y,z], medium (liquid/gas), optional seconds, wind, center, sigma_m, concentration, "
+     "viscosity, diffusivity, vortex_m_s, resolution, probe, method (reduced/navier_stokes/cfd), backend (cpu/gpu), "
+     "and memory (auto/mapped on Windows).\n"},
+    {SCHEMA_FLOW, "scene_medium: save gas flow parameters from flow3d (size follows the room, center is room-relative) "
+     "plus sound_loss and light_loss (dB per concentration-metre); off:true removes the field.\n"},
+    {SCHEMA_SOLID, "elastic3d: size, force [x,y,z], young_pa, optional poisson or model (solid/cantilever). "
+     "softbody3d: size, mass_kg, stiffness, optional force, damping, seconds, memory (auto/mapped on Windows), "
+     "sample_node (zero-based), pin (base/none), initial_velocity and gravity [x,y,z]. "
+     "Specify nodes (exact count, at least 8) or resolution (a count per axis "
+     "or a vector [x,y,z], at least 2 per axis); available memory and runtime determine feasible sizes.\n"},
+    {SCHEMA_SOLID, "trajectory3d: origin, velocity, seconds, optional wind and linear_drag.\n"},
+    {SCHEMA_THERMAL, "thermal3d: kelvin, ambient_kelvin, heat_capacity_j_k, seconds, optional conductance_w_k, power_w, moles and volume_m3. "
+     "For spatial conduction also provide size, probe, variation_k [x,y,z] and thermal_diffusivity.\n"},
+    {SCHEMA_SOUND, "acoustic: min/max room corners, source, listener, optional blockers (min/max boxes) and backend. Reports direct path and reflections.\n"},
+    {SCHEMA_SOUND, "For acoustic material transmission set a blocker's material to {loss_db_per_m, reflectivity (0–1 amplitude)}. "
+     "Optional medium has loss_db_per_m and speed_m_s; min_level_db sets the relative cutoff.\n"},
+    {SCHEMA_LIQUID, "fluid: height (m), tank_area (m²), outlet_area (m²), seconds. "
+     "Use fluid.volume_exceeds(step,threshold in L) or fluid.level_exceeds(step,threshold in m).\n"},
+    {SCHEMA_SOLID, "scene_surface: name, coefficient. traction3d: normal_n, demand_n, surface or coefficient. "
+     "Query traction.supports_load(step) or prop.fails(step).\n"},
+    {SCHEMA_THERMAL, "Query thermal.temperature_exceeds(step,threshold in K).\n"},
+    {SCHEMA_FLOW, "gas: moles, volume (m³), leak (mol/s), seconds, optional kelvin (defaults to scene ambient).\n"},
+    {SCHEMA_SOLID, "prop_load: qualitative scenery load. strength (fragile/ordinary/reinforced), load (light/steady/heavy).\n"},
+    {SCHEMA_THERMAL, "ignition3d: source and site [x,y,z]; fictional normalized activation with optional reach, drive, initial, "
+     "activate, reset, pulse_ticks, cool_ticks and response.\n"},
+};
 
-static const char ventilation_help[] =
-    "CFD ventilation: scene_medium boundary:no_slip sets stationary exterior walls. "
-    "Use boundaries keyed by x_min/x_max/y_min/y_max/z_min/z_max, with type "
-    "inflow (speed_m_s, optional tracer), outflow (optional speed_m_s), "
-    "pressure (pressure_pa, optional backflow_tracer), no_slip or free_slip. "
-    "Vent min_m and max_m are optional two-coordinate bounds in room-local tangent axes. "
-    "An outflow without speed balances the inlet on the resolved grid. Use pressure instead of that automatic exhaust.\n";
+static bool cue_char(unsigned char ch)
+{
+    return isalnum(ch) || ch == '_';
+}
 
-static const char physics_help[] =
-    "tune: setting and numeric value. gravity (0.1–30 m/s²), outlet_coefficient (0.1–1), ambient_kelvin (150–400 K), wall_reflectivity (0–1).\n"
-    "ray: origin, direction, min, max (three-number arrays in metres, min/max are box corners).\n"
-    "rays: min, max, rays (up to 4096 origin/direction objects), backend (auto/cpu/gpu/vulkan/rt). "
-    "Use rt only when hardware ray queries are requested and available.\n"
-    "scene_room: min/max room corners in metres, Z up, optional name to create or select a named layout. "
-    "scene_select: name of saved layout (empty for the default); scene_catalog: optional offset lists layouts.\n"
-    "scene_place: name, kind (object/wall), min/max box corners inside the room, optional acoustic material. "
-    "Use the same name to move or update an object. An omitted material makes it opaque.\n"
-    "scene_remove: name. scene_inspect: optional offset for the next page of geometry.\n"
-    "scene_rays: origin inside the room, count (1–4096 evenly distributed directions) or directions (array of vectors), "
-    "optional backend. Returns first contacts with named objects or the room boundary.\n"
-    "scene_acoustic: source, listener, optional medium, min_level_db and backend. Uses the stored room and objects. "
-    "For sound or light queries in a large room, include lists the object names in the calculation.\n"
-    "scene_light: source, listener, optional wall_reflectivity and backend; traces direct and first-bounce light. "
-    "scene_place accepts optical:{transmission,reflectivity,loss_db_per_m} for light.\n"
-    "flow3d: size [x,y,z], medium (liquid/gas), optional seconds, wind, center, sigma_m, concentration, "
-    "viscosity, diffusivity, vortex_m_s, resolution, probe, method (reduced/navier_stokes/cfd), backend (cpu/gpu), "
-    "and memory (auto/mapped on Windows).\n"
-    "scene_medium: save gas flow parameters from flow3d (size follows the room, center is room-relative) "
-    "plus sound_loss and light_loss (dB per concentration-metre); off:true removes the field.\n"
-    "elastic3d: size, force [x,y,z], young_pa, optional poisson or model (solid/cantilever). "
-    "softbody3d: size, mass_kg, stiffness, optional force, damping, seconds, memory (auto/mapped on Windows), "
-    "sample_node (zero-based), pin (base/none), initial_velocity and gravity [x,y,z]. "
-    "Specify nodes (exact count, at least 8) or resolution (a count per axis "
-    "or a vector [x,y,z], at least 2 per axis); available memory and runtime determine feasible sizes.\n"
-    "trajectory3d: origin, velocity, seconds, optional wind and linear_drag. "
-    "thermal3d: kelvin, ambient_kelvin, heat_capacity_j_k, seconds, optional conductance_w_k, power_w, moles and volume_m3. "
-    "For spatial conduction also provide size, probe, variation_k [x,y,z] and thermal_diffusivity.\n"
-    "acoustic: min/max room corners, source, listener, optional blockers (min/max boxes) and backend. Reports direct path and reflections.\n"
-    "For acoustic material transmission set a blocker's material to {loss_db_per_m, reflectivity (0–1 amplitude)}. "
-    "Optional medium has loss_db_per_m and speed_m_s; min_level_db sets the relative cutoff.\n"
-    "fluid: height (m), tank_area (m²), outlet_area (m²), seconds.\n"
-    "gas: moles, volume (m³), leak (mol/s), seconds, optional kelvin (defaults to scene ambient).\n"
-    "prop_load: qualitative scenery load. strength (fragile/ordinary/reinforced), load (light/steady/heavy).\n"
-    "ignition3d: source and site [x,y,z]; fictional normalized activation with optional reach, drive, initial, "
-    "activate, reset, pulse_ticks, cool_ticks and response.\n";
+static bool cue_in(const char *list, const char *cue, size_t length)
+{
+    while (*list) {
+        size_t n = strcspn(list, " ");
+        if (n == length) {
+            size_t i = 0;
+            while (i < n && tolower((unsigned char)cue[i]) == list[i]) ++i;
+            if (i == n) return true;
+        }
+        list += n;
+        if (*list) ++list;
+    }
+    return false;
+}
+
+static unsigned cue_families(const char *cue)
+{
+    unsigned flags = 0;
+    while (*cue) {
+        if (!cue_char((unsigned char)*cue)) { ++cue; continue; }
+        const char *start = cue++;
+        while (cue_char((unsigned char)*cue)) ++cue;
+        for (size_t i = 0; i < sizeof schema_families/sizeof *schema_families; ++i)
+            if (!(flags & schema_families[i].flag) && cue_in(schema_families[i].cues,start,(size_t)(cue-start)))
+                flags |= schema_families[i].flag;
+    }
+    return flags;
+}
+
+static unsigned schema_prerequisites(unsigned flags)
+{
+    if (flags & (SCHEMA_SOUND | SCHEMA_LIGHT | SCHEMA_SOLID | SCHEMA_FLOW)) flags |= SCHEMA_GEOMETRY;
+    if (flags & ~(SCHEMA_WORLD | SCHEMA_BODY)) flags |= SCHEMA_PLAN;
+    return flags;
+}
+
+static void schema_help(Text *out, unsigned flags)
+{
+    for (size_t i = 0; i < sizeof schemas/sizeof *schemas; ++i)
+        if (schemas[i].families & flags) append(out,schemas[i].help);
+}
+
+static unsigned turn_schema_families(const Preview *p)
+{
+    const Json *latest = story_pick(p->story,p->parent);
+    const char *cue = js(latest,"content");
+    unsigned flags = p->tool_schema_families | cue_families(str(&p->objective)) | cue_families(cue);
+    const char *first = cue;
+    while (isspace((unsigned char)*first)) ++first;
+    const char *end = first;
+    while (cue_char((unsigned char)*end)) ++end;
+    const char *tail = end;
+    while (*tail && (isspace((unsigned char)*tail) || strchr(".!?",*tail))) ++tail;
+    if (!flags && (!*first || !strcmp(js(latest,"role"),"assistant") ||
+        (!*tail && cue_in("continue again proceed",first,(size_t)(end-first))))) {
+        int previous = number(latest,"parent");
+        for (int i = 0; i < 2 && previous > 0 && !flags; ++i) {
+            const Json *node = story_pick(p->story,previous);
+            flags = cue_families(js(node,"content"));
+            previous = number(node,"parent");
+        }
+    }
+    return schema_prerequisites(flags);
+}
 
 void simulation_prompt(const Preview *p, Text *system)
 {
@@ -635,36 +719,22 @@ void simulation_prompt(const Preview *p, Text *system)
     cJSON_Delete(state);
     cJSON_Delete(staged);
     if (!p->tool_prose_only) {
-        format(system, "\nChoose tools yourself when their results would affect what happens next, even if the player "
-               "did not ask to run a calculation. For spatial scenes, initialize the 3D room and place established walls "
-               "and props, then inspect or measure the room before deciding what characters can perceive or reach. "
-               "You control the simulated world: set or change its geometry, time, props, "
-               "inventory and character state as consequences of the scene. "
-               "You have %d tool operations left before prose. An ordered setup can include more edits in one call. "
-               "Make the next response a tool call or ordinary in-character prose. For several measurements, respond with "
-               "one compact JSON array starting with [ and ending with ]. Include one complete tool object per requested "
-               "measurement, separated by commas. Use the supplied values once. End the reply after the closing bracket. "
-               "For a single tool or state edit, return one object. Every tool object has a neutrino_tool field. "
-               "For dependent changes and measurements, return one object with an actions array, "
-               "for example {\"actions\":[{\"neutrino_tool\":\"tune\",\"setting\":\"gravity\",\"value\":3}]}. "
-               "Put prerequisites before dependent actions. The simulator applies actions in array order "
-               "and rejects the entire sequence if an action fails. Add \"continue\":true alongside \"actions\" only "
-               "if you need to see the results before selecting another tool. Never narrate a dependent result before its action. "
-               "Use tools to record changes that actually occur in the fiction. "
-               "When no calculation or edit is needed, write story prose.\n", SIM_TOOL_LIMIT - p->tool_rounds);
-        append(system, "If the latest player action supplies one acoustic request, select it with "
-                       "{\"neutrino_tool\":\"acoustic\"}. The simulator uses the supplied values, including the materials.\n");
-        append(system, tool_help);
-        append(system, physics_help);
-        append(system, scenario_help);
-        append(system, ventilation_help);
-        append(system,"For genuinely unknown parameters use a sim_plan. Supported markers include scene_body.mass_kg EBTI, "
-            "scene_place.assembly EBTI for an unspecified opaque interior partition, fluid.outlet_area PBTI, "
-            "scene_medium.sound_loss or light_loss EBTI, thermal3d.heat_capacity_j_k EBTI, "
-            "scene_surface.coefficient PBTI for existing geometry, and bond.value PBTI. "
-            "For fictional scenery, prop_load.strength PBTI or prop_load.load EBTI supports prop.fails. "
-            "Measure traction3d with normal_n, demand_n and surface or coefficient. "
-            "Use {\"known\":true} to require an established property. Unknowns are resolved privately.\n");
+        const unsigned flags = turn_schema_families(p);
+        format(system,"\nChoose tools autonomously when needed to determine or record what happens. Otherwise write in-world prose. "
+            "You have %d tool operations left. Return a JSON object with neutrino_tool, a JSON array of independent tools, "
+            "or an object with an actions array for ordered, atomic execution. Use continue:true if you need another tool round. "
+            "Return tool calls alone. If a needed schema is absent, request it with "
+            "{\"neutrino_tool\":\"tool_help\",\"family\":\"sound\"}. "
+            "Families: world, body, geometry, sound, light, liquid, flow, solid, thermal, transfer, plan.\n",
+            SIM_TOOL_LIMIT-p->tool_rounds);
+        schema_help(system,flags);
+        if (flags & SCHEMA_PLAN)
+            append(system,"For an unknown registered parameter use PBTI (default) or EBTI in a sim_plan. "
+                "{\"known\":true} requires established data.\n");
+        if (flags & SCHEMA_GEOMETRY) append(system,"EBTI can resolve scene_place.assembly for an unknown opaque partition.\n");
+        if (flags & SCHEMA_SOLID) append(system,"Use EBTI for unknown scene_body.mass_kg or prop_load.load.\n");
+        if (flags & SCHEMA_FLOW) append(system,"Use EBTI for unknown scene_medium sound_loss or light_loss.\n");
+        if (flags & SCHEMA_THERMAL) append(system,"Use EBTI for unknown thermal3d.heat_capacity_j_k.\n");
     } else append(system, "\nWrite only in-world narrative or dialogue. Show what the character senses or does in the scene. "
                   "Keep implementation details out of the fiction.\n");
     if (p->tool_feedback.len)
@@ -1546,6 +1616,22 @@ SimulationReply simulation_tool_reply(Preview *p, const char *body)
         cJSON_Delete(prefix);
     }
     if (!op) op = read_only_sequence(str(&json));
+    if (!strcmp(js(op,"neutrino_tool"),"tool_help")) {
+        unsigned requested = 0;
+        for (size_t i = 0; i < sizeof schema_families/sizeof *schema_families; ++i)
+            if (!strcmp(js(op,"family"),schema_families[i].name)) requested = schema_families[i].flag;
+        if (!tool_shape(op) || cJSON_GetArraySize(op)!=2 || !requested || (turn_schema_families(p)&requested)) {
+            append(&p->tool_feedback,"Schema request did not add a family. Use a tool already supplied or finish in prose.\n");
+        } else {
+            p->tool_schema_families |= requested;
+            format(&p->tool_results,"Narrator requested the %s tool family.\n",js(op,"family"));
+            append(&p->tool_feedback,"The requested schema is now in the instructions. Use it if needed.\n");
+        }
+        if (++p->tool_rounds >= SIM_TOOL_LIMIT) p->tool_prose_only = true;
+        release(&json);
+        cJSON_Delete(op);
+        return SIM_REGENERATE;
+    }
     if (execute_action_order(p, op) || execute_read_only_batch(p, op, str(&json))) {
         release(&json);
         cJSON_Delete(op);
@@ -1719,10 +1805,7 @@ void simulation_command(App *a, const char *verb, const char *arg)
     if (!*arg) {
         app_info(a, stats ? "Scene statistics" : clock ? "Story clock" : "Simulation tools");
         if (!stats && !clock) {
-            append(&a->info,tool_help);
-            append(&a->info,physics_help);
-            append(&a->info,scenario_help);
-            append(&a->info,ventilation_help);
+            schema_help(&a->info,~0u);
             format(&a->info, "\n/sim checkpoint on|off|EVENTS · interval %d (0 disables)\n",
                    checkpoint_interval(a->story));
             append(&a->info, "/sim budget [KEY VALUE|reset] · view or edit resource ceilings\n");

@@ -39,6 +39,10 @@ These distributions are defaults for fictional unknowns. A higher canonical roll
 
 The narrator gets allowlisted qualitative consequences when a plan touches private state. Operator diagnostics can show the full records. An addressed character sees its own qualitative directional stance and existing sensory observations. Character-facing model requests omit the private ledger, numeric disposition, roll, and seed. Private-state hypothetical and conditional probes are rejected at the model tool boundary. The feature scopes model inputs and observations. It does not prevent a user with workspace access from reading private records or a model from making inferences from visible consequences.
 
+## Tool schema selection
+
+Narrator requests advertise tool families matched to the current action and player direction. Spatial families also receive the geometry and ordered-plan prerequisites. Turns without a match receive a short discovery instruction and keep their normal lore, Compendium, and story history. A narrator can request a missing family with `{"neutrino_tool":"tool_help","family":"sound"}`. Discovery consumes one tool operation, keeps the selected schemas for the rest of the reply, and leaves the saved world untouched. The full catalog remains available through `/sim`.
+
 ## Validation scope
 
 | Area | Evidence and limits |

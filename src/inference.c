@@ -12,7 +12,6 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <winhttp.h>
 #include <process.h>
 #else
 #include <pthread.h>
@@ -191,86 +190,6 @@ static bool receive(Response *r, const char *data, size_t n)
     return true;
 }
 
-#ifdef _WIN32
-static wchar_t *wide(const char *s)
-{
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
-    if (!n) return NULL;
-    wchar_t *w = malloc((size_t)n * sizeof(*w));
-    if (!w) abort();
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n);
-    return w;
-}
-static wchar_t *wide_slice(const wchar_t *s, DWORD n)
-{
-    wchar_t *w = calloc((size_t)n + 1, sizeof(*w));
-    if (!w) abort();
-    if (n) memcpy(w, s, (size_t)n * sizeof(*w));
-    return w;
-}
-static bool transfer(Inference *j, Response *r, long *status)
-{
-    wchar_t *url = wide(j->url);
-    URL_COMPONENTS parts = {0};
-    parts.dwStructSize = sizeof parts;
-    parts.dwSchemeLength = parts.dwHostNameLength = parts.dwUrlPathLength =
-        parts.dwUserNameLength = parts.dwPasswordLength = parts.dwExtraInfoLength = (DWORD)-1;
-    if (!url || !WinHttpCrackUrl(url, 0, 0, &parts) || parts.dwUserNameLength ||
-        parts.dwPasswordLength || parts.dwExtraInfoLength ||
-        (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS)) {
-        free(url);
-        return false;
-    }
-    wchar_t *host = wide_slice(parts.lpszHostName, parts.dwHostNameLength);
-    wchar_t *path = wide_slice(parts.lpszUrlPath, parts.dwUrlPathLength);
-    HINTERNET session = WinHttpOpen(L"Neutrino/" NEUTRINO_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (session) {
-        int setup = j->timeout_ms > 0 && j->timeout_ms < 10000 ? j->timeout_ms : 10000;
-        int read = j->timeout_ms > 0 ? j->timeout_ms : 30000;
-        WinHttpSetTimeouts(session, setup, setup, setup, read);
-    }
-    HINTERNET conn = session ? WinHttpConnect(session, host, parts.nPort, 0) : NULL;
-    HINTERNET req = conn ? WinHttpOpenRequest(conn, j->body ? L"POST" : L"GET", path, NULL, WINHTTP_NO_REFERER,
-                        WINHTTP_DEFAULT_ACCEPT_TYPES, parts.nScheme == INTERNET_SCHEME_HTTPS
-                        ? WINHTTP_FLAG_SECURE : 0) : NULL;
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    Text headers = {0};
-    append(&headers, "Content-Type: application/json\r\nAccept: text/event-stream, application/json\r\n");
-    if (*j->key) format(&headers, "Authorization: Bearer %s\r\n", j->key);
-    wchar_t *fields = wide(str(&headers));
-    DWORD length = j->body ? (DWORD)strlen(j->body) : 0, code = 0, size = sizeof code;
-    bool ok = req && fields && !cancelled(j) &&
-        WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof redirect) &&
-        WinHttpSendRequest(req, fields, (DWORD)-1, j->body, length, length, 0) &&
-        WinHttpReceiveResponse(req, NULL) &&
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
-    *status = (long)code;
-    if (ok && code >= 200 && code < 300) {
-        char buffer[8192];
-        DWORD n = 0;
-        do {
-            DWORD available;
-            ok = !cancelled(j) && WinHttpQueryDataAvailable(req, &available);
-            if (!ok) break;
-            DWORD count = available > sizeof buffer ? sizeof buffer : available;
-            /* Confirm EOF with a read when WinHTTP reports no available bytes. */
-            ok = WinHttpReadData(req, buffer, count ? count : 1, &n);
-            if (ok && n) ok = receive(r, buffer, n);
-        } while (ok && n && !r->end_marker);
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (conn) WinHttpCloseHandle(conn);
-    if (session) WinHttpCloseHandle(session);
-    release(&headers);
-    free(fields);
-    free(host);
-    free(path);
-    free(url);
-    return ok;
-}
-#else
 static size_t curl_receive(char *buf, size_t size, size_t n, void *user)
 {
     Response *r = user;
@@ -301,6 +220,7 @@ static bool transfer(Inference *j, Response *r, long *status)
         headers = next;
     }
     curl_easy_setopt(curl, CURLOPT_URL, j->url);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Neutrino/" NEUTRINO_VERSION);
 #if LIBCURL_VERSION_NUM >= 0x075500
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
 #else
@@ -329,7 +249,6 @@ static bool transfer(Inference *j, Response *r, long *status)
     release(&auth);
     return code == CURLE_OK;
 }
-#endif
 
 #ifdef _WIN32
 static unsigned __stdcall worker(void *arg)
@@ -490,9 +409,7 @@ static Inference *start_request(const char *endpoint, const char *key, const cha
 {
     if ((strncmp(endpoint, "http://", 7) && strncmp(endpoint, "https://", 8)) ||
         strpbrk(endpoint, "\r\n?#") || strpbrk(key, "\r\n") || (!probe && !*model)) return NULL;
-#ifndef _WIN32
     if (!initialize_http()) return NULL;
-#endif
     Inference *j = new_job();
     j->probe = probe;
     j->from_gateway = from_gateway;

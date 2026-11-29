@@ -91,6 +91,7 @@ typedef struct {
     PhysicsReading readings[SIM_TOOL_LIMIT];
     int tool_rounds, reading_count;
     unsigned unresolved_parameters;
+    unsigned tool_schema_families;
     bool simulation_operator, private_simulation;
     int narrator_requests;
     uint64_t narrator_prompt_tokens;

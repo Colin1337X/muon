@@ -2332,6 +2332,50 @@ static int uncertainty_timing(void)
     return 0;
 }
 
+static bool schema_routing(void)
+{
+    Workspace ws = {0};
+    Preview p = {.story=cJSON_Parse("{\"simEnabled\":true,\"nodes\":[]}")};
+    Text prompt = {0};
+    p.parent = story_push(&ws,p.story,0,"user","What is the emergency locker code?");
+    simulation_prompt(&p,&prompt);
+    bool ok = prompt.len<1600 && strstr(str(&prompt),"\"tool_help\"") &&
+        !strstr(str(&prompt),"fluid:") && !strstr(str(&prompt),"world: action") &&
+        !strstr(str(&prompt),"thermal3d:");
+
+    p.parent = story_push(&ws,p.story,p.parent,"user","I drain the tank. Can Mara hear it behind the wall?");
+    clear(&prompt);
+    simulation_prompt(&p,&prompt);
+    ok = ok && strstr(str(&prompt),"fluid:") && strstr(str(&prompt),"acoustic:") &&
+        strstr(str(&prompt),"scene_place:") && !strstr(str(&prompt),"thermal3d:") &&
+        !strstr(str(&prompt),"flow3d:");
+    p.parent = story_push(&ws,p.story,p.parent,"user","Continue.");
+    clear(&prompt);
+    simulation_prompt(&p,&prompt);
+    ok = ok && strstr(str(&prompt),"fluid:") && strstr(str(&prompt),"acoustic:");
+
+    const char *discovery = "{\"neutrino_tool\":\"tool_help\",\"family\":\"thermal\"}";
+    ok = ok && simulation_tool_reply(&p,discovery)==SIM_REGENERATE && p.tool_rounds==1 &&
+        !p.tool_pending && !at(p.story,"simLog");
+    clear(&prompt);
+    simulation_prompt(&p,&prompt);
+    ok = ok && strstr(str(&prompt),"thermal3d:") && !strstr(str(&prompt),"flow3d:");
+    const unsigned already_discovered = p.tool_schema_families;
+    ok = ok && simulation_tool_reply(&p,discovery)==SIM_REGENERATE && p.tool_rounds==2 &&
+        p.tool_schema_families==already_discovered;
+    const char *warming = "{\"neutrino_tool\":\"thermal3d\",\"kelvin\":300,"
+        "\"ambient_kelvin\":300,\"heat_capacity_j_k\":1000,\"power_w\":5,\"seconds\":120}";
+    ok = ok && simulation_tool_reply(&p,warming)==SIM_REGENERATE &&
+        strstr(str(&p.tool_results),"300.6") && !p.tool_pending;
+    p.tool_prose_only = true;
+    clear(&prompt);
+    simulation_prompt(&p,&prompt);
+    ok = ok && !strstr(str(&prompt),"thermal3d:") && !strstr(str(&prompt),"\"tool_help\"");
+    release(&prompt);
+    free_protocol(&p);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--uncertainty-timing")) return uncertainty_timing();
@@ -2373,6 +2417,10 @@ int main(int argc, char **argv)
         {"prop_load", "{\"strength\":\"ordinary\",\"load\":\"heavy\",\"speed\":20}", nullptr},
     };
     int failures = 0;
+    if (!schema_routing()) {
+        fputs("Tool discovery must show only selected families and leave world state untouched.\n", stderr);
+        failures++;
+    }
     if (!tool_protocol()) {
         fputs("The tool protocol must reject JSON prose, retain distinct results and skip reordered duplicate calls.\n", stderr);
         failures++;
