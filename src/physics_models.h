@@ -8,6 +8,7 @@ bool physics_vector(const Json *args, const char *key, double value[3]);
 bool physics_optional(const Json *args, const char *key, double low, double high, double initial, double *value);
 bool physics_model_tool(const char *name);
 bool physics_model_run(const char *name, const Json *args, double gravity, Text *out, bool *unavailable);
+bool physics_thermal(const Json *args, Text *out, double *kelvin_out, double *energy_out);
 typedef enum { FLOW_FREE_SLIP, FLOW_NO_SLIP, FLOW_INFLOW, FLOW_OUTFLOW, FLOW_PRESSURE } FlowBoundary;
 typedef struct {
     FlowBoundary type;

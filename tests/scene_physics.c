@@ -1,5 +1,6 @@
 #include "app.h"
 #include "ray.h"
+#include "parameter.h"
 #include "physics_models.h"
 #include "spill.h"
 #include "runoff.h"
@@ -2209,8 +2210,132 @@ static int parallel_fixture(void)
     return !ok;
 }
 
+static bool uncertainty_tests(void)
+{
+    double a = 0, b = 0, previous = 0;
+    if (!parameter_map(1,20,1,false,false,&a) || a != 1 ||
+        !parameter_map(1,20,20,false,false,&b) || b != 20 ||
+        parameter_map(-INFINITY,1,1,false,false,&a) || parameter_map(2,1,1,false,false,&a) ||
+        parameter_map(0,1,0,false,false,&a) || !parameter_map(-DBL_MAX,DBL_MAX,10,false,false,&a)) return false;
+    unsigned counts[20] = {0};
+    for (unsigned r = 1; r <= 20; ++r) {
+        if (!parameter_map(1,20,r,false,false,&a) || !parameter_map(1,20,r,true,false,&b) ||
+            fabs(a+b-21)>1e-12 || a<=previous) return false;
+        previous = a;
+    }
+    for (int i = 0; i < 20000; ++i) {
+        unsigned roll = parameter_roll("repeatable fixture",i);
+        if (roll < 1 || roll > 20 || roll != parameter_roll("repeatable fixture",i)) return false;
+        ++counts[roll-1];
+    }
+    for (int i = 0; i < 20; ++i) if (counts[i] < 800 || counts[i] > 1200) return false;
+
+    const char *plan =
+        "{\"neutrino_tool\":\"sim_plan\",\"name\":\"private wall\",\"mode\":\"stage\",\"actions\":["
+        "{\"neutrino_tool\":\"scene_room\",\"min\":[0,0,0],\"max\":[8,8,4]},"
+        "{\"neutrino_tool\":\"scene_place\",\"kind\":\"wall\",\"name\":\"Partition\","
+        "\"min\":[3,0,0],\"max\":[3.2,8,4],\"assembly\":\"EBTI\"},"
+        "{\"neutrino_tool\":\"scene_acoustic\",\"source\":[2,2,2],\"listener\":[5,2,2],\"backend\":\"cpu\"}],"
+        "\"queries\":[{\"id\":\"audible\",\"predicate\":\"signal.reaches_receiver\",\"step\":3},"
+        "{\"id\":\"screened\",\"predicate\":\"signal.arrival_before\",\"step\":3,\"threshold\":10}]}";
+    Preview p = {.story = cJSON_Parse("{\"id\":\"fixture\",\"simEnabled\":true,\"nodes\":[]}"), .parent = 0};
+    bool ok = simulation_tool_reply(&p,plan) == SIM_REGENERATE && cJSON_GetArraySize(p.tool_pending)==3 &&
+        strstr(str(&p.tool_feedback),"\"id\":\"audible\"") && strstr(str(&p.tool_feedback),"UNAUTHORIZED") &&
+        !strstr(str(&p.tool_feedback),"partition\"") && !strstr(str(&p.tool_feedback),"d20") &&
+        !strstr(str(&p.tool_feedback),"loss_db_per_m");
+    Json *provenance = cJSON_GetArrayItem(p.tool_pending,2);
+    int die = number(cJSON_GetArrayItem(at(provenance,"entries"),0),"d20");
+    ok = ok && die == (int)parameter_roll("fixture",0);
+    App app = {0};
+    const int head = story_push(&app.ws,p.story,0,"assistant","A sound reaches the receiver.");
+    simulation_commit(&app,&p,head);
+    Json *state = simulation_state(p.story,head), *sibling = simulation_state(p.story,0);
+    ok = ok && parameter_private(state) && !parameter_private(sibling);
+    Json *alias = cJSON_Parse("{\"neutrino_tool\":\"scene_place\",\"kind\":\"wall\",\"name\":\"partition\","
+                             "\"min\":[3,0,0],\"max\":[3.2,8,4],\"assembly\":\"EBTI\"}");
+    unsigned used = 0;
+    Json *effective = nullptr, *event = nullptr;
+    ok = ok && parameter_resolve(p.story,9,state,alias,&used,&effective,&event)==PARAM_RESOLVED &&
+        !used && !event && !strcmp(js(effective,"name"),"Partition") && at(effective,"material");
+    cJSON_Delete(alias); cJSON_Delete(effective); cJSON_Delete(event);
+    cJSON_Delete(sibling); cJSON_Delete(state);
+    free_protocol(&p);
+
+    Preview failure = {.story = cJSON_Parse("{\"id\":\"fixture\",\"simEnabled\":true,\"nodes\":[]}"), .parent = 0};
+    const char *invalid =
+        "{\"neutrino_tool\":\"sim_plan\",\"mode\":\"stage\",\"name\":\"rollback\",\"actions\":["
+        "{\"neutrino_tool\":\"scene_room\",\"min\":[0,0,0],\"max\":[8,8,4]},"
+        "{\"neutrino_tool\":\"scene_place\",\"kind\":\"wall\",\"name\":\"Partition\","
+        "\"min\":[3,0,0],\"max\":[3.2,8,4],\"assembly\":\"EBTI\"},"
+        "{\"neutrino_tool\":\"broken\"}],\"queries\":[]}";
+    ok = ok && simulation_tool_reply(&failure,invalid)==SIM_REGENERATE && !failure.tool_pending &&
+        !strstr(str(&failure.tool_feedback),"loss_db_per_m");
+    free_protocol(&failure);
+
+    Json *thermal = cJSON_Parse("{\"kelvin\":300,\"ambient_kelvin\":300,\"heat_capacity_j_k\":1000,"
+                              "\"power_w\":5,\"seconds\":120}");
+    Json *traction = cJSON_Parse("{\"normal_n\":400,\"demand_n\":180,\"coefficient\":0.5}");
+    Text result = {0};
+    PhysicsReading r;
+    ok = ok && physics_run_reading("thermal3d",thermal,nullptr,&result,&r) &&
+        fabs(r.temperature_k-300.6)<1e-10 && fabs(r.energy_j-600)<1e-8;
+    ok = ok && physics_run_reading("traction3d",traction,nullptr,&result,&r) && r.traction_margin_n==20;
+    release(&result); cJSON_Delete(thermal); cJSON_Delete(traction);
+
+    Json *story = cJSON_Parse("{\"id\":\"fixture\",\"simUncertainty\":\"strict\"}");
+    Json *fluid = cJSON_Parse("{\"neutrino_tool\":\"fluid\",\"outlet_area\":{\"unknown\":true},\"tank_area\":1}");
+    ok = ok && parameter_resolve(story,1,nullptr,fluid,&used,&effective,&event)==PARAM_MISSING;
+    set(story,"simUncertainty","nominal");
+    ok = ok && parameter_resolve(story,1,nullptr,fluid,&used,&effective,&event)==PARAM_RESOLVED &&
+        cJSON_IsNumber(at(effective,"outlet_area")) &&
+        fabs(at(effective,"outlet_area")->valuedouble-.0135)<1e-12 && !event;
+    cJSON_Delete(effective); cJSON_Delete(event);
+    put(fluid,"outlet_area",cJSON_Parse("{\"known\":true}"));
+    ok = ok && parameter_resolve(story,1,nullptr,fluid,&used,&effective,&event)==PARAM_MISSING;
+    const unsigned supported = parameter_traction_samples("fixture",10000,100,40);
+    ok = ok && supported>4750 && supported<5250 &&
+        supported==parameter_traction_samples("fixture",10000,100,40) &&
+        parameter_traction_samples("fixture",20,100,17)==20 &&
+        parameter_traction_samples("fixture",20,100,63)==0;
+    set(fluid,"outlet_area","EBTI");
+    ok = ok && parameter_resolve(story,1,nullptr,fluid,&used,&effective,&event)==PARAM_INVALID;
+    put(fluid,"outlet_area",cJSON_CreateNumber(0.01));
+    ok = ok && parameter_resolve(story,1,nullptr,fluid,&used,&effective,&event)==PARAM_UNCHANGED;
+    Json *prop = cJSON_Parse("{\"neutrino_tool\":\"prop_load\",\"strength\":\"PBTI\",\"load\":\"heavy\"}");
+    ok = ok && parameter_resolve(story,1,nullptr,prop,&used,&effective,&event)==PARAM_RESOLVED &&
+        !strcmp(js(effective,"strength"),"ordinary") && !event &&
+        physics_run_reading("prop_load",effective,nullptr,&result,&r) &&
+        r.kind==READING_PROP && r.prop_failed;
+    release(&result); cJSON_Delete(effective); cJSON_Delete(event); cJSON_Delete(prop);
+    cJSON_Delete(story); cJSON_Delete(fluid);
+    return ok;
+}
+static int uncertainty_timing(void)
+{
+    Json *story = cJSON_Parse("{\"id\":\"benchmark\"}");
+    Json *action = cJSON_Parse("{\"neutrino_tool\":\"fluid\",\"outlet_area\":\"PBTI\",\"tank_area\":1}");
+    puts("parameters,average_ms");
+    for (int n = 1; n <= 10000; n *= 10) {
+        const int samples = 100000/n;
+        clock_t start = clock();
+        for (int sample = 0; sample < samples; ++sample) {
+            for (int i = 0; i < n; ++i) {
+                Json *effective, *event;
+                unsigned used = 0;
+                if (parameter_resolve(story,i,nullptr,action,&used,&effective,&event)!=PARAM_RESOLVED) return 1;
+                cJSON_Delete(effective); cJSON_Delete(event);
+            }
+        }
+        printf("%d,%.6f\n",n,(double)(clock()-start)*1000/CLOCKS_PER_SEC/samples);
+    }
+    cJSON_Delete(story); cJSON_Delete(action);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--uncertainty-timing")) return uncertainty_timing();
+    if (argc > 1 && !strcmp(argv[1], "--uncertainty-test")) return uncertainty_tests() ? 0 : 1;
     if (argc > 1 && !strcmp(argv[1], "--rigid-timing")) return rigid_timing();
     if (argc > 1 && !strcmp(argv[1], "--checkpoint-timing")) return checkpoint_timing();
     if (argc > 1 && !strcmp(argv[1], "--cfd-reuse-timing")) return cfd_reuse_timing();

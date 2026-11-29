@@ -305,7 +305,7 @@ static bool trajectory(const Json *args, double gravity, Text *out)
     return true;
 }
 
-static bool thermal(const Json *args, Text *out)
+bool physics_thermal(const Json *args, Text *out, double *kelvin_out, double *energy_out)
 {
     double kelvin, ambient, capacity, conductance, power, seconds;
     if (!physics_scalar(args, "kelvin", 1, 5000, &kelvin) ||
@@ -317,7 +317,7 @@ static bool thermal(const Json *args, Text *out)
     double factor = conductance*seconds/capacity;
     double time = factor < 1e-5 ? seconds/capacity*(1-factor/2+factor*factor/6) : -expm1(-factor)/conductance;
     double final = kelvin + ((ambient-kelvin)*conductance+power)*time;
-    if (final <= 0) return false;
+    if (final <= 0 || !isfinite(final)) return false;
     double size[3], probe[3], variation[3], diffusivity, sampled = final;
     const bool spatial = at(args,"size") || at(args,"probe") || at(args,"variation_k") || at(args,"thermal_diffusivity");
     if (spatial) {
@@ -338,8 +338,11 @@ static bool thermal(const Json *args, Text *out)
     bool gas = at(args, "moles") || at(args, "volume_m3");
     if (gas && (!physics_scalar(args, "moles", 0, 1e8, &moles) ||
                 !physics_scalar(args, "volume_m3", .001, 1e9, &volume))) return false;
-    format(out, "Lumped thermal balance: final %.8g K, internal energy change %.8g J at %.8g s.",
-           final, capacity*(final-kelvin), seconds);
+    const double energy = capacity*(final-kelvin);
+    if (!isfinite(energy) || !isfinite(sampled)) return false;
+    if (kelvin_out) *kelvin_out = sampled;
+    if (energy_out) *energy_out = energy;
+    format(out, "Lumped thermal balance: final %.8g K, internal energy change %.8g J at %.8g s.", final, energy, seconds);
     if (gas) format(out, " Constant-volume ideal-gas pressure %.8g kPa.", moles*8.314462618*final/volume/1000);
     if (spatial) format(out, " 3D insulated conduction modes: probe %.8g K.", sampled);
     return true;
@@ -420,7 +423,7 @@ bool physics_model_run(const char *name, const Json *args, double gravity, Text 
     if (!strcmp(name,"elastic3d")) return elastic(args,out);
     if (!strcmp(name,"softbody3d")) return softbody(args,gravity,out,unavailable);
     if (!strcmp(name,"trajectory3d")) return trajectory(args,gravity,out);
-    if (!strcmp(name,"thermal3d")) return thermal(args,out);
+    if (!strcmp(name,"thermal3d")) return physics_thermal(args,out,nullptr,nullptr);
     if (!strcmp(name,"flow3d")) return flow(args,out,unavailable);
     if (!strcmp(name,"ignition3d")) return ignition(args,out);
     return false;

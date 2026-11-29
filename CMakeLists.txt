@@ -30,7 +30,7 @@ foreach(asset IN ITEMS index.html app.css app.js)
 endforeach()
 file(GENERATE OUTPUT "${browser_header}" CONTENT "${browser_assets}")
 add_executable(neutrino src/main.c src/workspace.c src/terminal.c src/inference.c src/gateway.c src/memory.c src/facts.c src/world.c src/ui.c src/web.c
-    src/simulation.c src/scenario.c src/physics.c src/rigid.c src/rigid_spin.c src/spill.c src/runoff.c
+    src/simulation.c src/scenario.c src/parameter.c src/physics.c src/rigid.c src/rigid_spin.c src/spill.c src/runoff.c
     src/physics_flow.c src/physics_models.c src/mass_transfer.c src/measurements.c src/ray_gpu.c src/parallel.c src/prose.c src/prompt.c src/browser.c src/session.c src/credentials.c
     third_party/cjson/cJSON.c)
 target_include_directories(neutrino PRIVATE third_party/cjson "${CMAKE_CURRENT_BINARY_DIR}")
@@ -102,7 +102,7 @@ if(BUILD_TESTING)
 
     add_executable(scene_physics_test tests/scene_physics.c src/physics.c src/rigid.c src/rigid_spin.c src/spill.c src/runoff.c
         src/physics_flow.c src/physics_models.c src/mass_transfer.c
-        src/measurements.c src/ray_gpu.c src/parallel.c src/simulation.c src/scenario.c
+        src/measurements.c src/ray_gpu.c src/parallel.c src/simulation.c src/scenario.c src/parameter.c
         src/workspace.c src/world.c third_party/cjson/cJSON.c)
     target_include_directories(scene_physics_test PRIVATE src third_party/cjson)
     if(MSVC)
@@ -112,6 +112,7 @@ if(BUILD_TESTING)
         target_link_libraries(scene_physics_test PRIVATE Threads::Threads m ${CMAKE_DL_LIBS})
     endif()
     add_test(NAME scene_physics COMMAND scene_physics_test)
+    add_test(NAME parameter_resolution COMMAND scene_physics_test --uncertainty-test)
     add_test(NAME physics_parallel_parity COMMAND "${CMAKE_COMMAND}"
         "-DPROGRAM=$<TARGET_FILE:scene_physics_test>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/parallel_parity.cmake")
 

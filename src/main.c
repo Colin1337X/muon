@@ -2337,8 +2337,19 @@ static void slash_command(App *a, char *line)
         if (!strcmp(line, name)) { begin(a, (Operation)i, arg, 0, NULL); return; }
     }
     if (!strcmp(line, "help")) show_help(a);
-    else if (!strcmp(line, "stats") || !strcmp(line, "time") || !strcmp(line, "sim"))
+    else if (!strcmp(line, "stats") || !strcmp(line, "time") || !strcmp(line, "sim")) {
+        if (a->roleplay && a->story && !preview_busy(&a->preview) && !*js(a->story,"simPrivateSeed") &&
+            ((!strcmp(line,"stats") && !strcmp(arg,"on")) ||
+             (!strcmp(line,"sim") && !strcmp(arg,"uncertainty on")))) {
+            Text seed = {0};
+            if (credential_token(&seed)) {
+                set(a->story,"simPrivateSeed",str(&seed));
+                a->ws.dirty = true;
+            }
+            forget_secret(&seed);
+        }
         simulation_command(a, line, arg);
+    }
     else if (!strcmp(line, "edit")) edit_start(a);
     else if (!strcmp(line, "rewrite-preset")) rewrite_preset(a, arg);
     else if (!strcmp(line, "rewind")) rewind_story(a, arg);

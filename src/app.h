@@ -28,7 +28,7 @@ enum { SIM_TOOL_LIMIT = 12, ACOUSTIC_BLOCKERS = 16, ACOUSTIC_ROOM_PATHS = 7,
        PHYSICS_ACOUSTIC_PATHS = ACOUSTIC_ROOM_PATHS + 6 * ACOUSTIC_BLOCKERS,
        PHYSICS_RECURSIVE_ARRIVALS = 24 };
 typedef enum { READING_NONE, READING_FLUID, READING_ACOUSTIC, READING_OPTICAL, READING_FLOW,
-               READING_MASS_TRANSFER } ReadingKind;
+               READING_MASS_TRANSFER, READING_THERMAL, READING_TRACTION, READING_PROP } ReadingKind;
 typedef struct {
     ReadingKind kind;
     double seconds, level_m, drained_l, remaining_l, flow_lps, initial_flow_lps;
@@ -49,6 +49,8 @@ typedef struct {
     const char *transfer_method;
     double transferred_kg, final_kg, equilibrium_kg, gas_kg;
     bool closed_transfer;
+    double temperature_k, energy_j, traction_margin_n;
+    bool prop_failed;
 } PhysicsReading;
 enum { SCENARIO_ACTION_LIMIT = 32 };
 typedef struct {
@@ -62,6 +64,9 @@ int simulation_plan_condition(const Json *query, const Json *settings,
 void simulation_plan_report(const SimulationPlan *plan, const Json *settings,
                             const PhysicsReading readings[], int steps, bool complete,
                             bool pending_commit, Text *out);
+void simulation_plan_report_view(const SimulationPlan *plan, const Json *settings,
+                                 const PhysicsReading readings[], int steps, bool complete,
+                                 bool pending_commit, bool compact, Text *out);
 int physics_scene_relation(const Json *settings, const char *entity, const char *target);
 const Json *physics_scene_body(const Json *settings, const char *entity);
 bool physics_scene_spill(const Json *settings, const char *entity, const char *surface,
@@ -85,6 +90,8 @@ typedef struct {
     Json *memory_picks, *tool_pending, *tool_requests;
     PhysicsReading readings[SIM_TOOL_LIMIT];
     int tool_rounds, reading_count;
+    unsigned unresolved_parameters;
+    bool simulation_operator, private_simulation;
     int narrator_requests;
     uint64_t narrator_prompt_tokens;
     bool tool_prose_only, tool_prose_retry, tool_measurement_retry;
@@ -246,6 +253,7 @@ void physics_describe(const Json *settings, Text *out);
 bool simulation_enabled(const Json *story);
 Json *simulation_state(const Json *story, int head);
 void simulation_observations(const Json *story, int head, const char *character, Text *out, bool details);
+void simulation_attitude(const Json *story, int head, const char *character, Text *out);
 void simulation_command(App *a, const char *verb, const char *arg);
 void simulation_prompt(const Preview *p, Text *system);
 void simulation_player_reference(Text *out, const char *action);

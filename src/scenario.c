@@ -69,7 +69,7 @@ bool simulation_plan_parse(const Json *plan, SimulationPlan *parsed)
 typedef enum { ENTITY_EXISTS, ENTITY_OVERLAPS, ENTITY_MOVED, ENTITY_ROTATED, ENTITY_CONTACTS,
                ENTITY_FRACTURED, FLUID_RELEASED, FLUID_DEPOSITED, FLUID_SURFACE, FLUID_POOL, FLUID_DEPTH,
                FLUID_DRAINED, FLUID_LEVEL, FLOW_TRACER, FLOW_POROUS_SPEED, FLOW_TIME, FLOW_INLET, FLOW_EXHAUST, FLOW_BACKFLOW,
-               MASS_TRANSFERRED, MASS_FINAL,
+               MASS_TRANSFERRED, MASS_FINAL, THERMAL_THRESHOLD, TRACTION_SUPPORTS, PROP_FAILS, SIGNAL_INTELLIGIBLE,
                SIGNAL_REACHES, SIGNAL_ARRIVES, SIGNAL_POWER, SIGNAL_DIRECT_BLOCKED, SIGNAL_RECURSIVE } Predicate;
 static const struct { const char *name; Predicate kind; } predicates[] = {
     {"entity.exists", ENTITY_EXISTS}, {"entity.overlaps", ENTITY_OVERLAPS},
@@ -85,6 +85,9 @@ static const struct { const char *name; Predicate kind; } predicates[] = {
     {"flow.inflow_exceeds", FLOW_INLET}, {"flow.outflow_exceeds", FLOW_EXHAUST},
     {"flow.backflow_exceeds", FLOW_BACKFLOW},
     {"mass_transfer.transferred_exceeds", MASS_TRANSFERRED}, {"mass_transfer.final_exceeds", MASS_FINAL},
+    {"thermal.temperature_exceeds", THERMAL_THRESHOLD}, {"traction.supports_load", TRACTION_SUPPORTS},
+    {"prop.fails", PROP_FAILS},
+    {"signal.intelligible", SIGNAL_INTELLIGIBLE},
     {"signal.reaches_receiver", SIGNAL_REACHES}, {"signal.arrival_before", SIGNAL_ARRIVES},
     {"signal.power_exceeds", SIGNAL_POWER}, {"signal.direct_blocked", SIGNAL_DIRECT_BLOCKED},
     {"signal.recursive_reaches_receiver", SIGNAL_RECURSIVE}
@@ -195,9 +198,29 @@ static const char *evaluate(const Json *query, const Json *settings, const Physi
         return reading->recursive_limited ? "INSUFFICIENT_DATA" : "FALSE";
     }
     if (reading->recursive_limited) return "INSUFFICIENT_DATA";
+    if (kind == SIGNAL_INTELLIGIBLE) {
+        if (reading->kind != READING_ACOUSTIC) return "INSUFFICIENT_DATA";
+        for (int j = 0; j < reading->arrivals; ++j)
+            if (!reading->arrival[j].blocked && !reading->arrival[j].faded &&
+                reading->arrival[j].level_db >= -18) return "TRUE";
+        return "FALSE";
+    }
+    if (kind == TRACTION_SUPPORTS) {
+        if (reading->kind != READING_TRACTION) return "INSUFFICIENT_DATA";
+        put(evidence,"margin_n",cJSON_CreateNumber(reading->traction_margin_n));
+        return reading->traction_margin_n >= 0 ? "TRUE" : "FALSE";
+    }
+    if (kind == PROP_FAILS)
+        return reading->kind != READING_PROP ? "INSUFFICIENT_DATA" : reading->prop_failed ? "TRUE" : "FALSE";
     double value, threshold;
     const char *unit;
-    if (kind == SIGNAL_POWER) {
+    if (kind == THERMAL_THRESHOLD) {
+        if (reading->kind != READING_THERMAL) return "INSUFFICIENT_DATA";
+        value = reading->temperature_k;
+        unit = "K";
+        put(evidence,"energy_change_j",cJSON_CreateNumber(reading->energy_j));
+        set(evidence,"solver","thermal balance");
+    } else if (kind == SIGNAL_POWER) {
         if (reading->kind != READING_OPTICAL) return "INSUFFICIENT_DATA";
         value = reading->optical_power;
         unit = "relative power";
@@ -288,9 +311,9 @@ int simulation_plan_condition(const Json *query, const Json *settings,
     return -1;
 }
 
-void simulation_plan_report(const SimulationPlan *plan, const Json *settings,
+void simulation_plan_report_view(const SimulationPlan *plan, const Json *settings,
                             const PhysicsReading readings[], int steps, bool complete,
-                            bool pending_commit, Text *out)
+                            bool pending_commit, bool compact, Text *out)
 {
     Json *report = cJSON_CreateObject(), *results = cJSON_CreateArray();
     set(report, "simulation", plan->name);
@@ -304,11 +327,27 @@ void simulation_plan_report(const SimulationPlan *plan, const Json *settings,
         Json *result = cJSON_CreateObject();
         set(result, "id", js(query, "id"));
         set(result, "predicate", js(query, "predicate"));
-        set(result, "result", complete ? evaluate(query, settings, readings, steps, result) : "SIMULATION_FAILED");
+        const char *predicate = js(query,"predicate");
+        const bool physical_outcome = !strcmp(predicate,"entity.moved") || !strcmp(predicate,"entity.contacts") ||
+            !strcmp(predicate,"entity.structural_failure") || !strcmp(predicate,"fluid.leaves_container") ||
+            !strcmp(predicate,"fluid.spill_deposited") || !strcmp(predicate,"signal.reaches_receiver") ||
+            !strcmp(predicate,"signal.intelligible") || !strcmp(predicate,"traction.supports_load") ||
+            !strcmp(predicate,"prop.fails");
+        Json *scratch = compact ? cJSON_CreateObject() : result;
+        set(result,"result",!complete ? "SIMULATION_FAILED" : compact && !physical_outcome ?
+            "UNAUTHORIZED" : evaluate(query,settings,readings,steps,scratch));
+        if (compact) cJSON_Delete(scratch);
         cJSON_AddItemToArray(results, result);
     }
     char *json = cJSON_PrintUnformatted(report);
     if (json) format(out, "%s\n", json);
     cJSON_free(json);
     cJSON_Delete(report);
+}
+
+void simulation_plan_report(const SimulationPlan *plan, const Json *settings,
+                            const PhysicsReading readings[], int steps, bool complete,
+                            bool pending_commit, Text *out)
+{
+    simulation_plan_report_view(plan,settings,readings,steps,complete,pending_commit,false,out);
 }

@@ -1,6 +1,7 @@
 #include "app.h"
 #include "physics_models.h"
 #include "parallel.h"
+#include "parameter.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -121,6 +122,7 @@ static bool apply_stat(Json *state, const Json *op)
     const char *tool = js(op, "neutrino_tool"), *actor = js(op, "actor");
     const char *metric = js(op, "metric"), *part = js(op, "part"), *kind = js(op, "kind");
     int value;
+    if (!strcmp(tool,parameter_event)) return parameter_apply_event(state,op);
     if (!strcmp(tool, observation_event)) {
         const Json *detections = at(op, "detections"), *detection;
         if (!cJSON_IsArray(detections)) return false;
@@ -137,7 +139,7 @@ static bool apply_stat(Json *state, const Json *op)
     if (!strcmp(tool, "scene_room") || !strcmp(tool, "scene_place") || !strcmp(tool, "scene_remove") ||
         !strcmp(tool, "scene_medium") || !strcmp(tool,"scene_select") || !strcmp(tool, "scene_material") ||
         !strcmp(tool, "scene_air") || !strcmp(tool, "scene_translate") ||
-        !strcmp(tool, "scene_runoff") || !strcmp(tool, "scene_sensor") ||
+        !strcmp(tool, "scene_runoff") || !strcmp(tool, "scene_sensor") || !strcmp(tool,"scene_surface") ||
         !strcmp(tool, "scene_flow_reset") || !strcmp(tool, flow_frame_event) || rigid_tool(tool))
         return physics_scene_edit(at(state, "physics"), op);
     if (!strcmp(tool, "set_time") || !strcmp(tool, "auto_time") || !strcmp(tool, "advance")) {
@@ -410,6 +412,13 @@ void simulation_observations(const Json *story, int head, const char *character,
     }
     cJSON_Delete(state);
 }
+void simulation_attitude(const Json *story, int head, const char *character, Text *out)
+{
+    if (!cJSON_IsTrue(at(story,"simHasParameters"))) return;
+    Json *state = simulation_state(story,head);
+    parameter_attitude(state,character,out);
+    cJSON_Delete(state);
+}
 static Json *preview_state(const Preview *p)
 {
     Json *state = simulation_state(p->story, p->parent), *pending;
@@ -452,8 +461,9 @@ static void describe(const Json *story, int head, const Json *state, Text *out, 
     world_room(story, head, &local);
     format(out, "Location: %s\n", local.len ? str(&local) : "unnamed scene");
     clock_text(state, out);
-    physics_describe(at(state, "physics"), out);
-    if (at(at(state,"physics"),"room3d") || at(at(state,"physics"),"rooms3d")) {
+    const bool restricted = !bars && parameter_private(state);
+    if (!restricted) physics_describe(at(state, "physics"), out);
+    if (!restricted && (at(at(state,"physics"),"room3d") || at(at(state,"physics"),"rooms3d"))) {
         physics_run("scene_inspect", nullptr, at(state, "physics"), out);
         append(out, "\n");
     }
@@ -487,7 +497,8 @@ static void describe(const Json *story, int head, const Json *state, Text *out, 
                js(item, "kind"), grade, status, function);
         if (out->len > 10000) break;
     }
-    cJSON_ArrayForEach(item, at(state, "bonds")) {
+    const Json *bonds = restricted ? nullptr : at(state,"bonds");
+    cJSON_ArrayForEach(item,bonds) {
         format(out, "%s → %s · relationship %+d\n", js(item, "actor"), js(item, "part"), number(item, "value"));
         if (out->len > 12000) break;
     }
@@ -647,6 +658,13 @@ void simulation_prompt(const Preview *p, Text *system)
         append(system, physics_help);
         append(system, scenario_help);
         append(system, ventilation_help);
+        append(system,"For genuinely unknown parameters use a sim_plan. Supported markers include scene_body.mass_kg EBTI, "
+            "scene_place.assembly EBTI for an unspecified opaque interior partition, fluid.outlet_area PBTI, "
+            "scene_medium.sound_loss or light_loss EBTI, thermal3d.heat_capacity_j_k EBTI, "
+            "scene_surface.coefficient PBTI for existing geometry, and bond.value PBTI. "
+            "For fictional scenery, prop_load.strength PBTI or prop_load.load EBTI supports prop.fails. "
+            "Measure traction3d with normal_n, demand_n and surface or coefficient. "
+            "Use {\"known\":true} to require an established property. Unknowns are resolved privately.\n");
     } else append(system, "\nWrite only in-world narrative or dialogue. Show what the character senses or does in the scene. "
                   "Keep implementation details out of the fiction.\n");
     if (p->tool_feedback.len)
@@ -675,6 +693,7 @@ static bool apply_tool(Json *story, int head, Json *state, const Json *op)
         return saved;
     }
     if (!apply_stat(state, op)) return false;
+    if (!strcmp(tool,parameter_event)) put(story,"simHasParameters",cJSON_CreateTrue());
     log_stat(story, head, op);
     return true;
 }
@@ -737,7 +756,7 @@ static bool read_only_tool(const char *tool)
            !strcmp(tool, "scene_light") || !strcmp(tool,"scene_catalog") || !strcmp(tool, "scene_flow") ||
            !strcmp(tool, "scene_spill") || !strcmp(tool, "scene_puddles") ||
            !strcmp(tool,"world_inspect") ||
-           physics_model_tool(tool) || mass_transfer_tool(tool);
+           !strcmp(tool,"traction3d") || physics_model_tool(tool) || mass_transfer_tool(tool);
 }
 
 static bool run_sim_read(const char *tool, const Json *op, const Json *story, int head,
@@ -1062,7 +1081,8 @@ static const Json *prepare_edit(const Json *op, const Json *story, int head, con
                                 PlanBudget *budget, Text *summary, Text *trace, Json **owned)
 {
     const char *tool = js(op, "neutrino_tool");
-    if (!strcmp(tool, observation_event) || !strcmp(tool, flow_frame_event)) return nullptr;
+    if (!strcmp(tool, observation_event) || !strcmp(tool, flow_frame_event) || !strcmp(tool,parameter_event))
+        return nullptr;
     if (!strcmp(tool, "scene_flow_step")) {
         if (cJSON_GetArraySize(op) != 2 || !cJSON_IsNumber(at(op, "seconds"))) return nullptr;
         Text *previous = parallel_trace_to(trace);
@@ -1081,9 +1101,37 @@ static const Json *prepare_edit(const Json *op, const Json *story, int head, con
     return op;
 }
 
+static bool execute_action_order(Preview *p, const Json *plan);
+
+static bool tool_shape(const Json *value)
+{
+    const Json *field;
+    if (cJSON_IsNumber(value)) return isfinite(value->valuedouble);
+    if (cJSON_IsObject(value)) {
+        if (cJSON_GetArraySize(value)>96) return false;
+        cJSON_ArrayForEach(field,value)
+            if (!field->string || field->string[0]=='_' || !strcmp(field->string,"authority") ||
+                at(value,field->string)!=field || !tool_shape(field)) return false;
+    } else if (cJSON_IsArray(value))
+        cJSON_ArrayForEach(field,value) if (!tool_shape(field)) return false;
+    return true;
+}
+
 static void execute_tool(Preview *p, const Json *op, const char *json, PlanBudget *budget)
 {
     const char *tool = js(op, "neutrino_tool");
+    if (*tool && (parameter_syntax(op) || p->private_simulation || cJSON_IsTrue(at(p->story,"simHasParameters")))) {
+        Json *plan = cJSON_CreateObject(), *actions = cJSON_CreateArray();
+        set(plan,"neutrino_tool","sim_plan");
+        set(plan,"name","single action");
+        set(plan,"mode","stage");
+        put(plan,"actions",actions);
+        put(plan,"queries",cJSON_CreateArray());
+        cJSON_AddItemToArray(actions,cJSON_Duplicate(op,true));
+        execute_action_order(p,plan);
+        cJSON_Delete(plan);
+        return;
+    }
     p->tool_rounds++;
     if (*tool) {
         if (!p->tool_requests) p->tool_requests = cJSON_CreateArray();
@@ -1200,6 +1248,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
                  (!continuation || cJSON_IsBool(continuation)) && cJSON_IsArray(actions) && count > 0);
     PlanBudget budget = plan_budget(p->story);
     PhysicsCache cache = {0};
+    unsigned unresolved = p->unresolved_parameters;
     cJSON_ArrayForEach(op, p->tool_pending) {
         if (!valid || !budget_action(&budget, op, state, &failure) ||
             !stage_scenario_edit(&scratch, p->story, p->parent, state, op, nullptr)) {
@@ -1207,12 +1256,29 @@ static bool execute_action_order(Preview *p, const Json *plan)
             break;
         }
     }
+    bool restricted = !p->simulation_operator && (p->private_simulation || parameter_private(state));
+    if (scenario.hypothetical && restricted) {
+        valid = false;
+        append(&failure,"UNAUTHORIZED");
+    }
     cJSON_ArrayForEach(op, actions) {
         if (!valid) break;
         ++index;
+        if (!tool_shape(op)) {
+            valid = false;
+            append(&failure,"Invalid action fields or authority.");
+            break;
+        }
+        const bool requested_unknown = parameter_syntax(op);
+        restricted |= !p->simulation_operator && requested_unknown;
         Json *conditional_op = nullptr;
         const Json *condition = typed ? at(op, "when") : nullptr;
         if (condition) {
+            if (restricted) {
+                valid = false;
+                append(&failure,"Conditional probes are unavailable for private state.");
+                break;
+            }
             int decision = simulation_plan_condition(condition, at(state, "physics"), evidence, index - 1);
             if (decision <= 0) {
                 if (!decision) {
@@ -1229,12 +1295,32 @@ static bool execute_action_order(Preview *p, const Json *plan)
         }
         const Json *requested = conditional_op ? conditional_op : op;
         Json *expanded = supplied_acoustic_arguments(p, requested);
-        const Json *effective = expanded ? expanded : requested;
+        const Json *candidate = expanded ? expanded : requested;
+        Json *concrete = nullptr, *provenance = nullptr;
+        ParameterResult resolution = parameter_resolve(p->story,p->parent,state,candidate,&unresolved,&concrete,&provenance);
+        const Json *effective = concrete ? concrete : candidate;
         const char *tool = js(effective, "neutrino_tool");
+        if (resolution == PARAM_RESOLVED && !strcmp(tool,"bond")) {
+            Json *cast = world_local_cast(scratch ? scratch : p->story,p->parent);
+            if (!at(cast,js(effective,"actor")) ||
+                (strcmp(js(effective,"other"),"@default") && !at(cast,js(effective,"other"))))
+                resolution = PARAM_MISSING;
+            cJSON_Delete(cast);
+        }
         if (strcmp(tool, "scene_flow") && strcmp(tool, "scene_light") && strcmp(tool, "scene_acoustic"))
             physics_cache_release(&cache);
         Text result = {0}, detail = {0};
-        if (!budget_action(&budget, effective, state, &failure)) valid = false;
+        if (resolution >= PARAM_INVALID) {
+            valid = false;
+            append(&failure,resolution == PARAM_MISSING ? "INSUFFICIENT_DATA" : resolution == PARAM_LIMIT ?
+                "RESOURCE_LIMIT" : "Invalid uncertainty request or direction.");
+        } else if (restricted && (!parameter_allows_edit(state,candidate) ||
+            !strcmp(tool,"scene_inspect") || !strcmp(tool,"scene_catalog") ||
+            (!strcmp(tool,"scene_acoustic") && at(effective,"min_level_db")) ||
+            (!strcmp(tool,"scene_light") && at(effective,"min_power")))) {
+            valid = false;
+            append(&failure,"UNAUTHORIZED");
+        } else if (!budget_action(&budget, effective, state, &failure)) valid = false;
         else if (read_only_tool(tool)) {
             PhysicsReading reading;
             valid = run_sim_read(tool,effective,scratch ? scratch : p->story,p->parent,state,&result,&reading,&cache,&detail) &&
@@ -1244,7 +1330,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
                 append(&failure, str(&result));
                 append(&failure, str(&detail));
             }
-            if (valid && !scenario.hypothetical &&
+            if (valid && !restricted && !scenario.hypothetical &&
                 (reading.kind == READING_FLUID || reading.kind == READING_ACOUSTIC)) {
                 if (p->reading_count+measured < SIM_TOOL_LIMIT) readings[measured++] = reading;
                 else {
@@ -1252,6 +1338,10 @@ static bool execute_action_order(Preview *p, const Json *plan)
                     append(&failure,"Finish this reply before collecting more narration readings.");
                 }
             }
+        } else if (resolution == PARAM_RESOLVED && !provenance && !strcmp(tool,"scene_body") &&
+                   cJSON_GetArraySize(effective)==3 &&
+                   physics_scene_body(at(state,"physics"),js(effective,"name"))) {
+            append(&result,"Existing body properties retained.");
         } else {
             Json *owned = nullptr;
             const Json *edit = *tool ? prepare_edit(effective, scratch ? scratch : p->story, p->parent, state,
@@ -1259,7 +1349,7 @@ static bool execute_action_order(Preview *p, const Json *plan)
             valid = edit && stage_scenario_edit(&scratch, p->story, p->parent, state, edit, &detail);
             if (valid) {
                 cJSON_AddItemToArray(pending, cJSON_Duplicate(edit, true));
-                if (owned) format(&staged_feedback, "\n%s\n", str(&result));
+                if (owned && (!restricted || !strcmp(tool,"scene_emit"))) format(&staged_feedback, "\n%s\n", str(&result));
                 else append(&result, "Change staged for this reply.");
             } else {
                 append(&failure, str(&result));
@@ -1267,24 +1357,35 @@ static bool execute_action_order(Preview *p, const Json *plan)
             }
             cJSON_Delete(owned);
         }
+        if (valid && provenance) {
+            valid = parameter_apply_event(state,provenance);
+            if (valid) {
+                cJSON_AddItemToArray(pending,provenance);
+                provenance = nullptr;
+            }
+        }
         if (valid) {
-            char *json = cJSON_PrintUnformatted(effective);
+            char *json = cJSON_PrintUnformatted(restricted ? requested : effective);
             if (!json) abort();
-            format(&results, "%d. %s\n%s\n", p->tool_rounds + index, str(&result), json);
-            append(&results, str(&detail));
-            format(&feedback, "%d. %s\n", p->tool_rounds + index, str(&result));
+            format(&results, "%d. %s\n%s\n", p->tool_rounds + index,
+                restricted ? "Action completed." : str(&result), json);
+            if (!restricted) append(&results, str(&detail));
+            format(&feedback, "%d. %s\n", p->tool_rounds + index,
+                restricted ? "Action completed." : str(&result));
             valid = reserve_budget(&budget, &(PhysicsCost){0}, result.len + strlen(json), &failure);
             cJSON_free(json);
-            cJSON_AddItemToArray(accepted, cJSON_Duplicate(effective, true));
+            cJSON_AddItemToArray(accepted, cJSON_Duplicate(candidate, true));
         }
         release(&result);
         release(&detail);
         cJSON_Delete(expanded);
         cJSON_Delete(conditional_op);
+        cJSON_Delete(concrete);
+        cJSON_Delete(provenance);
     }
     bool pending_commit = !scenario.hypothetical && pending->child;
     if (valid && typed) {
-        simulation_plan_report(&scenario, at(state, "physics"), evidence, index, true, pending_commit, &report);
+        simulation_plan_report_view(&scenario,at(state,"physics"),evidence,index,true,pending_commit,restricted,&report);
         valid = reserve_budget(&budget, &(PhysicsCost){0}, report.len, &failure);
     }
     if (valid) {
@@ -1295,6 +1396,8 @@ static bool execute_action_order(Preview *p, const Json *plan)
         while (accepted->child) cJSON_AddItemToArray(p->tool_requests, cJSON_DetachItemFromArray(accepted, 0));
         if (typed) cJSON_AddItemToArray(p->tool_requests, cJSON_Duplicate(plan, true));
         for (int i = 0; i < measured; ++i) p->readings[p->reading_count++] = readings[i];
+        p->unresolved_parameters = unresolved;
+        p->private_simulation |= restricted;
         append(&p->tool_results, "Ordered actions executed in sequence:\n");
         append(&p->tool_results, str(&results));
         if (!typed) append(&p->tool_feedback, str(&feedback));
@@ -1310,13 +1413,15 @@ static bool execute_action_order(Preview *p, const Json *plan)
             "Use a non-empty actions array. The sequence was discarded.";
         format(&p->tool_results, "Ordered actions rejected at step %d. %s\n", index, message);
         format(&p->tool_feedback, "%s Put prerequisites first and retry the whole sequence.\n", message);
-        if (failure.len) {
+        if (failure.len && (!restricted || !strcmp(str(&failure),"INSUFFICIENT_DATA") ||
+            !strcmp(str(&failure),"UNAUTHORIZED") || !strcmp(str(&failure),"RESOURCE_LIMIT") ||
+            !strcmp(str(&failure),"Invalid uncertainty request or direction."))) {
             format(&p->tool_results, "%s\n", str(&failure));
             format(&p->tool_feedback, "%s\n", str(&failure));
         }
         if (typed) {
             clear(&report);
-            simulation_plan_report(&scenario, at(state, "physics"), evidence, index, false, false, &report);
+            simulation_plan_report_view(&scenario,at(state,"physics"),evidence,index,false,false,restricted,&report);
             if ((double)report.len <= budget.limit[BUDGET_REPORT]) {
                 append(&p->tool_feedback, str(&report));
                 append(&p->tool_results, str(&report));
@@ -1533,7 +1638,7 @@ static Json *clock_command(const char *arg)
 
 static void player_action_order(App *a, const Json *plan, int head)
 {
-    Preview sequence = {.story = a->story, .parent = head};
+    Preview sequence = {.story = a->story, .parent = head, .simulation_operator = true};
     execute_action_order(&sequence, plan);
     bool committed = sequence.tool_pending && sequence.tool_pending->child;
     if (committed) {
@@ -1638,6 +1743,53 @@ void simulation_command(App *a, const char *verb, const char *arg)
         return;
     }
     if (preview_busy(&a->preview)) { app_status(a, "Finish the narrator reply before changing scene state."); return; }
+    if (!stats && !clock && (!strcmp(arg,"uncertainty") || !strncmp(arg,"uncertainty ",12))) {
+        const char *option = arg[11] ? arg+12 : "";
+        if (!*option || !strcmp(option,"status")) {
+            const char *policy = js(a->story,"simUncertainty");
+            app_info(a,"Simulation uncertainty");
+            format(&a->info,"Policy %s\n/sim uncertainty on|nominal|strict · distributions · inspect · seed [TEXT]\n"
+                   "/sim uncertainty sample COUNT NORMAL_N DEMAND_N",
+                   *policy ? policy : "hidden D20");
+        } else if (!strncmp(option,"sample ",7)) {
+            double count, normal, demand;
+            char extra;
+            if (sscanf(option+7,"%lf %lf %lf %c",&count,&normal,&demand,&extra)!=3 ||
+                !isfinite(count) || count<1 || count>10000 || floor(count)!=count ||
+                !isfinite(normal) || normal<0 || normal>1e6 ||
+                !isfinite(demand) || demand<0 || demand>1e6) {
+                app_status(a,"Use /sim uncertainty sample COUNT (1–10000) NORMAL_N DEMAND_N.");
+                return;
+            }
+            const char *seed = js(a->story,"simPrivateSeed");
+            if (!*seed) seed = js(a->story,"id");
+            const unsigned supported = parameter_traction_samples(seed,(unsigned)count,normal,demand);
+            app_info(a,"Non-canonical traction experiment");
+            format(&a->info,"%u of %u independent samples supported the load (%.2f%%).\n"
+                   "Static Coulomb friction with 20 equiprobable coefficients from 0.18 to 0.62. "
+                   "Normal force %.3g N, demand %.3g N. Story state was untouched.",
+                   supported,(unsigned)count,100.0*supported/count,normal,demand);
+        } else if (!strcmp(option,"inspect") || !strcmp(option,"trace") || !strcmp(option,"distributions")) {
+            app_info(a,"Private simulation diagnostics");
+            Json *state = simulation_state(a->story,head);
+            parameter_describe(state,&a->info,strcmp(option,"distributions")!=0);
+            cJSON_Delete(state);
+        } else if (!strcmp(option,"seed") || !strncmp(option,"seed ",5)) {
+            app_info(a,"Private simulation seed");
+            if (option[4] && text_field(option+5,80)) {
+                set(a->story,"simPrivateSeed",option+5);
+                a->ws.dirty = true;
+            }
+            const char *seed = js(a->story,"simPrivateSeed");
+            append(&a->info,*seed ? seed : "Using this story's private identity as its seed.");
+        } else if (!strcmp(option,"on") || !strcmp(option,"nominal") ||
+                   !strcmp(option,"strict") || !strcmp(option,"off")) {
+            set(a->story,"simUncertainty",!strcmp(option,"off") ? "strict" : option);
+            a->ws.dirty = true;
+            app_status(a,"Simulation uncertainty policy saved.");
+        } else app_status(a,"Use /sim uncertainty to list the available controls.");
+        return;
+    }
     if (!stats && !clock && (!strcmp(arg, "budget") || !strncmp(arg, "budget ", 7))) {
         budget_command(a, arg[6] == ' ' ? arg + 7 : "");
         return;
@@ -1668,6 +1820,15 @@ void simulation_command(App *a, const char *verb, const char *arg)
     if (at(op, "actions") || !strcmp(js(op, "neutrino_tool"), "sim_plan")) {
         player_action_order(a, op, head);
         cJSON_Delete(op);
+        return;
+    }
+    if (parameter_syntax(op)) {
+        Json *plan = cJSON_CreateObject(), *actions = cJSON_CreateArray();
+        set(plan,"neutrino_tool","sim_plan"); set(plan,"name","single action"); set(plan,"mode","stage");
+        put(plan,"actions",actions); put(plan,"queries",cJSON_CreateArray());
+        cJSON_AddItemToArray(actions,op);
+        player_action_order(a,plan,head);
+        cJSON_Delete(plan);
         return;
     }
     const char *tool = js(op, "neutrino_tool");

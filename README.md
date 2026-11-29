@@ -164,6 +164,8 @@ For dependent narrator actions, use an object with an `actions` array. Operation
 
 Use `sim_plan` for a hypothetical experiment or an ordered set of staged changes with typed consequence queries. The terminal, web composer, and narrator share the same executor. See the [multiphysics guide](docs/MULTIPHYSICS.md) for runnable examples, shared materials, and voxel CFD.
 
+Use `/sim uncertainty` to configure private resolution of unknown simulation inputs. The [Phase III guide](docs/PHASE-III.md) documents the registered inputs, supported predicates, and operator diagnostics.
+
 To run the same sequence directly, paste its JSON after `/sim`. The panel shows each result, and a valid sequence applies its changes to the current branch immediately.
 
 ### Headless 3D room

@@ -577,6 +577,7 @@ void world_character_messages(const Preview *p, Json *messages)
                    "If none are listed, say you noticed nothing about the event. Do not guess what made a signal.\n");
     if (p->completion_retry) append(&rules, "Reply in one complete sentence and end with punctuation.\n");
     simulation_observations(p->story, p->parent, speaker, &rules, false);
+    simulation_attitude(p->story,p->parent,speaker,&rules);
 
     const Json *grants = at(p->story, "characterKnowledge");
     const Json *node = path->child, *grant;

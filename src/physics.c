@@ -309,6 +309,13 @@ static bool edit_scene(Json *settings, const Json *op)
         return true;
     }
     if (!room || !read_box(room, &bounds)) return false;
+    if (!strcmp(tool,"scene_surface")) {
+        Json *surface = scene_object(objects,js(op,"name"));
+        double coefficient;
+        if (!surface || !physics_scalar(op,"coefficient",0,2,&coefficient)) return false;
+        put(surface,"friction",cJSON_CreateNumber(coefficient));
+        return true;
+    }
     if (!strcmp(tool, "scene_flow_reset")) {
         cJSON_DeleteItemFromObjectCaseSensitive(room, "flowFrame");
         return true;
@@ -434,6 +441,7 @@ static bool edit_scene(Json *settings, const Json *op)
         put(copy,"optical",attributes);
     }
     if (object) {
+        if (cJSON_IsNumber(at(object,"friction"))) put(copy,"friction",cJSON_Duplicate(at(object,"friction"),false));
         if (at(object, "rigid")) {
             Json *rigid = cJSON_Duplicate(at(object, "rigid"), true);
             Box previous;
@@ -1857,7 +1865,7 @@ static bool gas(const Json *args, const Json *settings, Text *out)
            left, left * 8.314462618 * kelvin / (volume * 1000), left / volume);
     return true;
 }
-static bool prop_load(const Json *args, Text *out)
+static bool prop_load(const Json *args, Text *out, PhysicsReading *reading)
 {
     const Json *field;
     cJSON_ArrayForEach(field, args)
@@ -1870,6 +1878,7 @@ static bool prop_load(const Json *args, Text *out)
     while (capacity < 3 && strcmp(strength, strengths[capacity])) capacity++;
     while (stress < 3 && strcmp(load, loads[stress])) stress++;
     if (capacity == 3 || stress == 3) return false;
+    if (reading) *reading = (PhysicsReading){.kind=READING_PROP,.prop_failed=stress>capacity};
     format(out, "Fictional scenery under load: %s.",
            stress < capacity ? "holds" : stress == capacity ? "gives slightly" : "breaks");
     return true;
@@ -1977,7 +1986,28 @@ bool physics_run_cached(const char *name, const Json *args, const Json *settings
     }
     if (!strcmp(name, "fluid")) return fluid(args, settings, out, reading);
     if (!strcmp(name, "gas")) return gas(args, settings, out);
-    if (!strcmp(name, "prop_load")) return prop_load(args, out);
+    if (!strcmp(name,"thermal3d")) {
+        double temperature, energy;
+        if (!physics_thermal(args,out,&temperature,&energy)) return false;
+        if (reading) *reading = (PhysicsReading){.kind=READING_THERMAL,.temperature_k=temperature,.energy_j=energy};
+        return true;
+    }
+    if (!strcmp(name,"traction3d")) {
+        double normal, demand, coefficient;
+        const Json *surface = at(args,"surface");
+        if (!physics_scalar(args,"normal_n",0,1e6,&normal) ||
+            !physics_scalar(args,"demand_n",0,1e6,&demand)) return false;
+        if (surface) {
+            if (!cJSON_IsString(surface) || !physics_scalar(scene_object(at(active_room(settings),"objects"),
+                surface->valuestring),"friction",0,2,&coefficient)) return false;
+        } else if (!physics_scalar(args,"coefficient",0,2,&coefficient)) return false;
+        const double margin = coefficient*normal-demand;
+        if (reading) *reading = (PhysicsReading){.kind=READING_TRACTION,.traction_margin_n=margin};
+        format(out,"Static contact traction margin %.8g N. %s",margin,
+               margin >= 0 ? "Traction is sufficient." : "The applied demand exceeds static traction.");
+        return true;
+    }
+    if (!strcmp(name, "prop_load")) return prop_load(args, out, reading);
     if (physics_model_tool(name))
         return physics_model_run(name, args, setting(settings, GRAVITY), out, reading ? &reading->unavailable : nullptr);
     return false;
