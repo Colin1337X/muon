@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,6 +147,9 @@ static int action_budget(const Json *settings)
     return limit>0 && limit<=PARTY_SESSION_STEPS ? limit : CHARACTER_STEPS;
 }
 
+static void reset_draft(PhaseMenu *p);
+static void restore_draft(App *a);
+
 static void synchronize(App *a)
 {
     PhaseMenu *p = &a->phase;
@@ -154,16 +158,13 @@ static void synchronize(App *a)
     if (p->job) { p->cancelled = true; inference_cancel(p->job); }
     cancel_plans(p,0);
     cJSON_Delete(p->running); p->running = nullptr;
-    cJSON_Delete(p->draft); p->draft = nullptr;
+    reset_draft(p);
     clear(&p->control_story); append(&p->control_story,id);
     clear(&p->premise); clear(&p->references);
-    clear(&p->draft_direction);
-    p->draft_state=DRAFT_IDLE;
-    p->draft_batches=0;
-    p->draft_failures=0;
-    p->selected = p->steps = p->party_size = p->room_count = p->draft_page = p->wave = 0;
+    p->selected = p->steps = p->party_size = p->room_count = p->wave = 0;
     p->event_count = p->event_next = 0;
     p->event_mode = p->wake = false;
+    if (a->roleplay && a->story) restore_draft(a);
 }
 
 static void menu(App *a, const char *title)
@@ -258,6 +259,32 @@ static PartyRevision party_revision(const Json *story)
 static bool same_revision(PartyRevision a, PartyRevision b)
 {
     return a.head==b.head && a.world==b.world && a.simulation==b.simulation && a.knowledge==b.knowledge;
+}
+
+static void fingerprint_value(uint64_t *hash, const Json *value)
+{
+    char *encoded=value ? cJSON_PrintUnformatted(value) : nullptr;
+    if (value && !encoded) abort();
+    for (const unsigned char *byte=(const unsigned char *)encoded; byte && *byte; ++byte)
+        *hash=(*hash ^ *byte)*UINT64_C(1099511628211);
+    *hash *= UINT64_C(1099511628211);
+    cJSON_free(encoded);
+}
+
+static void draft_fingerprint(const Json *story, char fingerprint[17])
+{
+    uint64_t hash=UINT64_C(14695981039346656037);
+    const Json *world=at(story,"world"), *event;
+    fingerprint_value(&hash,at(story,"head"));
+    fingerprint_value(&hash,at(world,"rooms"));
+    fingerprint_value(&hash,at(world,"links"));
+    cJSON_ArrayForEach(event,at(world,"events"))
+        if (strcmp(js(event,"type"),"character_switch")) fingerprint_value(&hash,event);
+    fingerprint_value(&hash,nullptr);
+    cJSON_ArrayForEach(event,at(story,"simLog")) fingerprint_value(&hash,event);
+    fingerprint_value(&hash,nullptr);
+    cJSON_ArrayForEach(event,at(story,"characterKnowledge")) fingerprint_value(&hash,event);
+    snprintf(fingerprint,17,"%016" PRIx64,hash);
 }
 
 static void message(Json *messages, const char *role, const char *content)
@@ -401,14 +428,16 @@ static void bootstrap_menu(App *a)
     else format(&a->info,"Rooms: %d (automatic target)\n",rooms);
     if (p->party_size) format(&a->info,"Controllable characters: %d / %d\n",actors,p->party_size);
     else format(&a->info,"Controllable characters: %d (automatic target)\n",actors);
-    const char *progress=p->draft_state==DRAFT_PAUSED ? (p->job ? "Pausing after this batch" : "Paused") :
+    const bool stale=p->draft_stale || (*p->draft_origin && !same_revision(p->draft_base,party_revision(a->story)));
+    const char *progress=stale ? "Story changed · start a new draft" :
+        p->draft_state==DRAFT_PAUSED ? (p->job ? "Pausing after this batch" : "Paused") :
         p->draft_state==DRAFT_FILLING || p->job ? "Generating" :
         target_met(p) ? "Ready to review" : "Waiting";
     format(&a->info,"%s · %zu valid %s\nPremise: %s\nReference: %s\n",
         progress,p->draft_batches,p->draft_batches==1 ? "batch" : "batches",str(&p->premise),str(&p->references));
     const bool busy=p->job || p->draft_state==DRAFT_FILLING;
     if (p->draft_state==DRAFT_FILLING) option(a,"Pause after this batch","/bootstrap pause",false);
-    else if (p->draft_state==DRAFT_PAUSED || (p->draft && exact_targets(p) && !target_met(p)))
+    else if (!stale && (p->draft_state==DRAFT_PAUSED || (p->draft && exact_targets(p) && !target_met(p))))
         option(a,"Resume generation","/bootstrap resume",false);
     if (busy || p->draft_state==DRAFT_PAUSED || p->draft)
         option(a,"Discard this draft","/bootstrap discard",false);
@@ -439,7 +468,7 @@ static void bootstrap_menu(App *a)
         }
         if (page) draft_page_option(a,"Previous draft page",p->draft_page);
         if (last<total) draft_page_option(a,"Next draft page",p->draft_page+2);
-        if (!busy) {
+        if (!busy && !stale) {
             option(a,"Extend this draft","/bootstrap extend",false);
             if (target_met(p)) option(a,"Accept this draft","/bootstrap accept",false);
         }
@@ -497,6 +526,62 @@ static bool draft_shape(const Json *draft)
     return draft_count(draft,"rooms") || draft_count(draft,"characters") || draft_count(draft,"links");
 }
 
+static void restore_draft(App *a)
+{
+    PhaseMenu *p=&a->phase;
+    const Json *checkpoint=at(a->story,"bootstrapDraft"), *draft=at(checkpoint,"draft");
+    const char *origin=js(checkpoint,"origin");
+    if (number(checkpoint,"version")!=1 || strlen(origin)!=16 || (draft && !draft_shape(draft))) return;
+    const int rooms=number(checkpoint,"roomTarget"), actors=number(checkpoint,"characterTarget");
+    const int batches=number(checkpoint,"batches");
+    if (rooms<0 || actors<0 || batches<0 ||
+        (rooms && draft_count(draft,"rooms")>rooms) || (actors && draft_count(draft,"characters")>actors)) return;
+    const char *premise=js(checkpoint,"premise"), *references=js(checkpoint,"references");
+    const char *direction=js(checkpoint,"direction");
+    if (!*premise || strlen(premise)>2000 || strlen(references)>2000 || strlen(direction)>2000) return;
+    append(&p->premise,premise);
+    append(&p->references,references);
+    append(&p->draft_direction,direction);
+    p->room_count=rooms;
+    p->party_size=actors;
+    p->draft_batches=(size_t)batches;
+    p->draft=draft ? cJSON_Duplicate(draft,true) : nullptr;
+    if (draft && !p->draft) abort();
+    memcpy(p->draft_origin,origin,sizeof p->draft_origin);
+    char current[17];
+    draft_fingerprint(a->story,current);
+    p->draft_stale=strcmp(origin,current)!=0;
+    p->draft_base=party_revision(a->story);
+    p->draft_state=target_met(p) ? DRAFT_IDLE : DRAFT_PAUSED;
+}
+
+static void checkpoint_draft(App *a)
+{
+    const PhaseMenu *p=&a->phase;
+    if (!*p->draft_origin) {
+        if (!at(a->story,"bootstrapDraft")) return;
+        cJSON_DeleteItemFromObjectCaseSensitive(a->story,"bootstrapDraft");
+    } else {
+        Json *checkpoint=cJSON_CreateObject();
+        if (!checkpoint) abort();
+        integer(checkpoint,"version",1);
+        set(checkpoint,"origin",p->draft_origin);
+        set(checkpoint,"premise",str(&p->premise));
+        set(checkpoint,"references",str(&p->references));
+        set(checkpoint,"direction",str(&p->draft_direction));
+        integer(checkpoint,"roomTarget",p->room_count);
+        integer(checkpoint,"characterTarget",p->party_size);
+        integer(checkpoint,"batches",p->draft_batches<=INT_MAX ? (int)p->draft_batches : INT_MAX);
+        if (p->draft) {
+            Json *draft=cJSON_Duplicate(p->draft,true);
+            if (!draft) abort();
+            put(checkpoint,"draft",draft);
+        }
+        put(a->story,"bootstrapDraft",checkpoint);
+    }
+    a->ws.dirty=true;
+}
+
 static Json *merge_drafts(const Json *previous, const Json *batch)
 {
     Json *combined=cJSON_CreateObject();
@@ -521,6 +606,20 @@ static void keep_draft(PhaseMenu *p, Json *batch)
         }
     }
     cJSON_Delete(batch);
+}
+
+static void keep_unique_links(Json *draft, const Json *staged)
+{
+    Json *links=cJSON_CreateArray();
+    if (!links) abort();
+    const Json *event;
+    cJSON_ArrayForEach(event,staged) if (!strcmp(js(event,"type"),"link")) {
+        Json *link=cJSON_CreateObject();
+        set(link,"from",js(event,"name"));
+        set(link,"to",js(event,"room"));
+        if (!cJSON_AddItemToArray(links,link)) abort();
+    }
+    put(draft,"links",links);
 }
 
 static void draft_hint(Text *details, const Json *draft, const char *group)
@@ -596,6 +695,8 @@ static void reset_draft(PhaseMenu *p)
     p->draft_state=DRAFT_IDLE;
     p->draft_batches=0;
     p->draft_failures=0;
+    p->draft_origin[0]='\0';
+    p->draft_stale=false;
     clear(&p->draft_direction);
 }
 
@@ -606,6 +707,7 @@ static void bootstrap_command(App *a, const char *arg)
     if (!strcmp(arg,"discard")) {
         if (p->job) { p->cancelled=true; inference_cancel(p->job); }
         reset_draft(p);
+        checkpoint_draft(a);
         app_status(a,"World draft discarded.");
     } else if (!strcmp(arg,"pause")) {
         if (p->draft_state!=DRAFT_FILLING) { app_status(a,"No automatic draft generation is running."); return; }
@@ -617,10 +719,14 @@ static void bootstrap_command(App *a, const char *arg)
         if (!(p->draft_state==DRAFT_PAUSED || (p->draft && exact_targets(p) && !target_met(p) && !p->job))) {
             app_status(a,"No incomplete draft is ready to resume."); return;
         }
-        if (!same_revision(p->draft_base,party_revision(a->story))) {
+        if (p->draft_stale || !same_revision(p->draft_base,party_revision(a->story))) {
             app_status(a,"The story changed after this draft. Generate a new draft for the current branch."); return;
         }
-        if (*direction) { clear(&p->draft_direction); append(&p->draft_direction,direction); }
+        if (*direction) {
+            clear(&p->draft_direction);
+            append(&p->draft_direction,direction);
+            checkpoint_draft(a);
+        }
         p->draft_failures=0;
         p->draft_state=DRAFT_FILLING;
         app_status(a,"Draft generation resumed.");
@@ -635,7 +741,7 @@ static void bootstrap_command(App *a, const char *arg)
     } else if (p->job || p->draft_state==DRAFT_FILLING || p->wave_size || a->preview.open || preview_busy(&a->preview)) {
         app_status(a,"Finish the current inference before editing this draft."); return;
     } else if (p->draft && (!strcmp(arg,"accept") || !strcmp(arg,"extend") || !strncmp(arg,"extend ",7)) &&
-               !same_revision(p->draft_base,party_revision(a->story))) {
+               (p->draft_stale || !same_revision(p->draft_base,party_revision(a->story)))) {
         app_status(a,"The story changed after this draft. Generate a new draft for the current branch."); return;
     } else if (!strncmp(arg,"premise ",8) || !strncmp(arg,"reference ",10)) {
         const bool premise=arg[0]=='p';
@@ -644,6 +750,7 @@ static void bootstrap_command(App *a, const char *arg)
         Text *field=premise ? &p->premise : &p->references;
         clear(field); append(field,input);
         reset_draft(p);
+        checkpoint_draft(a);
     } else if (!strncmp(arg,"party ",6) || !strncmp(arg,"rooms ",6)) {
         const bool rooms=arg[0]=='r';
         const bool automatic=!strcmp(arg+6,"auto") || !strcmp(arg+6,"unlimited");
@@ -653,11 +760,14 @@ static void bootstrap_command(App *a, const char *arg)
             app_status(a,"That target is smaller than the current draft."); return;
         }
         *(rooms ? &p->room_count : &p->party_size)=count;
+        if (*p->draft_origin) checkpoint_draft(a);
         if (target_met(p)) p->draft_state=DRAFT_IDLE;
     } else if (!strcmp(arg,"generate")) {
         if (!p->premise.len) { app_status(a,"Set the premise first."); return; }
         reset_draft(p);
         p->draft_base=party_revision(a->story);
+        draft_fingerprint(a->story,p->draft_origin);
+        checkpoint_draft(a);
         if (exact_targets(p)) p->draft_state=DRAFT_FILLING;
         generate_draft(a,"");
     } else if ((!strcmp(arg,"extend") || !strncmp(arg,"extend ",7)) && p->draft) {
@@ -683,6 +793,7 @@ static void bootstrap_command(App *a, const char *arg)
             a->ws.dirty=true;
             app_status(a,"World draft accepted.");
             reset_draft(p);
+            checkpoint_draft(a);
         } else app_status(a,"The draft was rejected. No world changes were accepted.");
         cJSON_Delete(staged);
     } else {
@@ -920,7 +1031,9 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
     cJSON_Delete(combined);
     if (staged && staged->child) {
         keep_draft(p,result); result=nullptr;
+        keep_unique_links(p->draft,staged);
         ++p->draft_batches;
+        checkpoint_draft(a);
         p->draft_failures=0;
         if (target_met(p)) {
             p->draft_state=DRAFT_IDLE;

@@ -171,6 +171,8 @@ typedef struct {
     DraftState draft_state;
     size_t draft_batches;
     int draft_failures;
+    char draft_origin[17];
+    bool draft_stale;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
 

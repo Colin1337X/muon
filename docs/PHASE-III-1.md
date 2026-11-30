@@ -25,7 +25,9 @@ Terminal panels use ↑ and ↓ to select, Enter to activate, and Escape to clos
 
 ## Bootstrap and placement
 
-Bootstrap sends the user's premise and optional reference notes to the configured inference provider. Rooms, controllable characters, and links have no fixed draft count limit. With a numeric room or character target, **Generate a draft** requests additional batches automatically. The panel shows current counts and the number of valid batches. Pause lets the active batch finish and keeps everything validated so far. Resume picks up from those counts. After a failed or non-progressing batch, bootstrap requests a smaller batch. Two consecutive failures pause generation so you can adjust the guidance and resume.
+Bootstrap sends the user's premise and optional reference notes to the configured inference provider. Rooms, controllable characters, and links have no fixed draft count limit. With a numeric room or character target, **Generate a draft** requests additional batches automatically. The panel shows current counts and the number of valid batches. Pause lets the active batch finish. After a failed or non-progressing batch, bootstrap requests a smaller batch. Two consecutive failures pause generation so you can adjust the guidance and resume.
+
+Neutrino checkpoints each validated batch in the story workspace along with the premise, notes, exact targets, and resume guidance. After restarting, open `/bootstrap` and select **Resume generation** to continue an incomplete draft. A finished draft reopens for review. An interrupted batch is requested again from the last checkpoint. Starting over, discarding, or accepting the draft clears the checkpoint. If the underlying story branch or world changed, bootstrap requires a new draft before you can apply it.
 
 With both targets set to `auto`, **Generate a draft** requests one batch. Use **Extend this draft** or `/bootstrap extend` for another batch in any mode. The preview is paginated, and exact targets must be met before acceptance. Update remote gateways alongside clients so they can serve the bootstrap inference route.
 
