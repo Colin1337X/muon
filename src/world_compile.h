@@ -25,6 +25,10 @@ Json *wir_find(const Json *input, const char *group, const char *ref);
 bool wir_locked(const Json *entry, const char *field);
 bool wir_edit(Json *input, const Json *operation, Text *error);
 bool wir_update_description(Json *compiled, const char *ref, const char *description, Text *error);
+void wir_draft_references(const Json *input, const Json *entity, Text *out);
+const Json *wir_replacement_target(const Json *input, const char *ref, const char *replacement, Text *error);
+Json *wir_replacement_edit(const Json *input, const char *ref, const char *replacement,
+                           const Json *entry, Text *error);
 bool wir_child_type(const char *parent, const char *child);
 bool wir_runtime_name(const char *text);
 bool wir_generation_property_schema(const char *type, Text *schema);
@@ -45,12 +49,13 @@ Json *wir_setup_task_value(const Json *document, const char *type, const char *p
 enum {
     WIR_PLAN_LAYOUT=1, WIR_PLAN_KNOWLEDGE=2, WIR_PLAN_OBJECTIVES=4, WIR_PLAN_ECONOMY=8,
     WIR_PLAN_ENVIRONMENT=16, WIR_PLAN_ORGANIZATIONS=32, WIR_PLAN_HISTORY=64, WIR_PLAN_RELATIONSHIPS=128,
+    WIR_PLAN_MATERIALS=256, WIR_PLAN_DISTRICTS=512,
     WIR_PLAN_SETUP=WIR_PLAN_LAYOUT|WIR_PLAN_KNOWLEDGE,
     WIR_PLAN_ALL=WIR_PLAN_SETUP|WIR_PLAN_OBJECTIVES|WIR_PLAN_ECONOMY|WIR_PLAN_ENVIRONMENT|
-        WIR_PLAN_ORGANIZATIONS|WIR_PLAN_HISTORY|WIR_PLAN_RELATIONSHIPS
+        WIR_PLAN_ORGANIZATIONS|WIR_PLAN_HISTORY|WIR_PLAN_RELATIONSHIPS|WIR_PLAN_MATERIALS|WIR_PLAN_DISTRICTS
 };
 typedef struct {
-    int rooms, party, currency, stock, market, price, relationship;
+    int rooms, party, currency, stock, market, price, relationship, material, furnishing;
 } WirPlanIds;
 bool wir_plan_modules(const char *names, unsigned *modules);
 void wir_plan_module_names(unsigned modules, Text *out);

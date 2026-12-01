@@ -168,7 +168,7 @@ typedef struct {
     Text output, thinking, error;
     int task, count;
     size_t source_offset, source_bytes;
-    int output_reserved;
+    int output_reserved, output_limit;
     size_t input_estimate;
     uint64_t started;
     bool cancelled;
@@ -191,11 +191,12 @@ typedef struct {
     size_t draft_batches;
     int draft_failures, draft_batch_size;
     int task_workers, task_requests, task_budget, task_batch, task_page;
-    int task_token_budget, task_input_budget, task_output_budget, task_time_budget;
+    int task_token_budget, task_input_budget, task_output_budget, task_time_budget, task_context_budget, task_repairs;
     unsigned task_modules;
     double task_reported_tokens, task_input_used, task_output_used;
     uint64_t task_time_used, task_clock_start;
     char draft_origin[17], draft_name[71], regenerate_ref[71], planning_ref[71];
+    char replacement_ref[71];
     char approach_target[71];
     int approach_actor;
     bool draft_stale, draft_validated, hierarchical_job, planning_job;

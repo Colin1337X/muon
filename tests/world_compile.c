@@ -268,6 +268,13 @@ static bool top_down_example(void)
     ok=ok && cJSON_GetArraySize(expanded)==19 && cJSON_GetArraySize(at(price,"after"))==2 &&
         cJSON_GetArraySize(at(bond,"after"))==2 && !wir_task_dependencies_done(expanded,price);
     cJSON_Delete(expanded); cJSON_Delete(combined);
+    Json *materials=wir_top_down_plan(world,3,2,2,WIR_PLAN_MATERIALS|WIR_PLAN_DISTRICTS,&ids,&error);
+    Json *outline=cJSON_CreateObject();
+    if (!cJSON_AddItemToArray(cJSON_AddArrayToObject(outline,"entities"),cJSON_Duplicate(world,true))) abort();
+    Json *district=wir_task_plan(outline,materials,&error);
+    ok=ok && cJSON_GetArraySize(district)==10 && ids.rooms==7 && ids.material==9 && ids.furnishing==10 &&
+        !strcmp(js(cJSON_GetArrayItem(district,3),"type"),"district");
+    cJSON_Delete(district); cJSON_Delete(outline); cJSON_Delete(materials);
     if (!ok) fprintf(stderr,"Top-down hierarchy fixture: %s\n",str(&error));
     cJSON_Delete(compiled); cJSON_Delete(edit); cJSON_Delete(plan);
     cJSON_Delete(proposal); cJSON_Delete(document); release(&error);
@@ -323,6 +330,53 @@ static bool source_plan_example(void)
     if (!ok) fprintf(stderr,"Source-backed plan fixture: %s\n",str(&error));
     cJSON_Delete(events); cJSON_Delete(story); cJSON_Delete(draft); cJSON_Delete(edit);
     cJSON_Delete(plan); cJSON_Delete(document); release(&error);
+    return ok;
+}
+
+static bool replacement_example(void)
+{
+    Json *input=cJSON_Parse(fixture);
+    Text error={0};
+    bool ok=!wir_replacement_target(input,"hall","new-hall",&error) &&
+        !wir_replacement_target(input,"stack","new-stacks",&error);
+    clear(&error);
+    Json *reply=cJSON_Parse("{\"name\":\"Map Cabinet\",\"description\":\"A cabinet for folded charts.\"}");
+    Json *edit=wir_replacement_edit(input,"desk","cabinet",reply,&error);
+    ok=ok && edit && wir_edit(input,edit,&error) && !wir_find(input,"entities","desk") &&
+        !strcmp(js(wir_find(input,"entities","cabinet"),"parent"),"hall");
+    Json *compiled=ok ? wir_compile(input,&error) : nullptr;
+    ok=ok && compiled && cJSON_GetArraySize(at(compiled,"links"))==1;
+    if (!ok) fprintf(stderr,"Draft replacement fixture: %s\n",str(&error));
+    cJSON_Delete(compiled); cJSON_Delete(edit); cJSON_Delete(reply); cJSON_Delete(input);
+    release(&error);
+    return ok;
+}
+
+static bool material_reference_example(void)
+{
+    Json *source=cJSON_Parse(fixture);
+    Json *material=cJSON_Parse("{\"ref\":\"oak\",\"type\":\"material\",\"name\":\"Coastal Oak\","
+        "\"description\":\"A local dense hardwood.\",\"properties\":{\"category\":\"wood\"}}");
+    if (!cJSON_AddItemToArray(at(source,"entities"),material)) abort();
+    put(wir_find(source,"entities","desk"),"properties",cJSON_Parse("{\"material\":\"oak\"}"));
+    Text error={0};
+    Json *draft=wir_compile(source,&error), *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1}]}");
+    Json *events=draft ? world_bootstrap_events(story,1,draft,&error) : nullptr;
+    bool ok=events!=nullptr;
+    if (events) {
+        world_append_events(story,1,events);
+        Json *accepted=world_wir(story,1);
+        const Json *entry,*desk=nullptr,*oak=nullptr;
+        cJSON_ArrayForEach(entry,at(accepted,"entities")) {
+            if (!strcmp(js(entry,"name"),"Desk")) desk=entry;
+            if (!strcmp(js(entry,"type"),"material")) oak=entry;
+        }
+        ok=desk && oak && !strcmp(js(at(desk,"properties"),"material"),js(oak,"ref")) &&
+            !strcmp(js(at(oak,"properties"),"category"),"wood") && !at(story,"simLog");
+        cJSON_Delete(accepted);
+    }
+    if (!ok) fprintf(stderr,"Shared material reference fixture: %s\n",str(&error));
+    cJSON_Delete(events); cJSON_Delete(story); cJSON_Delete(draft); cJSON_Delete(source); release(&error);
     return ok;
 }
 
@@ -645,7 +699,7 @@ int world_compiler_test(void)
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
-        !generated_setup_example()+!source_plan_example();
+        !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

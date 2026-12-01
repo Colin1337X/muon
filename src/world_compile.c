@@ -85,12 +85,12 @@ void world_index_close(WorldIndex *index)
 
 enum {
     WIR_ROOM=6, WIR_CHARACTER, WIR_OBJECT, WIR_NPC, WIR_RULE, WIR_ORGANIZATION,
-    WIR_HISTORY, WIR_CURRENCY, WIR_MARKET, WIR_PRICE, WIR_ENVIRONMENT, WIR_RELATIONSHIP
+    WIR_HISTORY, WIR_CURRENCY, WIR_MARKET, WIR_PRICE, WIR_ENVIRONMENT, WIR_RELATIONSHIP, WIR_MATERIAL
 };
 
 static const char *const entity_types[]={"world","region","settlement","district","building","floor",
         "room","character","object","npc","rule","organization","history","currency","market","price",
-        "environment","relationship"};
+        "environment","relationship","material"};
 
 static int entity_rank(const char *type)
 {
@@ -215,6 +215,104 @@ static bool editable(const char *group, const char *field)
         "carriedBy","worn","placement","properties","aliases","tags"};
     for (size_t i=0;i<sizeof fields/sizeof *fields;++i) if (!strcmp(fields[i],field)) return true;
     return false;
+}
+
+typedef struct {
+    size_t children, connections, bindings, grants, layouts;
+} DraftReferences;
+
+static DraftReferences draft_references(const Json *input, const Json *entity)
+{
+    const char *ref=js(entity,"ref"), *type=js(entity,"type"), *name=js(entity,"name");
+    static const char *const properties[]={"organization","currency","item","from","to","material"};
+    DraftReferences result={0};
+    const Json *record;
+    cJSON_ArrayForEach(record,at(input,"entities")) {
+        if (record==entity) continue;
+        if (!compare_name(ref,js(record,"parent"))) ++result.children;
+        if (!compare_name(ref,js(record,"carriedBy")) ||
+            !compare_name(ref,js(at(record,"placement"),"target"))) ++result.bindings;
+        for (size_t i=0;i<sizeof properties/sizeof *properties;++i)
+            if (!compare_name(ref,js(at(record,"properties"),properties[i]))) ++result.bindings;
+    }
+    if (!compare_name(ref,js(at(input,"start"),"location"))) ++result.bindings;
+    cJSON_ArrayForEach(record,at(input,"connections"))
+        if (!compare_name(ref,js(record,"from")) || !compare_name(ref,js(record,"to"))) ++result.connections;
+    cJSON_ArrayForEach(record,at(input,"knowledge"))
+        if (!compare_name(ref,js(record,"recipient"))) ++result.grants;
+    cJSON_ArrayForEach(record,at(input,"physical")) {
+        if (!compare_name(ref,js(record,"room"))) { ++result.layouts; continue; }
+        if (strcmp(type,"object") && strcmp(type,"character") && strcmp(type,"npc")) continue;
+        const Json *op;
+        bool used=false;
+        cJSON_ArrayForEach(op,at(record,"setup")) {
+            const Json *field;
+            cJSON_ArrayForEach(field,op) {
+                if (cJSON_IsString(field) && !compare_name(name,field->valuestring)) { used=true; break; }
+            }
+            if (used) { ++result.layouts; break; }
+        }
+    }
+    return result;
+}
+
+void wir_draft_references(const Json *input, const Json *entity, Text *out)
+{
+    if (!entity) return;
+    const DraftReferences found=draft_references(input,entity);
+    format(out,"%zu direct children · %zu traversal links · %zu state references · %zu knowledge grants · %zu layouts\n",
+        found.children,found.connections,found.bindings,found.grants,found.layouts);
+}
+
+const Json *wir_replacement_target(const Json *input, const char *ref, const char *replacement, Text *error)
+{
+    const Json *entity=wir_find(input,"entities",ref);
+    if (!entity || !symbolic(replacement) || wir_find(input,"entities",replacement)) {
+        append(error,"Choose a draft entity and an unused symbolic reference for its replacement."); return nullptr;
+    }
+    if (cJSON_IsTrue(at(entity,"external")) || wir_locked(entity,nullptr) || at(entity,"fact")) {
+        append(error,"The entity is accepted, locked, or source-backed. Choose an unprotected draft entry."); return nullptr;
+    }
+    if (at(entity,"properties") || at(entity,"carriedBy") || at(entity,"placement")) {
+        append(error,"Resolve the entity's typed properties or inventory placement before replacing it."); return nullptr;
+    }
+    const DraftReferences found=draft_references(input,entity);
+    if (found.children || found.connections || found.bindings || found.grants || found.layouts) {
+        append(error,"Reassign dependent records explicitly before replacing this identity.\n");
+        wir_draft_references(input,entity,error);
+        return nullptr;
+    }
+    return entity;
+}
+
+Json *wir_replacement_edit(const Json *input, const char *ref, const char *replacement,
+                           const Json *entry, Text *error)
+{
+    const Json *entity=wir_replacement_target(input,ref,replacement,error);
+    if (!entity) return nullptr;
+    const char *name=js(entry,"name"), *description=js(entry,"description");
+    if (!cJSON_IsObject(entry) || cJSON_GetArraySize(entry)!=2 || !wir_runtime_name(name) ||
+        !compare_name(name,js(entity,"name")) || !display_text(description) || strlen(description)>600) {
+        append(error,"The replacement needs a different name and a description of up to 600 bytes."); return nullptr;
+    }
+    Json *batch=cJSON_CreateObject(), *edits=cJSON_AddArrayToObject(batch,"edits");
+    if (!edits || !cJSON_AddStringToObject(batch,"op","batch")) goto memory;
+    Json *remove=cJSON_CreateObject();
+    if (!append_value(edits,remove) || !cJSON_AddStringToObject(remove,"op","remove") ||
+        !cJSON_AddStringToObject(remove,"ref",js(entity,"ref"))) goto memory;
+    Json *add=cJSON_CreateObject();
+    if (!append_value(edits,add) || !cJSON_AddStringToObject(add,"op","add")) goto memory;
+    Json *node=cJSON_AddObjectToObject(add,"value");
+    const char *parent=js(entity,"parent");
+    if (!node || !cJSON_AddStringToObject(node,"ref",replacement) ||
+        !cJSON_AddStringToObject(node,"type",js(entity,"type")) ||
+        (*parent && !cJSON_AddStringToObject(node,"parent",parent)) ||
+        !cJSON_AddStringToObject(node,"name",name) || !cJSON_AddStringToObject(node,"description",description)) goto memory;
+    return batch;
+memory:
+    cJSON_Delete(batch);
+    allocation_error(error);
+    return nullptr;
 }
 
 static bool locks_valid(const Json *entry, const char *group)
@@ -437,6 +535,8 @@ static const PropertyRule property_rules[]={
     {WIR_ENVIRONMENT,"temperatureK",0.01,10000,-1},
     {WIR_ENVIRONMENT,"relativeHumidity",0,1,-1},
     {WIR_ENVIRONMENT,"illuminanceLux",0,1e9,-1},
+    {WIR_MATERIAL,"category",0,-1,-1},
+    {WIR_OBJECT,"material",0,0,WIR_MATERIAL},
     {WIR_CHARACTER,"organization",0,0,WIR_ORGANIZATION},
     {WIR_NPC,"organization",0,0,WIR_ORGANIZATION},
     {WIR_RELATIONSHIP,"from",0,0,WIR_CHARACTER},

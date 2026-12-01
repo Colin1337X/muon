@@ -237,7 +237,8 @@ static bool add_hierarchy_task(Json *tasks, const char *parent, const char *type
 static const struct { const char *name; unsigned flag; } plan_modules[]={
     {"layout",WIR_PLAN_LAYOUT},{"knowledge",WIR_PLAN_KNOWLEDGE},{"objectives",WIR_PLAN_OBJECTIVES},
     {"economy",WIR_PLAN_ECONOMY},{"environment",WIR_PLAN_ENVIRONMENT},{"organizations",WIR_PLAN_ORGANIZATIONS},
-    {"history",WIR_PLAN_HISTORY},{"relationships",WIR_PLAN_RELATIONSHIPS}
+    {"history",WIR_PLAN_HISTORY},{"relationships",WIR_PLAN_RELATIONSHIPS},
+    {"materials",WIR_PLAN_MATERIALS},{"districts",WIR_PLAN_DISTRICTS}
 };
 
 bool wir_plan_modules(const char *names, unsigned *modules)
@@ -317,7 +318,7 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
     if (!tasks) goto memory;
     const char *parent=js(root,"ref");
     char generated[32];
-    static const char *const stages[]={"region","settlement","building","floor","room"};
+    static const char *const stages[]={"region","settlement","district","building","floor","room"};
     int previous=0;
     if (!strcmp(type,"world")) {
         if (!add_hierarchy_task(tasks,parent,"rule",1,0)) goto memory;
@@ -325,7 +326,7 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
     }
     for (size_t i=0;i<sizeof stages/sizeof *stages;++i) {
         const char *child=stages[i];
-        if (!wir_child_type(type,child)) continue;
+        if (!wir_child_type(type,child) || (!strcmp(child,"district") && !(modules&WIR_PLAN_DISTRICTS))) continue;
         const int count=!strcmp(child,"region") ? regions : !strcmp(child,"room") ? rooms : 1;
         if (!add_hierarchy_task(tasks,parent,child,count,previous)) goto memory;
         previous=cJSON_GetArraySize(tasks);
@@ -334,11 +335,16 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
         type=child;
         if (!strcmp(child,"room")) ids->rooms=previous;
     }
-    if (!add_hierarchy_task(tasks,parent,"character",characters,previous) ||
-        !add_hierarchy_task(tasks,parent,"object",1,previous)) goto memory;
     ids->party=previous+1;
-    const int object_task=previous+2;
-    if ((modules&WIR_PLAN_LAYOUT) && (!add_hierarchy_task(tasks,parent,"layout",1,object_task) ||
+    if (!add_hierarchy_task(tasks,parent,"character",characters,previous)) goto memory;
+    if (modules&WIR_PLAN_MATERIALS) {
+        ids->material=cJSON_GetArraySize(tasks)+1;
+        if (!add_hierarchy_task(tasks,parent,"material",1,previous)) goto memory;
+    }
+    ids->furnishing=cJSON_GetArraySize(tasks)+1;
+    if (!add_hierarchy_task(tasks,parent,"object",1,ids->material ? ids->material : previous) ||
+        (ids->material && previous && !add_dependency(at(tasks->child->prev,"after"),previous))) goto memory;
+    if ((modules&WIR_PLAN_LAYOUT) && (!add_hierarchy_task(tasks,parent,"layout",1,ids->furnishing) ||
         (previous && !add_dependency(at(tasks->child->prev,"after"),previous)))) goto memory;
     if ((modules&WIR_PLAN_ENVIRONMENT) && !add_hierarchy_task(tasks,parent,"environment",1,previous)) goto memory;
     if ((modules&WIR_PLAN_ECONOMY) && !add_economy(tasks,parent,previous,ids)) goto memory;
