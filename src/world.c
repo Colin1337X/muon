@@ -710,8 +710,12 @@ void world_append_events(Json *story, int head, Json *staged)
         }
         if (!strcmp(js(event,"type"),"knowledge_seed")) {
             const Json *recipient=world_index_find(&refs,js(event,"recipientRef"),nullptr);
+            const Json *scope=world_index_find(&refs,js(event,"scopeRef"),nullptr);
             cJSON_DeleteItemFromObjectCaseSensitive(event,"type");
             if (recipient) set(event,"recipientId",js(recipient,"nwcId"));
+            if (scope) set(event,"scopeId",js(scope,"nwcId"));
+            else if (cJSON_IsTrue(at(event,"externalScope"))) set(event,"scopeId",js(event,"scopeRef"));
+            cJSON_DeleteItemFromObjectCaseSensitive(event,"externalScope");
             integer(event,"anchor",head);
             if (!cJSON_AddItemToArray(array(story,"characterKnowledge"),event)) abort();
             continue;

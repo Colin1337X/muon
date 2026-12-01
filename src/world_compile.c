@@ -208,7 +208,7 @@ static bool editable(const char *group, const char *field)
         return !strcmp(field,"title") || !strcmp(field,"text") || !strcmp(field,"precedence");
     if (!strcmp(group,"knowledge"))
         return !strcmp(field,"recipient") || !strcmp(field,"fact") || !strcmp(field,"text") ||
-            !strcmp(field,"kind") || !strcmp(field,"visibility");
+            !strcmp(field,"kind") || !strcmp(field,"visibility") || !strcmp(field,"scope");
     if (!strcmp(group,"physical")) return !strcmp(field,"room") || !strcmp(field,"min") ||
         !strcmp(field,"max") || !strcmp(field,"setup") || !strcmp(field,"resolve");
     static const char *const fields[]={"name","description","parent","fact","objective","material",
@@ -239,7 +239,7 @@ static DraftReferences draft_references(const Json *input, const Json *entity)
     cJSON_ArrayForEach(record,at(input,"connections"))
         if (!compare_name(ref,js(record,"from")) || !compare_name(ref,js(record,"to"))) ++result.connections;
     cJSON_ArrayForEach(record,at(input,"knowledge"))
-        if (!compare_name(ref,js(record,"recipient"))) ++result.grants;
+        if (!compare_name(ref,js(record,"recipient")) || !compare_name(ref,js(record,"scope"))) ++result.grants;
     cJSON_ArrayForEach(record,at(input,"physical")) {
         if (!compare_name(ref,js(record,"room"))) { ++result.layouts; continue; }
         if (strcmp(type,"object") && strcmp(type,"character") && strcmp(type,"npc")) continue;
@@ -925,6 +925,8 @@ Json *wir_compile(const Json *input, Text *error)
         const char *visibility=js(entry,"visibility");
         const bool private=!*visibility || !strcmp(visibility,"private");
         const Json *recipient=world_index_find(&refs,js(entry,"recipient"),nullptr);
+        const Json *scope=world_index_find(&refs,js(entry,"scope"),nullptr);
+        const int scope_rank=entity_rank(js(scope,"type"));
         const Json *fact=world_index_find(&evidence,js(entry,"fact"),nullptr);
         const char *text=fact ? js(fact,"quote") : js(entry,"text");
         if (fact && world_index_find(&blocked,js(fact,"ref"),nullptr)) {
@@ -936,6 +938,7 @@ Json *wir_compile(const Json *input, Text *error)
             (!private && strcmp(visibility,"public") && strcmp(visibility,"narrator")) ||
             (private ? !recipient || (strcmp(js(recipient,"type"),"character") && strcmp(js(recipient,"type"),"npc")) :
                 at(entry,"recipient")!=nullptr) ||
+            (at(entry,"scope") && (private || scope_rank<0 || scope_rank>WIR_ROOM)) ||
             (at(entry,"fact") && (!fact || at(entry,"text"))) || !display_text(text) || strlen(text)>1200 ||
             (*kind && strcmp(kind,"belief") && strcmp(kind,"memory") && strcmp(kind,"hearsay") &&
                 strcmp(kind,"observed") && strcmp(kind,"fact") && strcmp(kind,"assumption")) ||
@@ -950,6 +953,8 @@ Json *wir_compile(const Json *input, Text *error)
             !cJSON_AddStringToObject(grant,"visibility",private ? "private" : visibility) ||
             (private && (!cJSON_AddStringToObject(grant,"recipient",js(recipient,"name")) ||
                          !cJSON_AddStringToObject(grant,"recipientRef",js(recipient,"ref")))) ||
+            (scope && (!cJSON_AddStringToObject(grant,"scopeRef",js(scope,"ref")) ||
+                (cJSON_IsTrue(at(scope,"external")) && !cJSON_AddTrueToObject(grant,"externalScope")))) ||
             !cJSON_AddStringToObject(grant,"fact",text) ||
             !cJSON_AddStringToObject(grant,"kind",*kind ? kind : fact ? "hearsay" : "belief") ||
             !cJSON_AddStringToObject(grant,"source",fact ? "world compiler source" : "world compiler draft") ||

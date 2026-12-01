@@ -38,20 +38,32 @@ bool wir_task_scope(const char *parent, const char *type, int count)
     if (!strcmp(type,"layout")) return count==1 && !strcmp(parent,"room");
     if (!strcmp(type,"private-knowledge"))
         return !strcmp(parent,"character") || !strcmp(parent,"npc");
+    if (wir_knowledge_task_visibility(type)) return wir_child_type(parent,"rule");
     if (!strcmp(type,"objective"))
         return count==1 && (!strcmp(parent,"character") || !strcmp(parent,"npc") || !strcmp(parent,"organization"));
     return wir_child_type(parent,type);
 }
 
+const char *wir_knowledge_task_visibility(const char *type)
+{
+    if (!strcmp(type,"private-knowledge")) return "private";
+    if (!strcmp(type,"public-knowledge")) return "public";
+    if (!strcmp(type,"narrator-knowledge")) return "narrator";
+    return nullptr;
+}
+
 const char *wir_setup_task_group(const char *type)
 {
     if (!strcmp(type,"layout")) return "physical";
-    if (!strcmp(type,"private-knowledge")) return "knowledge";
+    if (wir_knowledge_task_visibility(type)) return "knowledge";
     if (!strcmp(type,"objective")) return "entities";
     return nullptr;
 }
 
 #define COORDINATES "{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3}"
+#define KNOWLEDGE_SCHEMA(extra) "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[" \
+    "\"belief\",\"hearsay\",\"assumption\"" extra "]},\"text\":{\"type\":\"string\"}}," \
+    "\"required\":[\"kind\",\"text\"],\"additionalProperties\":false}"
 const char *wir_setup_task_schema(const char *type)
 {
     if (!strcmp(type,"layout"))
@@ -60,16 +72,15 @@ const char *wir_setup_task_schema(const char *type)
             "\"properties\":{\"ref\":{\"type\":\"string\"},\"min\":" COORDINATES ",\"max\":" COORDINATES "},"
             "\"required\":[\"ref\",\"min\",\"max\"],\"additionalProperties\":false}}},"
             "\"required\":[\"size\",\"objects\"],\"additionalProperties\":false}";
-    if (!strcmp(type,"private-knowledge"))
-        return "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"belief\",\"memory\","
-            "\"hearsay\",\"observed\",\"assumption\"]},\"text\":{\"type\":\"string\"}},"
-            "\"required\":[\"kind\",\"text\"],\"additionalProperties\":false}";
+    if (wir_knowledge_task_visibility(type))
+        return !strcmp(type,"private-knowledge") ? KNOWLEDGE_SCHEMA(",\"memory\",\"observed\"") : KNOWLEDGE_SCHEMA("");
     if (!strcmp(type,"objective"))
         return "{\"type\":\"object\",\"properties\":{\"objective\":{\"type\":\"string\"}},"
             "\"required\":[\"objective\"],\"additionalProperties\":false}";
     return nullptr;
 }
 #undef COORDINATES
+#undef KNOWLEDGE_SCHEMA
 
 static bool task_vector(const Json *vector, double xyz[3])
 {
@@ -147,11 +158,13 @@ Json *wir_setup_task_value(const Json *document, const char *type, const char *p
         if (setup_geometry(record,document,scope,entry)) return record;
     } else {
         const char *kind=js(entry,"kind"), *knowledge=js(entry,"text");
+        const char *visibility=wir_knowledge_task_visibility(type);
+        const bool private=!strcmp(visibility,"private");
         if (cJSON_GetArraySize(entry)==2 && *knowledge && strlen(knowledge)<=600 &&
-            (!strcmp(kind,"belief") || !strcmp(kind,"memory") || !strcmp(kind,"hearsay") ||
-             !strcmp(kind,"observed") || !strcmp(kind,"assumption")) &&
-            cJSON_AddStringToObject(record,"visibility","private") &&
-            cJSON_AddStringToObject(record,"recipient",js(scope,"ref")) &&
+            (!strcmp(kind,"belief") || !strcmp(kind,"hearsay") || !strcmp(kind,"assumption") ||
+             (private && (!strcmp(kind,"memory") || !strcmp(kind,"observed")))) &&
+            cJSON_AddStringToObject(record,"visibility",visibility) &&
+            cJSON_AddStringToObject(record,private ? "recipient" : "scope",js(scope,"ref")) &&
             copy_field(record,entry,"kind") && copy_field(record,entry,"text")) return record;
     }
 invalid:
@@ -238,7 +251,8 @@ static const struct { const char *name; unsigned flag; } plan_modules[]={
     {"layout",WIR_PLAN_LAYOUT},{"knowledge",WIR_PLAN_KNOWLEDGE},{"objectives",WIR_PLAN_OBJECTIVES},
     {"economy",WIR_PLAN_ECONOMY},{"environment",WIR_PLAN_ENVIRONMENT},{"organizations",WIR_PLAN_ORGANIZATIONS},
     {"history",WIR_PLAN_HISTORY},{"relationships",WIR_PLAN_RELATIONSHIPS},
-    {"materials",WIR_PLAN_MATERIALS},{"districts",WIR_PLAN_DISTRICTS}
+    {"materials",WIR_PLAN_MATERIALS},{"districts",WIR_PLAN_DISTRICTS},
+    {"public-knowledge",WIR_PLAN_PUBLIC_KNOWLEDGE},{"narrator-knowledge",WIR_PLAN_NARRATOR_KNOWLEDGE}
 };
 
 bool wir_plan_modules(const char *names, unsigned *modules)
@@ -300,6 +314,57 @@ Json *wir_economy_plan(const Json *room, WirPlanIds *ids, Text *error)
     return nullptr;
 }
 
+static bool add_starting_room_tasks(Json *tasks, const Json *root, const char *parent, int previous,
+                                    int characters, unsigned modules, WirPlanIds *ids)
+{
+    ids->party=cJSON_GetArraySize(tasks)+1;
+    if (!add_hierarchy_task(tasks,parent,"character",characters,previous)) return false;
+    if (modules&WIR_PLAN_MATERIALS) {
+        ids->material=cJSON_GetArraySize(tasks)+1;
+        if (!add_hierarchy_task(tasks,parent,"material",1,previous)) return false;
+    }
+    ids->furnishing=cJSON_GetArraySize(tasks)+1;
+    if (!add_hierarchy_task(tasks,parent,"object",1,ids->material ? ids->material : previous) ||
+        (ids->material && previous && !add_dependency(at(tasks->child->prev,"after"),previous))) return false;
+    if ((modules&WIR_PLAN_LAYOUT) && (!add_hierarchy_task(tasks,parent,"layout",1,ids->furnishing) ||
+        (previous && !add_dependency(at(tasks->child->prev,"after"),previous)))) return false;
+    if ((modules&WIR_PLAN_ENVIRONMENT) && !add_hierarchy_task(tasks,parent,"environment",1,previous)) return false;
+    if ((modules&WIR_PLAN_ECONOMY) && !add_economy(tasks,parent,previous,ids)) return false;
+    if (modules&WIR_PLAN_RELATIONSHIPS) {
+        ids->relationship=cJSON_GetArraySize(tasks)+1;
+        if (!add_hierarchy_task(tasks,parent,"relationship",1,ids->party) ||
+            (previous && !add_dependency(at(tasks->child->prev,"after"),previous))) return false;
+    }
+    const char *history_parent=js(root,"ref");
+    int organization=0;
+    char group[32];
+    if (modules&WIR_PLAN_ORGANIZATIONS) {
+        if (!add_hierarchy_task(tasks,history_parent,"organization",1,0)) return false;
+        organization=cJSON_GetArraySize(tasks);
+        snprintf(group,sizeof group,"task-%d-1",organization);
+        history_parent=group;
+        if ((modules&WIR_PLAN_OBJECTIVES) && !add_hierarchy_task(tasks,group,"objective",1,organization))
+            return false;
+    }
+    if ((modules&WIR_PLAN_HISTORY) && !add_hierarchy_task(tasks,history_parent,"history",1,organization)) return false;
+    if ((modules&WIR_PLAN_PUBLIC_KNOWLEDGE) &&
+        !add_hierarchy_task(tasks,parent,"public-knowledge",1,previous)) return false;
+    if ((modules&WIR_PLAN_NARRATOR_KNOWLEDGE) &&
+        !add_hierarchy_task(tasks,parent,"narrator-knowledge",1,previous)) return false;
+    if (modules&(WIR_PLAN_KNOWLEDGE|WIR_PLAN_OBJECTIVES)) {
+        if ((uint64_t)characters*2+(unsigned)cJSON_GetArraySize(tasks)>INT_MAX) return false;
+        char actor[32];
+        for (int i=1;i<=characters;++i) {
+            snprintf(actor,sizeof actor,"task-%d-%d",ids->party,i);
+            if ((modules&WIR_PLAN_KNOWLEDGE) && !add_hierarchy_task(tasks,actor,"private-knowledge",1,ids->party))
+                return false;
+            if ((modules&WIR_PLAN_OBJECTIVES) && !add_hierarchy_task(tasks,actor,"objective",1,ids->party))
+                return false;
+        }
+    }
+    return true;
+}
+
 Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, unsigned modules,
                         WirPlanIds *ids, Text *error)
 {
@@ -335,51 +400,72 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
         type=child;
         if (!strcmp(child,"room")) ids->rooms=previous;
     }
-    ids->party=previous+1;
-    if (!add_hierarchy_task(tasks,parent,"character",characters,previous)) goto memory;
-    if (modules&WIR_PLAN_MATERIALS) {
-        ids->material=cJSON_GetArraySize(tasks)+1;
-        if (!add_hierarchy_task(tasks,parent,"material",1,previous)) goto memory;
-    }
-    ids->furnishing=cJSON_GetArraySize(tasks)+1;
-    if (!add_hierarchy_task(tasks,parent,"object",1,ids->material ? ids->material : previous) ||
-        (ids->material && previous && !add_dependency(at(tasks->child->prev,"after"),previous))) goto memory;
-    if ((modules&WIR_PLAN_LAYOUT) && (!add_hierarchy_task(tasks,parent,"layout",1,ids->furnishing) ||
-        (previous && !add_dependency(at(tasks->child->prev,"after"),previous)))) goto memory;
-    if ((modules&WIR_PLAN_ENVIRONMENT) && !add_hierarchy_task(tasks,parent,"environment",1,previous)) goto memory;
-    if ((modules&WIR_PLAN_ECONOMY) && !add_economy(tasks,parent,previous,ids)) goto memory;
-    if (modules&WIR_PLAN_RELATIONSHIPS) {
-        ids->relationship=cJSON_GetArraySize(tasks)+1;
-        if (!add_hierarchy_task(tasks,parent,"relationship",1,ids->party) ||
-            (previous && !add_dependency(at(tasks->child->prev,"after"),previous))) goto memory;
-    }
-    const char *history_parent=js(root,"ref");
-    int organization=0;
-    char group[32];
-    if (modules&WIR_PLAN_ORGANIZATIONS) {
-        if (!add_hierarchy_task(tasks,history_parent,"organization",1,0)) goto memory;
-        organization=cJSON_GetArraySize(tasks);
-        snprintf(group,sizeof group,"task-%d-1",organization);
-        history_parent=group;
-        if ((modules&WIR_PLAN_OBJECTIVES) && !add_hierarchy_task(tasks,group,"objective",1,organization))
-            goto memory;
-    }
-    if ((modules&WIR_PLAN_HISTORY) && !add_hierarchy_task(tasks,history_parent,"history",1,organization)) goto memory;
-    if (modules&(WIR_PLAN_KNOWLEDGE|WIR_PLAN_OBJECTIVES)) {
-        if ((uint64_t)characters*2+(unsigned)cJSON_GetArraySize(tasks)>INT_MAX) goto memory;
-        char actor[32];
-        for (int i=1;i<=characters;++i) {
-            snprintf(actor,sizeof actor,"task-%d-%d",ids->party,i);
-            if ((modules&WIR_PLAN_KNOWLEDGE) && !add_hierarchy_task(tasks,actor,"private-knowledge",1,ids->party))
-                goto memory;
-            if ((modules&WIR_PLAN_OBJECTIVES) && !add_hierarchy_task(tasks,actor,"objective",1,ids->party))
-                goto memory;
-        }
-    }
+    if (!add_starting_room_tasks(tasks,root,parent,previous,characters,modules,ids)) goto memory;
     return plan;
 memory:
     cJSON_Delete(plan);
     append(error,"Could not allocate the hierarchical generation plan.");
+    return nullptr;
+}
+
+int wir_city_room_count(WirCityScale scale)
+{
+    if (scale.districts<1 || scale.buildings<1 || scale.floors<1 || scale.rooms<1) return 0;
+    const uint64_t buildings=(uint64_t)scale.districts*(unsigned)scale.buildings;
+    if (buildings>INT_MAX) return 0;
+    const uint64_t floors=buildings*(unsigned)scale.floors;
+    if (floors>INT_MAX) return 0;
+    const uint64_t rooms=floors*(unsigned)scale.rooms;
+    return rooms<=INT_MAX ? (int)rooms : 0;
+}
+
+Json *wir_city_plan(const Json *settlement, WirCityScale scale, unsigned modules,
+                   WirPlanIds *ids, Text *error)
+{
+    *ids=(WirPlanIds){.connects_city=true};
+    if (strcmp(js(settlement,"type"),"settlement") || !wir_city_room_count(scale) ||
+        scale.characters<1 || scale.npcs<0 ||
+        ((modules&WIR_PLAN_RELATIONSHIPS) && scale.characters<2)) {
+        append(error,"Choose a settlement, positive supported targets and a compatible party size.");
+        return nullptr;
+    }
+    const uint64_t buildings=(uint64_t)scale.districts*(unsigned)scale.buildings;
+    const uint64_t topology=1+2*(uint64_t)scale.districts+buildings+buildings*(unsigned)scale.floors;
+    if (topology+(uint64_t)scale.characters*2+16>INT_MAX) {
+        append(error,"The city plan exceeds the supported task index range."); return nullptr;
+    }
+    Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
+    if (!tasks || !add_hierarchy_task(tasks,js(settlement,"ref"),"district",scale.districts,0)) goto memory;
+    int next_id=1;
+    for (int district=1;district<=scale.districts;++district) {
+        char parent[32];
+        snprintf(parent,sizeof parent,"task-1-%d",district);
+        if (!add_hierarchy_task(tasks,parent,"building",scale.buildings,1)) goto memory;
+        const int buildings_task=++next_id, first_rooms=next_id+2;
+        for (int building=1;building<=scale.buildings;++building) {
+            snprintf(parent,sizeof parent,"task-%d-%d",buildings_task,building);
+            if (!add_hierarchy_task(tasks,parent,"floor",scale.floors,buildings_task)) goto memory;
+            const int floors_task=++next_id;
+            for (int floor=1;floor<=scale.floors;++floor) {
+                snprintf(parent,sizeof parent,"task-%d-%d",floors_task,floor);
+                if (!add_hierarchy_task(tasks,parent,"room",scale.rooms,floors_task)) goto memory;
+                ++next_id;
+            }
+        }
+        if (!ids->rooms) ids->rooms=first_rooms;
+        if (scale.npcs) {
+            snprintf(parent,sizeof parent,"task-%d-1",first_rooms);
+            if (!add_hierarchy_task(tasks,parent,"npc",scale.npcs,first_rooms)) goto memory;
+            ++next_id;
+        }
+    }
+    char start[32];
+    snprintf(start,sizeof start,"task-%d-1",ids->rooms);
+    if (!add_starting_room_tasks(tasks,settlement,start,ids->rooms,scale.characters,modules,ids)) goto memory;
+    return plan;
+memory:
+    cJSON_Delete(plan);
+    append(error,"Could not allocate the city task plan.");
     return nullptr;
 }
 

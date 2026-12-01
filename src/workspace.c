@@ -290,6 +290,7 @@ bool write_file(const char *path, const char *data, bool replace)
 
 enum { DRAFT_LOG_LIMIT = 32*1024*1024, DRAFT_FRAME_LIMIT = 8*1024*1024 };
 static const char draft_log_key[]="nwcJournal";
+static const char *const draft_task_charges[]={"taskOutputUsed","taskInputUsed","taskTimeUsedMs"};
 
 static uint64_t draft_frame_checksum(const char *json, size_t size)
 {
@@ -429,7 +430,6 @@ static bool replay_draft_change(Workspace *ws, const Json *record)
     Json *tasks=at(checkpoint,"tasks"), *updated=nullptr;
     const int id=number(edit,"task");
     const Json *batches=at(record,"batches"), *usage=at(record,"taskReportedTokens");
-    const Json *output=at(record,"taskOutputUsed");
     if (id) {
         const Json *before=id>0 ? cJSON_GetArrayItem(tasks,id-1) : nullptr;
         const Json *next=at(record,"taskUpdate");
@@ -442,10 +442,13 @@ static bool replay_draft_change(Workspace *ws, const Json *record)
             strcmp(js(before,"type"),js(next,"type")) || strcmp(js(before,"parent"),js(next,"parent")) ||
             prior_batches<1 || prior_batches==INT_MAX || !cJSON_IsNumber(batches) ||
             batches->valuedouble!=prior_batches+1 || !cJSON_IsNumber(usage) ||
-            !(usage->valuedouble>=(prior_usage ? prior_usage->valuedouble : 0)) ||
-            (output && (!cJSON_IsNumber(output) || !(output->valuedouble>=0) ||
-             output->valuedouble>9007199254740991.0 ||
-             (double)(uint64_t)output->valuedouble!=output->valuedouble))) return false;
+            !(usage->valuedouble>=(prior_usage ? prior_usage->valuedouble : 0))) return false;
+        for (size_t i=0;i<sizeof draft_task_charges/sizeof *draft_task_charges;++i) {
+            const Json *charge=at(record,draft_task_charges[i]);
+            if (charge && (!cJSON_IsNumber(charge) || !(charge->valuedouble>=0) ||
+                charge->valuedouble>9007199254740991.0 ||
+                (double)(uint64_t)charge->valuedouble!=charge->valuedouble)) return false;
+        }
         updated=cJSON_Duplicate(next,true);
         if (!updated) return false;
     } else if (at(record,"taskUpdate")) return false;
@@ -462,7 +465,11 @@ static bool replay_draft_change(Workspace *ws, const Json *record)
         if (!cJSON_ReplaceItemInArray(tasks,id-1,updated)) abort();
         integer(checkpoint,"batches",batches->valueint);
         put(checkpoint,"taskReportedTokens",cJSON_CreateNumber(usage->valuedouble));
-        if (output) put(checkpoint,"taskOutputUsed",cJSON_Duplicate(output,false));
+        for (size_t i=0;i<sizeof draft_task_charges/sizeof *draft_task_charges;++i) {
+            const char *key=draft_task_charges[i];
+            const Json *charge=at(record,key);
+            if (charge) put(checkpoint,key,cJSON_Duplicate(charge,false));
+        }
     }
     return true;
 }
@@ -546,29 +553,34 @@ bool workspace_append_draft(Workspace *ws, const Json *story, const char *name,
     if (!history || !history->child) return false;
     Json *record=cJSON_CreateObject();
     if (!record) return false;
-    set(record,"epoch",ws->draft_epoch);
-    integer(record,"sequence",ws->draft_sequence+1);
-    set(record,"story",js(story,"id")); set(record,"name",name);
-    set(record,"origin",js(checkpoint,"origin"));
+    bool attached=cJSON_AddStringToObject(record,"epoch",ws->draft_epoch) &&
+        cJSON_AddNumberToObject(record,"sequence",ws->draft_sequence+1) &&
+        cJSON_AddStringToObject(record,"story",js(story,"id")) && cJSON_AddStringToObject(record,"name",name) &&
+        cJSON_AddStringToObject(record,"origin",js(checkpoint,"origin"));
     if (flat_batch) {
-        set(record,"kind","batch");
-        integer(record,"batches",number(checkpoint,"batches"));
-        integer(record,"batchSize",number(checkpoint,"batchSize"));
-        Json *previous=cJSON_AddObjectToObject(record,"previous");
+        attached=attached && cJSON_AddStringToObject(record,"kind","batch") &&
+            cJSON_AddNumberToObject(record,"batches",number(checkpoint,"batches")) &&
+            cJSON_AddNumberToObject(record,"batchSize",number(checkpoint,"batchSize"));
+        Json *previous=attached ? cJSON_AddObjectToObject(record,"previous") : nullptr;
+        attached=previous!=nullptr;
         for (size_t i=0;i<sizeof draft_batch_groups/sizeof *draft_batch_groups;++i) {
             const char *key=draft_batch_groups[i];
-            integer(previous,key,cJSON_GetArraySize(at(at(checkpoint,"draft"),key))-cJSON_GetArraySize(at(change,key)));
+            attached=attached && cJSON_AddNumberToObject(previous,key,
+                cJSON_GetArraySize(at(at(checkpoint,"draft"),key))-cJSON_GetArraySize(at(change,key)));
         }
-    } else integer(record,"previous",cJSON_GetArraySize(at(checkpoint,"patches"))-1);
-    bool attached=cJSON_AddItemReferenceToObject(record,flat_batch ? "batch" : "edit",(Json *)change) &&
+    } else attached=attached && cJSON_AddNumberToObject(record,"previous",cJSON_GetArraySize(at(checkpoint,"patches"))-1);
+    attached=attached && cJSON_AddItemReferenceToObject(record,flat_batch ? "batch" : "edit",(Json *)change) &&
         cJSON_AddItemReferenceToObject(record,"summary",history->child->prev);
     const int id=number(change,"task");
     if (id>0) {
         Json *task=cJSON_GetArrayItem(at(checkpoint,"tasks"),id-1);
-        integer(record,"batches",number(checkpoint,"batches"));
-        put(record,"taskReportedTokens",cJSON_Duplicate(at(checkpoint,"taskReportedTokens"),true));
-        if (at(checkpoint,"taskOutputUsed"))
-            put(record,"taskOutputUsed",cJSON_Duplicate(at(checkpoint,"taskOutputUsed"),false));
+        attached=attached && cJSON_AddNumberToObject(record,"batches",number(checkpoint,"batches")) &&
+            cJSON_AddItemReferenceToObject(record,"taskReportedTokens",at(checkpoint,"taskReportedTokens"));
+        for (size_t i=0;i<sizeof draft_task_charges/sizeof *draft_task_charges;++i) {
+            const char *key=draft_task_charges[i];
+            Json *charge=at(checkpoint,key);
+            if (charge) attached=attached && cJSON_AddItemReferenceToObject(record,key,charge);
+        }
         attached=attached && task && cJSON_AddItemReferenceToObject(record,"taskUpdate",task);
     }
     char *json=attached ? cJSON_PrintUnformatted(record) : nullptr;
@@ -803,9 +815,12 @@ static void strip_workspace_secrets(Json *root)
 static Json *public_settings(const Json *source)
 {
     Json *safe = cJSON_CreateObject(), *field;
+    if (!safe) return nullptr;
     cJSON_ArrayForEach(field,source) {
         if (!strcmp(field->string,"apiKey") || !strcmp(field->string,"api_key")) continue;
-        if (!cJSON_AddItemReferenceToObject(safe,field->string,field)) abort();
+        if (!cJSON_AddItemReferenceToObject(safe,field->string,field)) {
+            cJSON_Delete(safe); return nullptr;
+        }
     }
     return safe;
 }
@@ -813,21 +828,31 @@ static Json *public_settings(const Json *source)
 Json *workspace_snapshot(const Workspace *ws)
 {
     Json *safe = cJSON_CreateObject(), *field;
+    if (!safe) return nullptr;
     cJSON_ArrayForEach(field,ws->root) {
         if (!strcmp(field->string,draft_log_key)) continue;
         if (!strcmp(field->string,"config") && cJSON_IsObject(field)) {
-            if (!cJSON_AddItemToObject(safe,field->string,public_settings(field))) abort();
+            Json *config=public_settings(field);
+            if (!config || !cJSON_AddItemToObject(safe,field->string,config)) {
+                cJSON_Delete(config); goto failed;
+            }
         } else if (!strcmp(field->string,"profiles") && cJSON_IsArray(field)) {
             Json *profiles = cJSON_AddArrayToObject(safe,field->string), *profile;
-            if (!profiles) abort();
+            if (!profiles) goto failed;
             cJSON_ArrayForEach(profile,field) {
-                bool added = cJSON_IsObject(profile) ? cJSON_AddItemToArray(profiles,public_settings(profile)) :
-                    cJSON_AddItemReferenceToArray(profiles,profile);
-                if (!added) abort();
+                if (cJSON_IsObject(profile)) {
+                    Json *config=public_settings(profile);
+                    if (!config || !cJSON_AddItemToArray(profiles,config)) {
+                        cJSON_Delete(config); goto failed;
+                    }
+                } else if (!cJSON_AddItemReferenceToArray(profiles,profile)) goto failed;
             }
-        } else if (!cJSON_AddItemReferenceToObject(safe,field->string,field)) abort();
+        } else if (!cJSON_AddItemReferenceToObject(safe,field->string,field)) goto failed;
     }
     return safe;
+failed:
+    cJSON_Delete(safe);
+    return nullptr;
 }
 bool workspace_replace(Workspace *ws, Json *root)
 {
@@ -881,11 +906,13 @@ static bool write_workspace_json(FILE *file, const void *value)
 static bool save_as(const Workspace *ws, const char *path, bool replace, bool primary)
 {
     Json *safe = workspace_snapshot(ws);
+    if (!safe) return false;
     if (primary && *ws->draft_epoch) {
-        Json *journal=cJSON_CreateObject();
-        set(journal,"epoch",ws->draft_epoch);
-        integer(journal,"sequence",ws->draft_sequence);
-        put(safe,draft_log_key,journal);
+        Json *journal=cJSON_AddObjectToObject(safe,draft_log_key);
+        if (!journal || !cJSON_AddStringToObject(journal,"epoch",ws->draft_epoch) ||
+            !cJSON_AddNumberToObject(journal,"sequence",ws->draft_sequence)) {
+            cJSON_Delete(safe); return false;
+        }
     }
     bool ok = write_atomically(path,replace,write_workspace_json,safe);
     cJSON_Delete(safe);

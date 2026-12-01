@@ -1,6 +1,7 @@
 #include "app.h"
 #include "world_compile.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -281,6 +282,33 @@ static bool top_down_example(void)
     return ok;
 }
 
+static bool city_plan_example(void)
+{
+    Text error={0};
+    Json *document=cJSON_Parse("{\"entities\":[{\"ref\":\"city\",\"type\":\"settlement\",\"name\":\"Basin\"}]}");
+    const WirCityScale scale={.districts=3,.buildings=2,.floors=2,.rooms=24,.characters=4,.npcs=1};
+    WirPlanIds ids={0};
+    Json *plan=wir_city_plan(wir_find(document,"entities","city"),scale,WIR_PLAN_MATERIALS,&ids,&error);
+    Json *tasks=wir_task_plan(document,plan,&error);
+    bool ok=tasks && ids.connects_city && wir_city_room_count(scale)==288 && ids.rooms==4;
+    int rooms=0, buildings=0, floors=0, npcs=0;
+    const Json *task;
+    cJSON_ArrayForEach(task,tasks) {
+        const char *type=js(task,"type");
+        const int n=number(task,"count");
+        if (!strcmp(type,"room")) rooms+=n;
+        else if (!strcmp(type,"building")) buildings+=n;
+        else if (!strcmp(type,"floor")) floors+=n;
+        else if (!strcmp(type,"npc")) npcs+=n;
+    }
+    ok=ok && rooms==288 && buildings==6 && floors==12 && npcs==3;
+    const WirCityScale oversize={.districts=INT_MAX,.buildings=2,.floors=1,.rooms=1,.characters=1};
+    ok=ok && !wir_city_room_count(oversize);
+    if (!ok) fprintf(stderr,"Multi-district city fixture: %s\n",str(&error));
+    cJSON_Delete(tasks); cJSON_Delete(plan); cJSON_Delete(document); release(&error);
+    return ok;
+}
+
 static bool source_plan_example(void)
 {
     Json *document=cJSON_Parse("{\"version\":1,\"sourcePolicy\":\"ranked\",\"entities\":["
@@ -411,6 +439,15 @@ static bool generated_setup_example(void)
     if (layout && knowledge) {
         if (!cJSON_AddItemToArray(cJSON_AddArrayToObject(document,"physical"),layout) ||
             !cJSON_AddItemToArray(cJSON_AddArrayToObject(document,"knowledge"),knowledge)) abort();
+        Json *entry=cJSON_Parse("{\"kind\":\"hearsay\",\"text\":\"A tide clock hangs in the hall.\"}");
+        Json *public=wir_setup_task_value(document,"public-knowledge","hall","common",entry);
+        cJSON_Delete(entry);
+        entry=cJSON_Parse("{\"kind\":\"belief\",\"text\":\"A hidden latch opens the floor.\"}");
+        Json *hidden=wir_setup_task_value(document,"narrator-knowledge","hall","hidden",entry);
+        cJSON_Delete(entry);
+        ok=ok && public && hidden && !at(public,"recipient") && !at(hidden,"recipient");
+        if (public && !cJSON_AddItemToArray(at(document,"knowledge"),public)) abort();
+        if (hidden && !cJSON_AddItemToArray(at(document,"knowledge"),hidden)) abort();
         Text error={0};
         Json *draft=wir_compile(document,&error), *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1}]}");
         Json *events=draft ? world_bootstrap_events(story,1,draft,&error) : nullptr;
@@ -431,7 +468,10 @@ static bool generated_setup_example(void)
             append(&perspective.speaker,"Lee");
             Json *messages=cJSON_CreateArray();
             world_character_messages(&perspective,messages);
-            ok=ok && !strstr(str(&narrator),"red bell") && strstr(js(messages->child,"content"),"red bell");
+            const char *prompt=js(messages->child,"content");
+            ok=ok && !strstr(str(&narrator),"red bell") && strstr(prompt,"red bell") &&
+                strstr(str(&narrator),"tide clock") && strstr(prompt,"tide clock") &&
+                strstr(str(&narrator),"hidden latch") && !strstr(prompt,"hidden latch");
             cJSON_Delete(messages); release(&perspective.speaker); release(&narrator);
         }
         cJSON_Delete(events); cJSON_Delete(story); cJSON_Delete(draft); release(&error);
@@ -564,6 +604,37 @@ static void *budgeted_json_alloc(size_t bytes)
     return malloc(bytes);
 }
 
+static bool snapshot_allocation_example(void)
+{
+    cJSON_Hooks hooks={.malloc_fn=budgeted_json_alloc,.free_fn=free};
+    const char *path=NEUTRINO_WIR_TEST_SOURCE "/snapshot-test.workspace";
+    Workspace ws={.root=cJSON_Parse("{\"config\":{\"apiKey\":\"test-only\",\"model\":\"gemma\"},"
+        "\"profiles\":[{\"name\":\"local\",\"api_key\":\"test-only\"}],\"scratchpad\":\"Before\"}"),
+        .path=path,.dirty=true,.draft_epoch="fixture",.draft_sequence=1};
+    if (!ws.root || !workspace_save(&ws)) { cJSON_Delete(ws.root); return false; }
+    set(ws.root,"scratchpad","After");
+    char *baseline=read_file(path);
+    bool ok=baseline!=nullptr, failed=false, saved=false;
+    for (size_t limit=0;ok && limit<128 && !saved;++limit) {
+        json_allocations_left=limit;
+        ws.dirty=true;
+        cJSON_InitHooks(&hooks);
+        saved=workspace_save(&ws);
+        cJSON_InitHooks(nullptr);
+        char *content=read_file(path);
+        if (!saved) {
+            failed=true;
+            ok=ws.dirty && content && !strcmp(content,baseline);
+        } else ok=!ws.dirty && content && strstr(content,"After") && !strstr(content,"test-only");
+        free(content);
+    }
+    ok=ok && failed && saved && !strcmp(js(at(ws.root,"config"),"apiKey"),"test-only");
+    if (!ok) fputs("Workspace snapshot allocation failed to keep the last durable save.\n",stderr);
+    free(baseline); cJSON_Delete(ws.root);
+    remove(path);
+    return ok;
+}
+
 static bool allocation_recovery_example(void)
 {
     cJSON_Hooks hooks={.malloc_fn=budgeted_json_alloc,.free_fn=free};
@@ -660,7 +731,9 @@ static bool draft_disk_recovery(void)
     snprintf(id,sizeof id,"%s",js(story,"id"));
     Json *draft=cJSON_Parse("{\"version\":2,\"origin\":\"0000000000000001\","
         "\"wirBase\":{\"version\":1,\"entities\":[{\"ref\":\"hall\",\"type\":\"room\","
-        "\"name\":\"Hall\",\"description\":\"Old.\"}]},\"patches\":[],\"journal\":[]}");
+        "\"name\":\"Hall\",\"description\":\"Old.\"}]},\"patches\":[],\"journal\":[],"
+        "\"batches\":1,\"taskReportedTokens\":0,\"taskInputUsed\":20,\"taskOutputUsed\":50,\"taskTimeUsedMs\":10,"
+        "\"tasks\":[{\"type\":\"object\",\"parent\":\"hall\",\"count\":1}]}");
     put(story,"bootstrapDraft",draft);
     memset(ws.draft_epoch,'a',sizeof ws.draft_epoch-1);
     ws.dirty=true;
@@ -668,6 +741,14 @@ static bool draft_disk_recovery(void)
     Json *edit=cJSON_Parse("{\"op\":\"set\",\"ref\":\"hall\",\"field\":\"description\",\"value\":\"New.\"}");
     if (!cJSON_AddItemToArray(at(draft,"patches"),edit) ||
         !cJSON_AddItemToArray(at(draft,"journal"),cJSON_Parse("{\"operation\":\"edit\"}"))) abort();
+    ok=ok && workspace_append_draft(&ws,story,"",draft,edit,false);
+    edit=cJSON_Parse("{\"op\":\"batch\",\"task\":1,\"amount\":1,\"edits\":[{\"op\":\"add\",\"value\":"
+        "{\"ref\":\"task-1-1\",\"type\":\"object\",\"name\":\"Desk\",\"description\":\"A desk.\",\"parent\":\"hall\"}}]}");
+    if (!cJSON_AddItemToArray(at(draft,"patches"),edit) ||
+        !cJSON_AddItemToArray(at(draft,"journal"),cJSON_Parse("{\"operation\":\"generate task batch\"}"))) abort();
+    integer(at(draft,"tasks")->child,"completed",1);
+    integer(draft,"batches",2); integer(draft,"taskReportedTokens",30);
+    integer(draft,"taskInputUsed",16); integer(draft,"taskOutputUsed",14); integer(draft,"taskTimeUsedMs",91);
     ok=ok && workspace_append_draft(&ws,story,"",draft,edit,false);
     workspace_close(&ws);
     char *intact=ok ? read_file(log) : nullptr;
@@ -680,8 +761,10 @@ static bool draft_disk_recovery(void)
     story=story_find(&ws,id);
     draft=at(story,"bootstrapDraft");
     Json *portable=workspace_snapshot(&ws);
-    ok=ws.draft_log_recovered && ws.draft_sequence==1 &&
-        cJSON_GetArraySize(at(draft,"patches"))==1 && !at(portable,"nwcJournal");
+    ok=ws.draft_log_recovered && ws.draft_sequence==2 &&
+        cJSON_GetArraySize(at(draft,"patches"))==2 && !at(portable,"nwcJournal") &&
+        number(at(draft,"tasks")->child,"completed")==1 && number(draft,"taskInputUsed")==16 &&
+        number(draft,"taskOutputUsed")==14 && number(draft,"taskTimeUsedMs")==91;
     cJSON_Delete(portable);
     ws.dirty=true;
     ok=ok && workspace_save(&ws);
@@ -689,7 +772,7 @@ static bool draft_disk_recovery(void)
     if (!ok || !workspace_open(&ws,path,false)) return false;
     draft=at(story_find(&ws,id),"bootstrapDraft");
     ok=!ws.draft_log_recovered && !ws.draft_log_bytes &&
-        cJSON_GetArraySize(at(draft,"patches"))==1;
+        cJSON_GetArraySize(at(draft,"patches"))==2;
     workspace_close(&ws);
     return ok;
 }
@@ -699,7 +782,8 @@ int world_compiler_test(void)
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
-        !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example();
+        !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example()+
+        !snapshot_allocation_example()+!city_plan_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

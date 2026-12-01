@@ -8,8 +8,9 @@ mkdir -p "$package/licenses" "$package/benchmarks" "$dist"
 args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCURL_NO_CURL_CMAKE=ON)
 
 if [[ "$RUNNER_OS" == Linux ]]; then
-    sudo apt-get update -qq
-    sudo apt-get install -y --no-install-recommends clang-20 libcurl4-openssl-dev libssl-dev
+    apt_network=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+    sudo apt-get "${apt_network[@]}" update -qq
+    sudo apt-get "${apt_network[@]}" install -y --no-install-recommends clang-20 libcurl4-openssl-dev libssl-dev
     export CC=clang-20
     multiarch="$(gcc -print-multiarch)"
     args+=("-DCURL_INCLUDE_DIR=/usr/include/$multiarch"

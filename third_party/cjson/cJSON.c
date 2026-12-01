@@ -2118,22 +2118,36 @@ CJSON_PUBLIC(cJSON_bool) cJSON_AddItemToObjectCS(cJSON *object, const char *stri
 
 CJSON_PUBLIC(cJSON_bool) cJSON_AddItemReferenceToArray(cJSON *array, cJSON *item)
 {
-    if (array == NULL)
+    cJSON *reference;
+    if ((array == NULL) || (item == NULL))
     {
         return false;
     }
 
-    return add_item_to_array(array, create_reference(item, &global_hooks));
+    reference = create_reference(item, &global_hooks);
+    if (!add_item_to_array(array, reference))
+    {
+        cJSON_Delete(reference);
+        return false;
+    }
+    return true;
 }
 
 CJSON_PUBLIC(cJSON_bool) cJSON_AddItemReferenceToObject(cJSON *object, const char *string, cJSON *item)
 {
-    if ((object == NULL) || (string == NULL))
+    cJSON *reference;
+    if ((object == NULL) || (string == NULL) || (item == NULL))
     {
         return false;
     }
 
-    return add_item_to_object(object, string, create_reference(item, &global_hooks), &global_hooks, false);
+    reference = create_reference(item, &global_hooks);
+    if (!add_item_to_object(object, string, reference, &global_hooks, false))
+    {
+        cJSON_Delete(reference);
+        return false;
+    }
+    return true;
 }
 
 CJSON_PUBLIC(cJSON*) cJSON_AddNullToObject(cJSON * const object, const char * const name)

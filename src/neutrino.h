@@ -74,7 +74,7 @@ bool workspace_save(Workspace *ws);
 bool workspace_append_draft(Workspace *ws, const Json *story, const char *name,
                             const Json *checkpoint, const Json *change, bool flat_batch);
 bool workspace_export(const Workspace *ws, const char *path);
-/* Owns its top-level view. Referenced values remain owned by the workspace. */
+/* Returns an owned top-level view or NULL on allocation failure. Referenced values remain workspace-owned. */
 Json *workspace_snapshot(const Workspace *ws);
 /* Takes ownership of root, including when validation or saving fails. */
 bool workspace_replace(Workspace *ws, Json *root);

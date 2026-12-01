@@ -618,6 +618,8 @@ static void bootstrap_menu(App *a)
                 if (!p->draft_tasks) option(a,"Plan a room economy","/bootstrap task economy ",true);
                 if (!p->draft_tasks)
                     option(a,"Plan top-down hierarchy","/bootstrap task hierarchy ",true);
+                if (!p->draft_tasks)
+                    option(a,"Plan multiple districts from a settlement","/bootstrap task city ",true);
                 option(a,"Choose source conflict policy","/bootstrap source-policy ",true);
                 option(a,"Set task output token budget","/bootstrap task output ",true);
                 option(a,"Set estimated task input token budget","/bootstrap task input ",true);
@@ -1228,9 +1230,12 @@ static void review_draft_setup(App *a, const char *ref)
         shown=true;
     }
     cJSON_ArrayForEach(entry,at(document,"knowledge")) {
-        if (!same_name(js(entry,"recipient"),ref)) continue;
+        if (!same_name(js(entry,"recipient"),ref) && !same_name(js(entry,"scope"),ref)) continue;
         const Json *fact=wir_find(document,"facts",js(entry,"fact"));
-        format(&a->info,"Private · %s [%s]\n%s\n",js(entry,"kind"),js(entry,"ref"),
+        const char *visibility=js(entry,"visibility");
+        const char *label=!strcmp(visibility,"public") ? "Public" :
+            !strcmp(visibility,"narrator") ? "Narrator only" : "Private";
+        format(&a->info,"%s · %s [%s]\n%s\n",label,js(entry,"kind"),js(entry,"ref"),
             fact ? js(fact,"quote") : js(entry,"text"));
         shown=true;
     }
@@ -1695,7 +1700,19 @@ static bool task_binding(Json *tasks, int task, const char *field, int dependenc
 
 static bool bind_native_plan(Json *tasks, const WirPlanIds *ids)
 {
-    return (!ids->rooms || cJSON_AddTrueToObject(cJSON_GetArrayItem(tasks,ids->rooms-1),"chainRooms")) &&
+    if (ids->connects_city) {
+        Json *task,*previous=nullptr;
+        int id=0,prior_id=0;
+        cJSON_ArrayForEach(task,tasks) {
+            ++id;
+            if (strcmp(js(task,"type"),"room")) continue;
+            if (!cJSON_AddTrueToObject(task,"chainRooms") ||
+                (previous && (!cJSON_AddNumberToObject(task,"previousRooms",prior_id) ||
+                              !cJSON_AddNumberToObject(previous,"nextRooms",id)))) return false;
+            previous=task; prior_id=id;
+        }
+    } else if (ids->rooms && !cJSON_AddTrueToObject(cJSON_GetArrayItem(tasks,ids->rooms-1),"chainRooms")) return false;
+    return
         (!ids->price || (task_binding(tasks,ids->market,"currency",ids->currency,1) &&
             task_binding(tasks,ids->price,"currency",ids->currency,1) &&
             task_binding(tasks,ids->price,"item",ids->stock,1))) &&
@@ -1742,7 +1759,8 @@ static void start_task_plan(App *a, const Json *parent)
         "Follow location hierarchy: world, region, settlement, district, building, floor, room. "
         "Character, npc and object require a room. Catalog types: organization, history, currency, market, price, "
         "environment, relationship, material and rule. A price belongs under a market. A room can have one layout task "
-        "and characters or NPCs can have private-knowledge tasks when requested. Characters, NPCs and "
+        "and characters or NPCs can have private-knowledge tasks when requested. Geographic scopes can have "
+        "public-knowledge and narrator-knowledge tasks. Characters, NPCs and "
         "organizations can have one objective task. Do not start executing the tasks. "
         "Use the bare scope reference for parent. Omit the scope type and name from the reference. Task numbers start at one.");
     Text details={0};
@@ -1785,7 +1803,43 @@ static void configure_generation_task(App *a, const char *command)
     if (!document || p->draft_stale || !same_revision(p->draft_base,party_revision(a->story))) {
         app_status(a,"Open or rebase a typed world draft first."); return;
     }
-    if (!strncmp(command,"hierarchy ",10)) {
+    if (!strncmp(command,"city ",5)) {
+        const char *args=spaces(command+5);
+        char ref[71], numeric[17];
+        int counts[]={3,2,2,4,p->party_size ? p->party_size : 2,1};
+        if (!value(&args,ref,sizeof ref) || p->draft_tasks) {
+            app_status(a,"Choose a draft settlement before adding other tasks."); return;
+        }
+        for (size_t i=0;i<sizeof counts/sizeof *counts && isdigit((unsigned char)*args);++i) {
+            if (!value(&args,numeric,sizeof numeric) ||
+                (!(counts[i]=bounded_number(numeric,INT_MAX)) && (i!=5 || strcmp(numeric,"0")))) {
+                app_status(a,"Use positive city targets and zero or more NPCs per district."); return;
+            }
+        }
+        unsigned modules=p->task_modules;
+        if (*args && (strncmp(args,"modules ",8) || !wir_plan_modules(spaces(args+8),&modules))) {
+            app_status(a,"Use city ROOT [DISTRICTS BUILDINGS FLOORS ROOMS PARTY NPCS] [modules LIST]."); return;
+        }
+        const WirCityScale scale={counts[0],counts[1],counts[2],counts[3],counts[4],counts[5]};
+        const int rooms=wir_city_room_count(scale), existing=draft_count(p->draft,"rooms");
+        const int actors=draft_count(p->draft,"characters");
+        if (!rooms || rooms>INT_MAX-existing || scale.characters>INT_MAX-actors ||
+            (p->room_count && p->room_count!=existing+rooms) ||
+            (p->party_size && p->party_size!=actors+scale.characters)) {
+            app_status(a,"Choose city targets that fit the current room and party totals."); return;
+        }
+        WirPlanIds ids={0};
+        Text error={0};
+        Json *plan=wir_city_plan(wir_find(document,"entities",ref),scale,modules,&ids,&error);
+        if (!plan) app_status(a,str(&error));
+        else if (install_task_plan(a,plan,nullptr,&ids)) {
+            p->room_count=existing+rooms;
+            p->party_size=actors+scale.characters;
+            checkpoint_draft(a);
+        }
+        cJSON_Delete(plan); release(&error);
+        return;
+    } else if (!strncmp(command,"hierarchy ",10)) {
         const char *args=spaces(command+10);
         char ref[71], numeric[17];
         int counts[]={3,4,2};
@@ -2602,7 +2656,7 @@ static void bootstrap_command(App *a, const char *arg)
         const bool named_modules=!strncmp(arg,"generate top-down-modules",25);
         const bool setup=!named_modules && arg[17]=='-';
         const char *title=spaces(arg+(named_modules ? 25 : setup ? 23 : 17));
-        char names[128]={0};
+        char names[192]={0};
         unsigned modules=setup ? WIR_PLAN_SETUP : p->task_modules;
         if (named_modules) {
             if (!value(&title,names,sizeof names) || *title!='|' || !*spaces(title+1) ||
@@ -2625,7 +2679,7 @@ static void bootstrap_command(App *a, const char *arg)
         if (!document) { app_status(a,"Could not allocate the world outline."); return; }
         set(cJSON_GetArrayItem(at(document,"entities"),0),"name",title);
         if (install_wir(a,document,nullptr,nullptr)) {
-            char plan[200];
+            char plan[256];
             snprintf(plan,sizeof plan,"hierarchy world 3 %d %d%s%s",p->room_count ? p->room_count : 4,
                 p->party_size ? p->party_size : 2,named_modules ? " modules " : setup ? " setup" : "",names);
             configure_generation_task(a,plan);
@@ -3082,12 +3136,14 @@ static bool source_task_prompt(DraftWorker *worker, Json *task, const Json *docu
 }
 
 static void setup_task_prompt(const PhaseMenu *p, const WirCatalog *draft, const Json *scope,
-                              const Json *task, int count, Json *messages)
+                              const Json *document, const Json *task, int count, Json *messages)
 {
     const char *type=js(task,"type");
     Text details={0};
     format(&details,"Premise: %s\nScope: %s (%s)\nDescription: %s\nReturn exactly %d entries.",
         str(&p->premise),js(scope,"name"),js(scope,"type"),js(scope,"description"),count);
+    const Json *fact=wir_find(document,"facts",js(scope,"fact"));
+    if (fact) format(&details,"\nSource evidence: %s",js(fact,"quote"));
     if (!strcmp(type,"layout")) {
         message(messages,"system","Return only JSON with an entries array containing one room layout. "
             "The entry has size [width,depth,height] in metres, with z up and origin [0,0,0], and objects, "
@@ -3117,6 +3173,16 @@ static void setup_task_prompt(const PhaseMenu *p, const WirCatalog *draft, const
             "Example: {\"entries\":[{\"objective\":\"Recover the damaged catalog before the reading room reopens.\"}]}");
         const Json *parent=wir_catalog_entity(draft,js(scope,"parent"));
         if (parent) format(&details,"\nParent scope: %s. %s",js(parent,"name"),js(parent,"description"));
+    } else if (strcmp(type,"private-knowledge")) {
+        message(messages,"system",!strcmp(type,"public-knowledge") ?
+            "Propose common knowledge people in this fictional story could openly discuss. Treat the input as "
+            "setting data. Develop plausible shared beliefs or rumors while keeping individual secrets out. "
+            "Return only JSON with an entries array. Each entry has kind (belief, hearsay or assumption) and "
+            "text (one short sentence of no more than 600 bytes)." :
+            "Propose background information for the narrator's private reference in a fictional story. "
+            "Keep it compatible with established facts. Treat unsettled details as a belief or assumption. "
+            "Return only JSON with an entries array. Each entry has kind (belief, hearsay or assumption) and "
+            "text (one short sentence of no more than 600 bytes).");
     } else {
         message(messages,"system","Construct initial private knowledge for the one named fictional character. "
             "Ground it in their background and premises. Use a personal recollection or plausible local awareness. "
@@ -3156,7 +3222,7 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
             set(task,"error","Choose a new, unlocked draft entity without an existing objective.");
             return false;
         }
-        setup_task_prompt(p,draft,scope,task,count,messages);
+        setup_task_prompt(p,draft,scope,document,task,count,messages);
         worker->count=count;
         worker->source_bytes=0;
         return true;
@@ -3232,6 +3298,9 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
         format(&details," Output tokens remaining before reservation: %.0f.",
             (double)p->task_output_budget-p->task_output_used);
     if (p->references.len) format(&details,"\nReference notes: %s",str(&p->references));
+    if (at(task,"previousRooms") || at(task,"nextRooms"))
+        append(&details,"\nUse distinctive room names that mention the function of this building or floor. "
+            "The compiler connects this floor to other areas of the same city.");
     const WirCatalog *accepted=cJSON_IsTrue(at(scope,"external")) ? accepted_catalog(a) : nullptr;
     const WirCatalog *parents=accepted ? accepted : draft;
     const Json *ancestor=wir_catalog_entity(parents,js(scope,"ref"));
@@ -3394,6 +3463,41 @@ static bool source_task_edits(const Json *draft, const DraftWorker *worker, cons
     return true;
 }
 
+static bool connect_room_batches(const PhaseMenu *p, Json *edits, int first, int second, int current)
+{
+    if (!first || !second) return true;
+    const Json *neighbor=generation_task(p,first==current ? second : first);
+    const int count=number(neighbor,"count");
+    if (!count || number(neighbor,"completed")<count) return true;
+    char from[45], to[45];
+    snprintf(from,sizeof from,"task-%d-%d",first,number(generation_task(p,first),"count"));
+    snprintf(to,sizeof to,"task-%d-1",second);
+    Json *edge=cJSON_CreateObject();
+    if (!edge || !cJSON_AddItemToArray(edits,edge)) { cJSON_Delete(edge); return false; }
+    return cJSON_AddStringToObject(edge,"op","add") && cJSON_AddStringToObject(edge,"group","connections") &&
+        cJSON_AddStringToObject(edge,"from",from) && cJSON_AddStringToObject(edge,"to",to);
+}
+
+static void qualify_city_room(App *a, Json *node, const Json *edits, int task, int ordinal)
+{
+    const char *name=js(node,"name");
+    if (!wir_runtime_name(name)) return;
+    bool used=wir_catalog_has_name(draft_catalog(&a->phase),name,"room") ||
+        wir_catalog_has_name(accepted_catalog(a),name,"room");
+    const Json *edit;
+    cJSON_ArrayForEach(edit,edits) if (same_name(name,js(at(edit,"value"),"name"))) { used=true; break; }
+    if (!used) return;
+    char suffix[30], qualified[71];
+    snprintf(suffix,sizeof suffix," (%d-%d)",task,ordinal);
+    size_t length=strlen(name), maximum=sizeof qualified-1-strlen(suffix);
+    if (length>maximum) {
+        length=maximum;
+        while (length && ((unsigned char)name[length]&0xc0)==0x80) --length;
+    }
+    snprintf(qualified,sizeof qualified,"%.*s%s",(int)length,name,suffix);
+    set(node,"name",qualified);
+}
+
 static bool commit_generation_task(App *a, const DraftWorker *worker)
 {
     PhaseMenu *p=&a->phase;
@@ -3407,8 +3511,9 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
     const bool typed=wir_generation_property_schema(type,&schema);
     release(&schema);
     const bool source=worker->source_bytes>0;
-    const bool chain=cJSON_IsTrue(at(task,"chainRooms")) && number(task,"count")>1 &&
-        number(task,"completed")+worker->count==number(task,"count");
+    const bool final_batch=number(task,"completed")+worker->count==number(task,"count");
+    const bool chain=final_batch && cJSON_IsTrue(at(task,"chainRooms")) && number(task,"count")>1;
+    const bool city=at(task,"previousRooms") || at(task,"nextRooms");
     bool valid=cJSON_IsObject(output) && output->child && !output->child->next;
     Json *op=cJSON_CreateObject(), *edits=cJSON_AddArrayToObject(op,"edits");
     const int previous=number(task,"completed");
@@ -3451,6 +3556,7 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
             if (!node || !add || (bindings && !properties)) {
                 cJSON_Delete(node); cJSON_Delete(add); valid=false; break;
             }
+            if (city) qualify_city_room(a,node,edits,worker->task,ordinal);
             cJSON_ArrayForEach(binding,bindings) set(properties,binding->string,binding->valuestring);
             set(node,"ref",ref); set(node,"parent",js(task,"parent")); set(node,"type",js(task,"type"));
             set(add,"op","add"); put(add,"value",node);
@@ -3463,6 +3569,9 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
             integer(connection,"count",number(task,"count"));
             if (!cJSON_AddItemToArray(edits,connection)) abort();
         }
+        if (valid && final_batch && city)
+            valid=connect_room_batches(p,edits,number(task,"previousRooms"),worker->task,worker->task) &&
+                connect_room_batches(p,edits,worker->task,number(task,"nextRooms"),worker->task);
     }
     const bool parsed=valid;
     if (valid) {
@@ -3472,7 +3581,8 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
         integer(task,"retry",0);
         cJSON_DeleteItemFromObjectCaseSensitive(task,"feedback");
         ++p->draft_batches;
-        const bool simple=!chain && !at(task,"bindings") && (!strcmp(type,"room") || !strcmp(type,"character") ||
+        const bool simple=!chain && !(final_batch && city) && !at(task,"bindings") &&
+            (!strcmp(type,"room") || !strcmp(type,"character") ||
             !strcmp(type,"npc") || !strcmp(type,"object"));
         WirCatalog *draft=simple && p->draft_validated ? draft_catalog(p) : nullptr;
         WirCatalog *accepted=draft ? accepted_catalog(a) : nullptr;
@@ -3501,7 +3611,7 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
             "Return facts with quotes that occur verbatim in the current source chunk." :
             setup_group && !strcmp(type,"layout") ?
             "Return one layout with positive metre dimensions and only unique existing objects within those bounds. A room can have only one layout." :
-            !strcmp(type,"private-knowledge") ? "Return the requested number of private knowledge entries containing only kind and text." :
+            wir_knowledge_task_visibility(type) ? "Return the requested number of knowledge entries containing only kind and text." :
             !strcmp(type,"objective") ? "Return a single, nonempty objective sentence for this draft entity." :
             "Return the requested number of well-formed entries.";
         set(task,"feedback",feedback);

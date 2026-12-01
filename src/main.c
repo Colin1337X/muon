@@ -150,7 +150,7 @@ static void sync_workspace(App *a);
 static void admin_command(App *a, const char *arg);
 static void login_key(App *a, int key);
 static void clear_password_form(Session *session);
-static void encode_session_json(Json *value, Text *output);
+static bool encode_session_json(Json *value, Text *output);
 
 static const char *server_token(const App *a)
 {
@@ -3047,12 +3047,17 @@ static bool session_busy(const App *a)
 static bool push_workspace(App *a)
 {
     Session *s = &a->session;
-    Json *payload = cJSON_CreateObject();
-    set(payload,"revision",str(&s->revision));
-    put(payload,"workspace",workspace_snapshot(&a->ws));
-    char *data = cJSON_PrintUnformatted(payload);
+    Json *payload=cJSON_CreateObject(), *snapshot=workspace_snapshot(&a->ws);
+    const bool ready=payload && snapshot && cJSON_AddStringToObject(payload,"revision",str(&s->revision)) &&
+        cJSON_AddItemToObject(payload,"workspace",snapshot);
+    if (!ready) cJSON_Delete(snapshot);
+    char *data=ready ? cJSON_PrintUnformatted(payload) : nullptr;
     cJSON_Delete(payload);
-    if (!data) abort();
+    if (!data) {
+        s->retry_at=monotonic_ms()+4000;
+        status(a,"Could not allocate the workspace sync payload. Your changes are still in memory.");
+        return false;
+    }
     Text request = {.data = data, .len = strlen(data)}, response = {0};
     const int result = request.len <= FILE_LIMIT ? session_http(str(&s->host),"/api/sync",
         str(&s->password),"",&request,&response) : 413;
@@ -3722,14 +3727,14 @@ static int browser_workspace_response(App *a, BrowserRoute route, const Text *in
         }
         put(value, "commands", list);
     }
-    encode_session_json(value,output);
-    return 200;
+    return encode_session_json(value,output) ? 200 : 503;
 }
 
-static void encode_session_json(Json *value, Text *output)
+static bool encode_session_json(Json *value, Text *output)
 {
-    char *data = cJSON_PrintUnformatted(value);
-    if (!data) abort();
+    char *data=value ? cJSON_PrintUnformatted(value) : nullptr;
+    cJSON_Delete(value);
+    if (!data) return false;
     if (output->len) {
         append(output,data);
         cJSON_free(data);
@@ -3739,7 +3744,7 @@ static void encode_session_json(Json *value, Text *output)
         const size_t length = strlen(data);
         *output = (Text){.data = data, .len = length, .cap = length+1};
     }
-    cJSON_Delete(value);
+    return true;
 }
 
 static void forget_json_secret(Json *root, const char *name)
@@ -3754,6 +3759,7 @@ static int hosted_sync(App *a, BrowserRoute route, const Text *input, Text *outp
 {
     if (!a->session.serving) { append(output,"This instance does not host a synced workspace."); return 404; }
     Json *result = cJSON_CreateObject();
+    if (!result) return 503;
     if (route == BROWSER_SYNC_WRITE) {
         Json *change = cJSON_ParseWithOpts(str(input),nullptr,true);
         Json *root = at(change,"workspace");
@@ -3788,10 +3794,14 @@ static int hosted_sync(App *a, BrowserRoute route, const Text *input, Text *outp
         }
         Json *snapshot = workspace_snapshot(&a->ws);
         cJSON_DeleteItemFromObjectCaseSensitive(snapshot,"neutrinoSyncRevision");
-        put(result,"workspace",snapshot);
+        if (!snapshot || !cJSON_AddItemToObject(result,"workspace",snapshot)) {
+            cJSON_Delete(snapshot); cJSON_Delete(result); return 503;
+        }
     }
-    set(result,"revision",workspace_revision(a->ws.root));
-    encode_session_json(result,output);
+    if (!cJSON_AddStringToObject(result,"revision",workspace_revision(a->ws.root))) {
+        cJSON_Delete(result); return 503;
+    }
+    if (!encode_session_json(result,output)) return 503;
     if (output->len > FILE_LIMIT) {
         clear(output);
         append(output,"The workspace exceeds the sync limit.");
@@ -3836,8 +3846,7 @@ static int hosted_terminal(App *a, const Text *input, Text *output)
     put(frame,"admin",cJSON_CreateBool(a->session.admin_requested));
     put(frame,"admin_off",cJSON_CreateBool(a->session.admin_off));
     a->session.admin_requested = a->session.admin_off = false;
-    encode_session_json(frame,output);
-    return 200;
+    return encode_session_json(frame,output) ? 200 : 503;
 }
 
 static int browser_connect(App *a, const Text *input, Text *output)
@@ -3860,7 +3869,7 @@ static int browser_connect(App *a, const Text *input, Text *output)
         Json *reply = cJSON_CreateObject();
         put(reply,"elevatedAtSetup",cJSON_CreateBool(setup));
         put(reply,"newWebPassword",cJSON_CreateBool(a->session.new_web_password));
-        encode_session_json(reply,output);
+        if (!encode_session_json(reply,output)) result=503;
     }
     return result;
 }
