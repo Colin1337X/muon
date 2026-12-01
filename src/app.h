@@ -161,18 +161,18 @@ enum { PARTY_PLANNERS = 2, PARTY_SESSION_STEPS = 24 };
 typedef enum { DRAFT_IDLE, DRAFT_FILLING, DRAFT_PAUSED } DraftState;
 
 typedef struct {
-    Json *menu, *running, *draft;
+    Json *menu, *running, *draft, *draft_journal;
     Inference *job;
-    Text control_story, output, thinking, error, premise, references, draft_direction;
+    Text control_story, output, thinking, error, premise, references, draft_direction, draft_issue;
     PartyRevision draft_base, observed, wave_base;
     PartyPlan plans[PARTY_PLANNERS];
     int event_actors[PARTY_SESSION_STEPS], event_count, event_next;
     int selected, cursor, steps, party_size, room_count, draft_page, wave_size, next_commit, wave, committed, planned_head;
     DraftState draft_state;
     size_t draft_batches;
-    int draft_failures;
-    char draft_origin[17];
-    bool draft_stale;
+    int draft_failures, draft_batch_size;
+    char draft_origin[17], draft_name[71];
+    bool draft_stale, hierarchical_job;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
 
@@ -268,7 +268,8 @@ void world_character_messages(const Preview *p, Json *messages);
 Json *world_party(const Json *story, int head);
 void world_actor_context(const Json *story, int head, const char *name, Text *out);
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
-Json *world_bootstrap_events(const Json *story, int head, const Json *draft);
+Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
+Json *world_wir(const Json *story, int head);
 void world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_manual_allowed(App *a);

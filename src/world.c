@@ -1,4 +1,5 @@
 #include "app.h"
+#include "world_compile.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -438,54 +439,133 @@ static bool save_event(Json *story, int head, const char *type, const char *name
     return true;
 }
 
-Json *world_bootstrap_events(const Json *story, int head, const Json *draft)
+static Json *compiled_event(int head, const Json *entry, const char *type, const char *room)
+{
+    Json *event=world_event(head,type,js(entry,"name"),js(entry,"description"),room,"");
+    if (*js(entry,"ref")) {
+        set(event,"wirRef",js(entry,"ref"));
+        set(event,"wirType",js(entry,"type"));
+        if (*js(entry,"parent")) set(event,"wirParent",js(entry,"parent"));
+    }
+    const Json *source=at(entry,"provenance");
+    if (source) put(event,"provenance",cJSON_Duplicate(source,true));
+    return event;
+}
+
+Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error)
 {
     Json *state=world_state(story,head), *staged=cJSON_CreateArray();
     const Json *rooms=at(state,"rooms"), *entry;
+    WorldIndex names={0}, people={0}, edges={0}, objects={0};
+    if (!world_index_open(&names,(size_t)cJSON_GetArraySize(rooms)+cJSON_GetArraySize(at(draft,"rooms"))) ||
+        !world_index_open(&people,(size_t)cJSON_GetArraySize(at(state,"party"))+
+                          cJSON_GetArraySize(at(state,"npc"))+cJSON_GetArraySize(at(draft,"characters"))) ||
+        !world_index_open(&edges,(size_t)cJSON_GetArraySize(at(state,"links"))+cJSON_GetArraySize(at(draft,"links"))) ||
+        !world_index_open(&objects,(size_t)cJSON_GetArraySize(at(state,"item"))+cJSON_GetArraySize(at(draft,"entities")))) {
+        append(error,"World compiler index allocation failed."); goto invalid;
+    }
+    cJSON_ArrayForEach(entry,rooms) world_index_add(&names,js(entry,"name"),nullptr,entry);
+    cJSON_ArrayForEach(entry,at(state,"party")) world_index_add(&people,js(entry,"name"),nullptr,entry);
+    cJSON_ArrayForEach(entry,at(state,"npc")) world_index_add(&people,js(entry,"name"),nullptr,entry);
+    cJSON_ArrayForEach(entry,at(state,"item")) world_index_add(&objects,js(entry,"name"),nullptr,entry);
+    cJSON_ArrayForEach(entry,at(state,"links")) world_index_add(&edges,js(entry,"from"),js(entry,"to"),entry);
     cJSON_ArrayForEach(entry,at(draft,"rooms")) {
         const char *name=js(entry,"name"), *text=js(entry,"description");
-        if (!valid_name(name) || !*text || strlen(text)>600 || named(rooms,name)) goto invalid;
-        Json *event=world_event(head,"room",name,text,"","");
-        if (!cJSON_AddItemToArray(staged,event)) abort();
-        replay(state,event);
+        if (!valid_name(name) || !*text || strlen(text)>600 || !world_index_add(&names,name,nullptr,entry)) {
+            format(error,"Invalid room or duplicate room name: %s.",name); goto invalid;
+        }
+        if (!cJSON_AddItemToArray(staged,compiled_event(head,entry,"room",""))) abort();
     }
     cJSON_ArrayForEach(entry,at(draft,"links")) {
-        const Json *from=named(rooms,js(entry,"from")), *to=named(rooms,js(entry,"to"));
-        if (!from || !to || from==to) goto invalid;
-        if (linked(state,js(from,"name"),js(to,"name"))) continue;
+        const Json *from=world_index_find(&names,js(entry,"from"),nullptr);
+        const Json *to=world_index_find(&names,js(entry,"to"),nullptr);
+        if (!from || !to || from==to) {
+            format(error,"Invalid room connection: %s to %s.",js(entry,"from"),js(entry,"to")); goto invalid;
+        }
+        if (!world_index_add(&edges,js(from,"name"),js(to,"name"),entry)) continue;
         Json *event=world_event(head,"link",js(from,"name"),"",js(to,"name"),"");
+        if (*js(entry,"fromRef") && *js(entry,"toRef")) {
+            set(event,"wirFrom",js(entry,"fromRef")); set(event,"wirTo",js(entry,"toRef"));
+        }
         if (!cJSON_AddItemToArray(staged,event)) abort();
-        replay(state,event);
     }
     cJSON_ArrayForEach(entry,at(draft,"characters")) {
         const char *name=js(entry,"name"), *text=js(entry,"description");
-        const Json *room=named(rooms,js(entry,"room"));
-        if (!valid_name(name) || !*text || strlen(text)>600 || !room ||
-            named(at(state,"party"),name) || named(at(state,"npc"),name)) goto invalid;
-        Json *event=world_event(head,"character",name,text,js(room,"name"),"");
-        if (!cJSON_AddItemToArray(staged,event)) abort();
-        replay(state,event);
+        const Json *room=world_index_find(&names,js(entry,"room"),nullptr);
+        if (!valid_name(name) || !*text || strlen(text)>600 || !room || !world_index_add(&people,name,nullptr,entry)) {
+            format(error,"Invalid, duplicate, or unplaced character: %s.",name); goto invalid;
+        }
+        if (!cJSON_AddItemToArray(staged,compiled_event(head,entry,"character",js(room,"name")))) abort();
     }
+    cJSON_ArrayForEach(entry,at(draft,"entities")) {
+        const char *name=js(entry,"name"), *text=js(entry,"description");
+        const bool object=!strcmp(js(entry,"type"),"object");
+        const Json *room=object ? world_index_find(&names,js(entry,"room"),nullptr) : nullptr;
+        if (!valid_name(name) || !*text || strlen(text)>600 ||
+            (object && (!room || !world_index_add(&objects,name,nullptr,entry)))) {
+            format(error,"Invalid hierarchy entity or object: %s.",name); goto invalid;
+        }
+        if (!cJSON_AddItemToArray(staged,compiled_event(head,entry,object ? "item" : "hierarchy",js(room,"name")))) abort();
+    }
+    goto done;
+invalid:
+    cJSON_Delete(staged); staged=nullptr;
+done:
+    world_index_close(&names); world_index_close(&people); world_index_close(&edges); world_index_close(&objects);
     cJSON_Delete(state);
     return staged;
-
-invalid:
-    cJSON_Delete(state);
-    cJSON_Delete(staged);
-    return nullptr;
 }
 
 void world_append_events(Json *story, int head, Json *staged)
 {
-    Json *events=array(world_object(story),"events");
+    Json *events=array(world_object(story),"events"), *event;
     int ordinal=cJSON_GetArraySize(events);
-    while (staged->child) {
-        Json *event=cJSON_DetachItemViaPointer(staged,staged->child);
-        ++ordinal;
-        integer(event,"at",head);
+    WorldIndex refs={0};
+    if (!world_index_open(&refs,(size_t)cJSON_GetArraySize(staged))) abort();
+    cJSON_ArrayForEach(event,staged) {
+        char id[32];
+        snprintf(id,sizeof id,"nwc-%d",++ordinal);
+        set(event,"nwcId",id);
+        if (*js(event,"wirRef")) world_index_add(&refs,js(event,"wirRef"),nullptr,event);
         if (!strcmp(js(event,"type"),"character")) integer(event,"id",ordinal);
+    }
+    while (staged->child) {
+        event=cJSON_DetachItemViaPointer(staged,staged->child);
+        const char *parent=js(event,"wirParent");
+        if (*parent) set(event,"nwcParent",js(world_index_find(&refs,parent,nullptr),"nwcId"));
+        if (*js(event,"wirFrom")) {
+            set(event,"nwcFrom",js(world_index_find(&refs,js(event,"wirFrom"),nullptr),"nwcId"));
+            set(event,"nwcTo",js(world_index_find(&refs,js(event,"wirTo"),nullptr),"nwcId"));
+        }
+        integer(event,"at",head);
         if (!cJSON_AddItemToArray(events,event)) abort();
     }
+    world_index_close(&refs);
+}
+
+Json *world_wir(const Json *story, int head)
+{
+    int count;
+    bool *visible=path_ids(story,head,&count);
+    Json *document=cJSON_CreateObject(), *entities=cJSON_AddArrayToObject(document,"entities");
+    const Json *event;
+    cJSON_ArrayForEach(event,at(at(story,"world"),"events")) {
+        const int anchor=number(event,"at");
+        const char *id=js(event,"nwcId");
+        if (!*id || anchor<0 || anchor>count || !visible[anchor]) continue;
+        Json *entry=cJSON_CreateObject();
+        const char *type=js(event,"wirType");
+        set(entry,"ref",id); set(entry,"type",*type ? type : js(event,"type"));
+        set(entry,"name",js(event,"name")); set(entry,"description",js(event,"text"));
+        if (*js(event,"nwcParent")) set(entry,"parent",js(event,"nwcParent"));
+        if (*js(event,"nwcFrom")) {
+            set(entry,"from",js(event,"nwcFrom")); set(entry,"to",js(event,"nwcTo"));
+        }
+        if (at(event,"provenance")) put(entry,"provenance",cJSON_Duplicate(at(event,"provenance"),true));
+        if (!cJSON_AddItemToArray(entities,entry)) abort();
+    }
+    free(visible);
+    return document;
 }
 
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target)

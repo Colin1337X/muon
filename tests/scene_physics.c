@@ -2434,8 +2434,13 @@ static bool player_drainage_inputs(void)
     return ok;
 }
 
+int world_compiler_test(void);
+int world_compiler_scaling(void);
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1],"--world-compiler")) return world_compiler_test();
+    if (argc > 1 && !strcmp(argv[1],"--world-compiler-scaling")) return world_compiler_scaling();
     if (argc > 1 && !strcmp(argv[1], "--uncertainty-timing")) return uncertainty_timing();
     if (argc > 1 && !strcmp(argv[1], "--uncertainty-test")) return uncertainty_tests() ? 0 : 1;
     if (argc > 1 && !strcmp(argv[1], "--rigid-timing")) return rigid_timing();

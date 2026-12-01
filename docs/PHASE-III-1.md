@@ -1,5 +1,7 @@
 # Phase III.1 world setup and party control
 
+For typed hierarchy proposals, named drafts, and source citations, see the [Phase III.2 World Compiler guide](PHASE-III-2.md).
+
 ## Commands
 
 | Command | Behavior |

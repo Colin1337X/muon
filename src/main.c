@@ -122,7 +122,7 @@ const Command commands[] = {
     {"control", " [NAME|all|name | value]", "Reclaim a party member or set a manuscript control"},
     {"autopilot", " [NAME|step|mode event|mode step]", "Configure autonomous party members and scheduling"},
     {"switch", " [NAME]", "Choose a party perspective"},
-    {"bootstrap", " [rooms|party|generate|pause|resume|extend|page|accept]", "Configure and preview a generated world"},
+    {"bootstrap", " [list|new|open|wir|generate|inspect|validate|rebase|accept]", "Build and review world drafts"},
     {"place", " ITEM [in|on|under|beside] PLACE", "Place an item relative to a nearby target"},
     {"preferences", " text", "Set workspace-wide writing preferences"},
     {"import", " file", "Import a workspace, chat, character card, or lorebook"},

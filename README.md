@@ -168,6 +168,8 @@ Use `/sim uncertainty` to configure private resolution of unknown simulation inp
 
 Use `/bootstrap` to preview a generated world and `/autopilot` to configure independent party characters. The [Phase III.1 guide](docs/PHASE-III-1.md) describes the controls, persistence, and current scheduling policy.
 
+The [World Compiler guide](docs/PHASE-III-2.md) covers hierarchical WIR drafts, named checkpoints, source citations, and branch validation.
+
 To run the same sequence directly, paste its JSON after `/sim`. The panel shows each result, and a valid sequence applies its changes to the current branch immediately.
 
 ### Headless 3D room
