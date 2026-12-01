@@ -87,6 +87,58 @@ invalid:
     return nullptr;
 }
 
+static bool add_hierarchy_task(Json *tasks, const char *parent, const char *type, int count, int after)
+{
+    Json *task=cJSON_CreateObject();
+    if (!task || !cJSON_AddItemToArray(tasks,task)) { cJSON_Delete(task); return false; }
+    if (!cJSON_AddStringToObject(task,"parent",parent) || !cJSON_AddStringToObject(task,"type",type) ||
+        !cJSON_AddNumberToObject(task,"count",count)) return false;
+    if (!after) return true;
+    Json *dependencies=cJSON_AddArrayToObject(task,"after"), *id=cJSON_CreateNumber(after);
+    if (dependencies && id && cJSON_AddItemToArray(dependencies,id)) return true;
+    cJSON_Delete(id);
+    return false;
+}
+
+Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, int *room_task, Text *error)
+{
+    const char *type=js(root,"type");
+    if (!*js(root,"ref") || (strcmp(type,"room") && !wir_child_type(type,"room")) ||
+        regions<1 || rooms<1 || characters<1) {
+        append(error,"Choose a geographic scope and positive region, room, and character counts.");
+        return nullptr;
+    }
+    Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
+    if (!tasks) goto memory;
+    const char *parent=js(root,"ref");
+    char generated[32];
+    static const char *const stages[]={"region","settlement","building","floor","room"};
+    int previous=0;
+    *room_task=0;
+    if (!strcmp(type,"world")) {
+        if (!add_hierarchy_task(tasks,parent,"rule",1,0)) goto memory;
+        previous=1;
+    }
+    for (size_t i=0;i<sizeof stages/sizeof *stages;++i) {
+        const char *child=stages[i];
+        if (!wir_child_type(type,child)) continue;
+        const int count=!strcmp(child,"region") ? regions : !strcmp(child,"room") ? rooms : 1;
+        if (!add_hierarchy_task(tasks,parent,child,count,previous)) goto memory;
+        previous=cJSON_GetArraySize(tasks);
+        snprintf(generated,sizeof generated,"task-%d-1",previous);
+        parent=generated;
+        type=child;
+        if (!strcmp(child,"room")) *room_task=previous;
+    }
+    if (!add_hierarchy_task(tasks,parent,"character",characters,previous) ||
+        !add_hierarchy_task(tasks,parent,"object",1,previous)) goto memory;
+    return plan;
+memory:
+    cJSON_Delete(plan);
+    append(error,"Could not allocate the hierarchical generation plan.");
+    return nullptr;
+}
+
 static bool dependency_done(const Json *tasks, const Json *reference)
 {
     const int id=exact_count(reference);

@@ -1,5 +1,6 @@
 #include "neutrino.h"
 #include "socket_io.h"
+#include "world_compile.h"
 
 #include <curl/curl.h>
 #include <ctype.h>
@@ -39,7 +40,7 @@ typedef struct {
     Inference *job;
     Json *messages;
     Route route;
-    char compiler_schema[384];
+    char compiler_schema[1024];
     bool closing, provider_request, model_catalog;
 } Client;
 typedef struct {
@@ -369,12 +370,16 @@ static void parse_request(Client *c, const char *token, Gateway *gateway)
             entries->valuedouble==entries->valueint && world_entities &&
             !strncmp(c->route.model,"koboldcpp/",10) && strcmp(env("NEUTRINO_COMPILER_SCHEMA","1"),"0")) {
             const int count=entries->valueint;
-            snprintf(c->compiler_schema,sizeof c->compiler_schema,
+            Text properties={0};
+            const bool typed=wir_generation_property_schema(js(body,"neutrino_world_type"),&properties);
+            const int size=snprintf(c->compiler_schema,sizeof c->compiler_schema,
                 "{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\",\"minItems\":%d,\"maxItems\":%d,"
                 "\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},"
-                "\"description\":{\"type\":\"string\"}},\"required\":[\"name\",\"description\"],\"additionalProperties\":false}}},"
-                "\"required\":[\"entries\"],\"additionalProperties\":false}",count,count);
-            c->route.options.json_schema=c->compiler_schema;
+                "\"description\":{\"type\":\"string\"}%s%s},\"required\":[\"name\",\"description\"%s],"
+                "\"additionalProperties\":false}}},\"required\":[\"entries\"],\"additionalProperties\":false}",
+                count,count,typed ? ",\"properties\":" : "",str(&properties),typed ? ",\"properties\"" : "");
+            if (size>0 && (size_t)size<sizeof c->compiler_schema) c->route.options.json_schema=c->compiler_schema;
+            release(&properties);
         }
         Json *message;
         bool valid = true;

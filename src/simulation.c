@@ -18,6 +18,7 @@ static const char *const meters[] = {"hunger", "thirst", "bladder", "bowels", "m
 static const double hourly[] = {4, 7, 9, 3};
 static const char observation_event[] = "_sensor_result";
 static const char layout_idle_event[] = "_layout_idle";
+static const char world_rename_stat[] = "_world_rename";
 
 enum {
     BUDGET_WORK, BUDGET_STEPS, BUDGET_SECONDS, BUDGET_RAYS, BUDGET_CELLS, BUDGET_NODES,
@@ -118,12 +119,85 @@ static double clock_value(const Json *state, const char *field)
     const Json *value = at(state,field);
     return cJSON_IsNumber(value) ? value->valuedouble : 0;
 }
+static bool rename_matches(const char *a, const char *b)
+{
+    while (*a && *b && tolower((unsigned char)*a)==tolower((unsigned char)*b)) { ++a; ++b; }
+    return !*a && !*b;
+}
+
+static bool has_label(const Json *entries, const char *field, const char *name)
+{
+    const Json *entry;
+    cJSON_ArrayForEach(entry,entries) if (rename_matches(js(entry,field),name)) return true;
+    return false;
+}
+
+static void replace_label(Json *entry, const char *field, const char *old, const char *name)
+{
+    if (rename_matches(js(entry,field),old)) set(entry,field,name);
+}
+
+static void replace_labels(Json *entries, const char *field, const char *old, const char *name)
+{
+    Json *entry;
+    cJSON_ArrayForEach(entry,entries) replace_label(entry,field,old,name);
+}
+
+static void rename_physical_object(Json *layout, const char *old, const char *name)
+{
+    Json *object;
+    cJSON_ArrayForEach(object,at(layout,"objects")) {
+        Json *rigid=at(object,"rigid");
+        replace_label(object,"name",old,name);
+        replace_label(rigid,"fragment_of",old,name);
+        replace_labels(at(rigid,"contacts"),"target",old,name);
+    }
+    replace_labels(at(layout,"spills"),"source",old,name);
+    replace_labels(at(layout,"spills"),"surface",old,name);
+}
+
+static bool apply_world_rename(Json *state, const Json *op)
+{
+    const char *kind=js(op,"kind"), *old=js(op,"previousName"), *name=js(op,"name");
+    if (!text_field(old,70) || !text_field(name,70)) return false;
+    Json *physics=at(state,"physics"), *layouts=at(physics,"rooms3d"), *params=at(state,"resolvedParameters");
+    if (!strcmp(kind,"room")) {
+        replace_labels(layouts,"name",old,name);
+        replace_label(physics,"active3d",old,name);
+        replace_labels(at(state,"cast"),"location",old,name);
+        replace_labels(params,"room",old,name);
+    } else if (!strcmp(kind,"character") || !strcmp(kind,"npc")) {
+        replace_labels(at(state,"cast"),"actor",old,name);
+        replace_labels(at(state,"injuries"),"actor",old,name);
+        replace_labels(at(state,"bonds"),"actor",old,name);
+        replace_labels(at(state,"bonds"),"part",old,name);
+        replace_labels(at(state,"observations"),"recipient",old,name);
+        replace_labels(at(at(physics,"room3d"),"sensors"),"name",old,name);
+        Json *layout;
+        cJSON_ArrayForEach(layout,layouts) replace_labels(at(layout,"sensors"),"name",old,name);
+        Json *param;
+        cJSON_ArrayForEach(param,params) if (!strcmp(js(param,"tool"),"bond")) {
+            replace_label(param,"entity",old,name);
+            replace_label(param,"other",old,name);
+        }
+    } else if (!strcmp(kind,"object")) {
+        rename_physical_object(at(physics,"room3d"),old,name);
+        Json *layout;
+        cJSON_ArrayForEach(layout,layouts) rename_physical_object(layout,old,name);
+        Json *param;
+        cJSON_ArrayForEach(param,params)
+            if (strcmp(js(param,"tool"),"bond")) replace_label(param,"entity",old,name);
+    } else return false;
+    return true;
+}
+
 static bool apply_stat(Json *state, const Json *op)
 {
     const char *tool = js(op, "neutrino_tool"), *actor = js(op, "actor");
     const char *metric = js(op, "metric"), *part = js(op, "part"), *kind = js(op, "kind");
     int value;
     if (!strcmp(tool,parameter_event)) return parameter_apply_event(state,op);
+    if (!strcmp(tool,world_rename_stat)) return apply_world_rename(state,op);
     if (!strcmp(tool,layout_idle_event)) {
         Json *physics=at(state,"physics");
         set(physics,"active3d","");
@@ -538,6 +612,79 @@ void simulation_bootstrap_append(Json *story, int head, const Json *operation)
 {
     log_stat(story,head,operation);
     if (!strcmp(js(operation,"neutrino_tool"),parameter_event)) put(story,"simHasParameters",cJSON_CreateTrue());
+}
+
+bool simulation_can_rename(const Json *story, int head, const char *kind, const char *old,
+                           const char *name, Text *error)
+{
+    if (!at(story,"simLog")) return true;
+    Json *state=simulation_state(story,head);
+    const Json *physics=at(state,"physics"), *layouts=at(physics,"rooms3d"), *layout;
+    const Json *base=at(physics,"room3d"), *params=at(state,"resolvedParameters");
+    bool available=true;
+    if (!strcmp(kind,"room")) {
+        const bool bound=has_label(layouts,"name",old);
+        if (bound && strlen(name)>64) {
+            append(error,"A room with a physical layout needs a name of up to 64 bytes.");
+            available=false;
+        } else if (!rename_matches(old,name) && has_label(layouts,"name",name)) {
+            append(error,"A physical layout already has that name.");
+            available=false;
+        }
+    } else if (!strcmp(kind,"object")) {
+        const Json *object;
+        size_t bound=0;
+        size_t collisions=0;
+        cJSON_ArrayForEach(object,at(base,"objects")) {
+            if (rename_matches(js(object,"name"),old)) ++bound;
+            else if (rename_matches(js(object,"name"),name)) ++collisions;
+        }
+        cJSON_ArrayForEach(layout,layouts) {
+            cJSON_ArrayForEach(object,at(layout,"objects")) {
+                if (rename_matches(js(object,"name"),old)) ++bound;
+                else if (rename_matches(js(object,"name"),name)) ++collisions;
+            }
+        }
+        if (bound>1 || (bound && (collisions || strlen(name)>64))) {
+            append(error,"The rename would create an ambiguous or invalid physical object name.");
+            available=false;
+        }
+    } else {
+        const bool different=!rename_matches(old,name);
+        available=!different || (!has_label(at(state,"cast"),"actor",name) &&
+            !has_label(at(state,"injuries"),"actor",name) &&
+            !has_label(at(state,"bonds"),"actor",name) && !has_label(at(state,"bonds"),"part",name) &&
+            !has_label(at(state,"observations"),"recipient",name) &&
+            !has_label(at(base,"sensors"),"name",name));
+        bool sensor=has_label(at(base,"sensors"),"name",old);
+        cJSON_ArrayForEach(layout,layouts) {
+            if (has_label(at(layout,"sensors"),"name",old)) sensor=true;
+            if (different && has_label(at(layout,"sensors"),"name",name)) available=false;
+        }
+        const Json *param;
+        cJSON_ArrayForEach(param,params)
+            if (different && !strcmp(js(param,"tool"),"bond") &&
+                (rename_matches(js(param,"entity"),name) || rename_matches(js(param,"other"),name)))
+                available=false;
+        if (sensor && strlen(name)>64) available=false;
+        if (!available) append(error,"The new name already has character simulation state.");
+    }
+    cJSON_Delete(state);
+    return available;
+}
+
+void simulation_append_rename(Json *story, int head, const Json *rename)
+{
+    const char *kind=js(rename,"kind");
+    if (!at(story,"simLog") || (strcmp(kind,"room") && strcmp(kind,"character") &&
+        strcmp(kind,"npc") && strcmp(kind,"object"))) return;
+    Json *operation=cJSON_CreateObject();
+    set(operation,"neutrino_tool",world_rename_stat);
+    set(operation,"kind",kind);
+    set(operation,"previousName",js(rename,"previousName"));
+    set(operation,"name",js(rename,"name"));
+    log_stat(story,head,operation);
+    cJSON_Delete(operation);
 }
 
 static void follow_layout(Json *story, int head, Json *state)
@@ -965,6 +1112,7 @@ void simulation_prompt(const Preview *p, Text *system)
 static bool apply_tool(Json *story, int head, Json *state, const Json *op)
 {
     const char *tool = js(op, "neutrino_tool");
+    if (!strcmp(tool,world_rename_stat)) return false;
     if (!strcmp(tool, "inventory")) return world_inventory_tool(story, head, op);
     const bool world=!strcmp(tool,"world");
     if (world || !strcmp(tool,"character")) {
@@ -1383,7 +1531,8 @@ static const Json *prepare_edit(const Json *op, const Json *story, int head, con
                                 PlanBudget *budget, Text *summary, Text *trace, Json **owned)
 {
     const char *tool = js(op, "neutrino_tool");
-    if (!strcmp(tool, observation_event) || !strcmp(tool, flow_frame_event) || !strcmp(tool,parameter_event))
+    if (!strcmp(tool, observation_event) || !strcmp(tool, flow_frame_event) || !strcmp(tool,parameter_event) ||
+        !strcmp(tool,world_rename_stat) || !strcmp(tool,layout_idle_event))
         return nullptr;
     if (!strcmp(tool, "scene_flow_step")) {
         if (cJSON_GetArraySize(op) != 2 || !cJSON_IsNumber(at(op, "seconds"))) return nullptr;

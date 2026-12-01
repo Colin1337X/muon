@@ -270,7 +270,7 @@ const char *ui_story_name(const App *app);
 const char *ui_model(const App *app);
 const char *ui_endpoint(const App *app);
 Inference *app_inference(const App *app, const char *role, const Json *messages);
-Inference *app_world_task(const App *app, const Json *messages, int count, int output);
+Inference *app_world_task(const App *app, const Json *messages, const char *type, int count, int output);
 void app_info(App *app, const char *title);
 void app_status(App *app, const char *message);
 
@@ -292,6 +292,7 @@ void world_command(App *app, const char *verb, char *argument);
 void world_character_messages(const Preview *p, Json *messages);
 Json *world_party(const Json *story, int head);
 void world_actor_context(const Json *story, int head, const char *name, Text *out);
+void world_actor_reference(const Json *story, int head, const char *name, Text *ref);
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
 Json *world_wir(const Json *story, int head);
@@ -331,6 +332,9 @@ bool simulation_enabled(const Json *story);
 Json *simulation_state(const Json *story, int head);
 Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts, Text *error);
 void simulation_bootstrap_append(Json *story, int head, const Json *operation);
+bool simulation_can_rename(const Json *story, int head, const char *kind, const char *old,
+                           const char *name, Text *error);
+void simulation_append_rename(Json *story, int head, const Json *rename);
 void simulation_follow_room(Json *story, int head);
 void simulation_observations(const Json *story, int head, const char *character, Text *out, bool details);
 void simulation_attitude(const Json *story, int head, const char *character, Text *out);

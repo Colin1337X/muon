@@ -89,11 +89,62 @@ static bool item_near(const Json *item, const char *room)
     return item && *room && !cJSON_IsTrue(at(item,"carried")) && equal_name(js(item,"room"),room);
 }
 
+static void rename_field(Json *record, const char *field, const char *old, const char *name)
+{
+    if (equal_name(js(record,field),old)) set(record,field,name);
+}
+
+static const char *runtime_bucket(const char *kind)
+{
+    if (!strcmp(kind,"room")) return "rooms";
+    if (!strcmp(kind,"character")) return "party";
+    if (!strcmp(kind,"npc")) return "npc";
+    if (!strcmp(kind,"object")) return "item";
+    return nullptr;
+}
+
+static bool room_placement(const Json *entry, const char *location)
+{
+    if (at(entry,"targetIsRoom")) return cJSON_IsTrue(at(entry,"targetIsRoom"));
+    return !*js(entry,"nwcTarget") && !strcmp(js(entry,"relation"),"in") &&
+        equal_name(js(entry,"target"),js(entry,location));
+}
+
+static void replay_rename(Json *state, const Json *event)
+{
+    const char *kind=js(event,"kind"), *bucket=runtime_bucket(kind);
+    const char *old=js(event,"previousName"), *name=js(event,"name");
+    if (!bucket || !*old || !wir_runtime_name(name)) return;
+    Json *items=at(state,bucket), *entry=named(items,old), *other=named(items,name);
+    if (!entry || (other && other!=entry)) return;
+    const bool actor=!strcmp(kind,"character") || !strcmp(kind,"npc");
+    set(entry,"name",name);
+    if (!strcmp(kind,"room")) {
+        rename_field(state,"default_room",old,name);
+        cJSON_ArrayForEach(entry,at(state,"links")) {
+            rename_field(entry,"from",old,name);
+            rename_field(entry,"to",old,name);
+        }
+        cJSON_ArrayForEach(entry,at(state,"item"))
+            if (room_placement(entry,"room")) rename_field(entry,"target",old,name);
+        static const char *const subjects[]={"party","npc","item"};
+        for (size_t i=0;i<sizeof subjects/sizeof *subjects;++i)
+            cJSON_ArrayForEach(entry,at(state,subjects[i])) rename_field(entry,"room",old,name);
+    } else if (actor) {
+        if (!strcmp(kind,"character")) rename_field(state,"active",old,name);
+        cJSON_ArrayForEach(entry,at(state,"item")) rename_field(entry,"owner",old,name);
+    } else {
+        cJSON_ArrayForEach(entry,items)
+            if (!room_placement(entry,"room")) rename_field(entry,"target",old,name);
+    }
+}
+
 static void replay(Json *state, const Json *event)
 {
     const char *type = js(event, "type"), *name = js(event, "name");
     const char *actor = js(event,"actor");
-    if (!strcmp(type,"character")) {
+    if (!strcmp(type,"entity_rename")) replay_rename(state,event);
+    else if (!strcmp(type,"character")) {
         Json *party = at(state,"party");
         if (!named(party,name)) cJSON_AddItemToArray(party,cJSON_Duplicate(event,true));
     } else if (!strcmp(type,"character_switch")) set(state,"active",name);
@@ -155,6 +206,10 @@ static void replay(Json *state, const Json *event)
             set(item,"room",js(event,"room"));
             set(item,"relation",js(event,"relation"));
             set(item,"target",js(event,"text"));
+            cJSON_DeleteItemFromObjectCaseSensitive(item,"nwcTarget");
+            put(item,"targetIsRoom",cJSON_CreateBool(at(event,"targetIsRoom") ?
+                cJSON_IsTrue(at(event,"targetIsRoom")) : !strcmp(js(event,"relation"),"in") &&
+                equal_name(js(event,"text"),js(event,"room"))));
             set(item,"owner","");
             put(item,"carried",cJSON_CreateFalse());
             put(item,"worn",cJSON_CreateFalse());
@@ -243,6 +298,15 @@ static Json *world_state(const Json *story, int head)
             if (!strcmp(js(event,"type"),"character")) {
                 Json *member = named(at(state,"party"),js(event,"name"));
                 if (member && !number(member,"id")) integer(member,"id",ordinal);
+            }
+            const char *type=js(event,"type");
+            if (!strcmp(type,"character") || !strcmp(type,"npc") || !strcmp(type,"npcplace")) {
+                Json *member=named(at(state,!strcmp(type,"character") ? "party" : "npc"),js(event,"name"));
+                if (member && !*js(member,"entityRef")) {
+                    char ref[32];
+                    snprintf(ref,sizeof ref,"nwc-%d",ordinal);
+                    set(member,"entityRef",*js(event,"nwcId") ? js(event,"nwcId") : ref);
+                }
             }
             cJSON_AddItemReferenceToArray(at(state, "events"), event);
         }
@@ -666,6 +730,12 @@ void world_append_events(Json *story, int head, Json *staged)
             set(profile,"objective",js(event,"objective"));
             put(profiles,key,profile);
         }
+        if (!strcmp(js(event,"type"),"entity_rename")) {
+            const char *kind=js(event,"kind");
+            if (!strcmp(kind,"character") || !strcmp(kind,"npc"))
+                put(story,"worldActorRenames",cJSON_CreateTrue());
+            simulation_append_rename(story,head,event);
+        }
         integer(event,"at",head);
         if (!cJSON_AddItemToArray(events,event)) abort();
     }
@@ -685,6 +755,7 @@ static Json *projection_entry(Json *entities, const Json *source, const char *ty
     if (*js(source,"owner")) set(entry,"owner",js(source,"owner"));
     if (*js(source,"nwcTarget")) {
         set(entry,"target",js(source,"target")); set(entry,"relation",js(source,"relation"));
+        put(entry,"targetIsRoom",cJSON_CreateFalse());
     }
     static const char *const metadata[]={"provenance","locks","objective","material","properties","aliases","tags"};
     for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
@@ -732,6 +803,47 @@ static bool geographic_scope(const char *type)
     return false;
 }
 
+static int runtime_index(const char *kind)
+{
+    if (!strcmp(kind,"room")) return PROJ_ROOM;
+    if (!strcmp(kind,"character")) return PROJ_PARTY;
+    if (!strcmp(kind,"npc")) return PROJ_NPC;
+    if (!strcmp(kind,"object")) return PROJ_ITEM;
+    return -1;
+}
+
+static void project_runtime_rename(Json *entities, WorldIndex *index, int bucket, const Json *event)
+{
+    const char *old=js(event,"previousName"), *name=js(event,"name");
+    Json *entry=(Json *)world_index_find(&index[bucket],old,nullptr);
+    const Json *other=world_index_find(&index[bucket],name,nullptr);
+    if (!entry || !equal_name(js(entry,"ref"),js(event,"target")) ||
+        (other && other!=entry) || wir_locked(entry,"name") || !valid_name(name)) return;
+    if (!equal_name(old,name)) world_index_set(&index[bucket],old,nullptr,nullptr);
+    world_index_set(&index[bucket],name,nullptr,entry);
+    set(entry,"name",name);
+    if (bucket==PROJ_ROOM) {
+        WorldIndex *links=&index[PROJ_LINK];
+        memset(links->entries,0,(links->mask+1)*sizeof *links->entries);
+        cJSON_ArrayForEach(entry,entities) {
+            if (!strcmp(js(entry,"type"),"link")) {
+                rename_field(entry,"fromName",old,name);
+                rename_field(entry,"toName",old,name);
+                rename_field(entry,"name",old,name);
+                world_index_set(links,js(entry,"fromName"),js(entry,"toName"),entry);
+            } else {
+                if (room_placement(entry,"location")) rename_field(entry,"target",old,name);
+                rename_field(entry,"location",old,name);
+            }
+        }
+    } else if (bucket==PROJ_PARTY || bucket==PROJ_NPC) {
+        cJSON_ArrayForEach(entry,entities) rename_field(entry,"owner",old,name);
+    } else {
+        cJSON_ArrayForEach(entry,entities)
+            if (!room_placement(entry,"location")) rename_field(entry,"target",old,name);
+    }
+}
+
 static void project_event(Json *entities, WorldIndex *index, WorldIndex *metadata,
                           const Json *event, int ordinal)
 {
@@ -739,6 +851,8 @@ static void project_event(Json *entities, WorldIndex *index, WorldIndex *metadat
     char ref[32];
     snprintf(ref,sizeof ref,"nwc-%d",ordinal);
     if (!strcmp(verb,"entity_rename")) {
+        const int bucket=runtime_index(js(event,"kind"));
+        if (bucket>=0) { project_runtime_rename(entities,index,bucket,event); return; }
         Json *entry=(Json *)world_index_find(metadata,js(event,"target"),nullptr);
         if (entry && !wir_locked(entry,"name") && valid_name(name)) set(entry,"name",name);
         return;
@@ -789,6 +903,9 @@ static void project_event(Json *entities, WorldIndex *index, WorldIndex *metadat
             cJSON_DeleteItemFromObjectCaseSensitive(entry,"owner");
             if (!strcmp(verb,"placement")) {
                 set(entry,"target",js(event,"text")); set(entry,"relation",js(event,"relation"));
+                put(entry,"targetIsRoom",cJSON_CreateBool(at(event,"targetIsRoom") ?
+                    cJSON_IsTrue(at(event,"targetIsRoom")) :
+                    !strcmp(js(event,"relation"),"in") && equal_name(js(event,"text"),room)));
             } else {
                 cJSON_DeleteItemFromObjectCaseSensitive(entry,"target");
                 cJSON_DeleteItemFromObjectCaseSensitive(entry,"relation");
@@ -811,7 +928,11 @@ Json *world_wir(const Json *story, int head)
         const int bucket=projection_bucket(type);
         if (bucket>=0) ++counts[bucket];
         else if (!strcmp(type,"link") || !strcmp(type,"unlink")) ++counts[PROJ_LINK];
-        else if (!strcmp(type,"entity_rename")) contains_renames=true;
+        else if (!strcmp(type,"entity_rename")) {
+            const int renamed=runtime_index(js(event,"kind"));
+            if (renamed>=0) ++counts[renamed];
+            else contains_renames=true;
+        }
         else if (*js(event,"nwcId") && metadata_entity(js(event,"wirType"))) ++metadata_count;
     }
     if (contains_renames && !world_index_open(&metadata,metadata_count)) {
@@ -881,21 +1002,25 @@ Json *world_rename_event(const Json *story, int head, const char *ref, const cha
     const char *type=js(entry,"type");
     if (cJSON_IsTrue(at(document,"indexError"))) append(error,"The accepted world index could not be allocated.");
     else if (!entry) append(error,"No accepted entity with that ID on this branch.");
-    else if (!metadata_entity(type)) append(error,"Renaming this runtime entity requires migration of its name-based state.");
+    else if (!strcmp(type,"link")) append(error,"A connection is identified by its endpoints.");
     else if (wir_locked(entry,"name")) append(error,"The accepted entity name is locked.");
     else if (!strcmp(name,js(entry,"name"))) append(error,"The accepted entity already has that name.");
     else {
         const Json *other;
         const bool scope=geographic_scope(type);
+        const bool actor=!strcmp(type,"character") || !strcmp(type,"npc");
         cJSON_ArrayForEach(other,at(document,"entities")) {
+            const char *other_type=js(other,"type");
             if (entry!=other && equal_name(name,js(other,"name")) &&
-                (!strcmp(type,js(other,"type")) || (scope && geographic_scope(js(other,"type"))))) break;
+                (!strcmp(type,other_type) || (scope && geographic_scope(other_type)) ||
+                 (actor && (!strcmp(other_type,"character") || !strcmp(other_type,"npc"))))) break;
         }
         if (other) append(error,"That name already identifies another entity in this catalog.");
-        else {
+        else if (runtime_index(type)<0 || simulation_can_rename(story,head,type,js(entry,"name"),name,error)) {
             event=cJSON_CreateObject();
             if (!event || !cJSON_AddStringToObject(event,"type","entity_rename") ||
                 !cJSON_AddStringToObject(event,"name",name) ||
+                !cJSON_AddStringToObject(event,"kind",type) ||
                 !cJSON_AddStringToObject(event,"target",js(entry,"ref")) ||
                 !cJSON_AddStringToObject(event,"previousName",js(entry,"name"))) {
                 cJSON_Delete(event);
@@ -946,7 +1071,9 @@ bool world_place(Json *story, int head, const char *name, const char *relation, 
     }
     if (valid) {
         save_event(story,head,"placement",js(item,"name"),room_target ? room : js(surface,"name"),room,actor);
-        set(at(at(story,"world"),"events")->child->prev,"relation",relation);
+        Json *event=at(at(story,"world"),"events")->child->prev;
+        set(event,"relation",relation);
+        put(event,"targetIsRoom",cJSON_CreateBool(room_target));
     }
     cJSON_Delete(state);
     return valid;
@@ -1150,6 +1277,37 @@ static void character_message(Json *messages, const char *role, const char *cont
     cJSON_AddItemToArray(messages, message);
 }
 
+void world_actor_reference(const Json *story, int anchor, const char *name, Text *ref)
+{
+    Json *state=world_state(story,anchor);
+    const Json *actor=named(at(state,"party"),name);
+    if (!actor) actor=named(at(state,"npc"),name);
+    append(ref,js(actor,"entityRef"));
+    cJSON_Delete(state);
+}
+
+static bool actor_matches(const Json *story, int anchor, const char *record_name, const char *record_ref,
+                          const char *speaker, const Text *speaker_ref, bool renamed)
+{
+    if (*record_ref) return speaker_ref->len && equal_name(record_ref,str(speaker_ref));
+    if (!renamed) return equal_name(record_name,speaker);
+    if (!*record_name || !speaker_ref->len) return false;
+    if (!equal_name(record_name,speaker)) {
+        const Json *event;
+        cJSON_ArrayForEach(event,at(at(story,"world"),"events")) {
+            if (!strcmp(js(event,"type"),"entity_rename") &&
+                equal_name(js(event,"target"),str(speaker_ref)) &&
+                equal_name(js(event,"previousName"),record_name)) break;
+        }
+        if (!event) return false;
+    }
+    Text original={0};
+    world_actor_reference(story,anchor,record_name,&original);
+    const bool matched=original.len && equal_name(str(&original),str(speaker_ref));
+    release(&original);
+    return matched;
+}
+
 void world_character_messages(const Preview *p, Json *messages)
 {
     const char *speaker = str(&p->speaker);
@@ -1171,15 +1329,20 @@ void world_character_messages(const Preview *p, Json *messages)
     simulation_attitude(p->story,p->parent,speaker,&rules);
 
     const Json *grants = at(p->story, "characterKnowledge");
+    const bool renamed=cJSON_IsTrue(at(p->story,"worldActorRenames"));
+    Text speaker_ref={0};
+    world_actor_reference(p->story,p->parent,speaker,&speaker_ref);
     const Json *node = path->child, *grant;
     cJSON_ArrayForEach(grant, grants) {
         const char *scope=js(grant,"visibility");
-        if (strcmp(scope,"public") && ((*scope && strcmp(scope,"private")) ||
-            !equal_name(js(grant,"recipient"),speaker))) continue;
+        if (strcmp(scope,"public") && *scope && strcmp(scope,"private")) continue;
         const int anchor = number(grant, "anchor");
         /* Grants can be appended from a rewind, so each record checks its own source. */
         for (node = path->child; node && number(node, "id") < anchor; node = node->next) {}
         if (anchor < 0 || (anchor && number(node, "id") != anchor)) continue;
+        if (strcmp(scope,"public") &&
+            !actor_matches(p->story,anchor,js(grant,"recipient"),js(grant,"recipientId"),speaker,
+                           &speaker_ref,renamed)) continue;
         const char *fact = js(grant, "fact");
         if (rules.len + strlen(fact) > 8192) break;
         if (!strcmp(scope,"public")) format(&rules,"\nPublic knowledge (%s): %s",js(grant,"kind"),fact);
@@ -1194,8 +1357,10 @@ void world_character_messages(const Preview *p, Json *messages)
     for (node = path->child ? path->child->prev : nullptr; node && count < sizeof turns / sizeof *turns;
          node = node == path->child ? nullptr : node->prev) {
         const char *role = js(node, "role");
-        const bool inbound = !strcmp(role, "user") && equal_name(speaker, js(node, "addressed"));
-        const bool outbound = !strcmp(role, "assistant") && equal_name(speaker, js(node, "characterScope"));
+        const bool inbound = !strcmp(role, "user") &&
+            actor_matches(p->story,number(node,"id"),js(node,"addressed"),js(node,"addressedId"),speaker,&speaker_ref,renamed);
+        const bool outbound = !strcmp(role, "assistant") &&
+            actor_matches(p->story,number(node,"id"),js(node,"characterScope"),js(node,"characterScopeId"),speaker,&speaker_ref,renamed);
         if (!inbound && !outbound) continue;
         const size_t len = strlen(js(node, "content"));
         if (count && len > 8192 - bytes) break;
@@ -1209,7 +1374,7 @@ void world_character_messages(const Preview *p, Json *messages)
     }
     if (!p->autopilot_planning && (!count || strcmp(js(turns[0], "role"), "user")))
         character_message(messages, "user", "How do you respond?");
-    cJSON_Delete(path);
+    release(&speaker_ref); cJSON_Delete(path);
 }
 
 static void world_panel(App *a, bool log)
@@ -1468,6 +1633,7 @@ static void knowledge_command(App *a, char *argument)
     if (recipient && *fact && strlen(fact) <= 1200) {
         Json *grant = cJSON_CreateObject(), *physical = simulation_state(a->story, head);
         set(grant, "recipient", js(recipient, "name"));
+        if (*js(recipient,"entityRef")) set(grant,"recipientId",js(recipient,"entityRef"));
         set(grant, "fact", fact);
         set(grant, "source", "player");
         set(grant, "kind", "hearsay");

@@ -337,6 +337,7 @@ static char *request_body(const char *model, const Json *messages, RequestOption
     if (options.max_tokens > 0) integer(body, "max_tokens", options.max_tokens);
     if (options.world_entries > 0) integer(body, "neutrino_world_entries", options.world_entries);
     if (options.world_output > 0) integer(body, "neutrino_world_output", options.world_output);
+    if (options.world_type && *options.world_type) set(body,"neutrino_world_type",options.world_type);
     if (options.reasoning_budget_tokens > 0)
         integer(body, "reasoning_budget_tokens", options.reasoning_budget_tokens);
     if (options.disable_thinking) {
@@ -447,10 +448,11 @@ Inference *inference_start(const char *endpoint, const char *key, const char *mo
     return start_request(endpoint, key, model, messages, (RequestOptions){.slot = -1}, false, true);
 }
 
-Inference *inference_world_task(const char *endpoint, const char *key, const Json *messages, int count, int output)
+Inference *inference_world_task(const char *endpoint, const char *key, const Json *messages,
+                                const char *type, int count, int output)
 {
     return start_request(endpoint,key,count ? "world-compiler" : "world-compiler-source",messages,
-        (RequestOptions){.slot=-1,.world_entries=count,.world_output=output},false,true);
+        (RequestOptions){.slot=-1,.world_entries=count,.world_output=output,.world_type=type},false,true);
 }
 Inference *inference_probe(const char *endpoint, const char *key)
 {

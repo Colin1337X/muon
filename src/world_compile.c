@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -72,8 +73,8 @@ bool world_index_set(WorldIndex *index, const char *key, const char *other, cons
 {
     WorldIndexEntry *entry=index_slot(index,key,other);
     if (!entry) return false;
-    if (!entry->key) return world_index_add(index,key,other,value);
-    entry->value=value;
+    if (other && compare_name(key,other)>0) *entry=(WorldIndexEntry){other,key,value};
+    else *entry=(WorldIndexEntry){key,other,value};
     return true;
 }
 
@@ -87,13 +88,14 @@ enum {
     WIR_HISTORY, WIR_CURRENCY, WIR_MARKET, WIR_PRICE, WIR_ENVIRONMENT, WIR_RELATIONSHIP
 };
 
-static int entity_rank(const char *type)
-{
-    static const char *const types[]={"world","region","settlement","district","building","floor",
+static const char *const entity_types[]={"world","region","settlement","district","building","floor",
         "room","character","object","npc","rule","organization","history","currency","market","price",
         "environment","relationship"};
-    for (size_t i=0;i<sizeof types/sizeof *types;++i)
-        if (!strcmp(types[i],type)) return (int)i;
+
+static int entity_rank(const char *type)
+{
+    for (size_t i=0;i<sizeof entity_types/sizeof *entity_types;++i)
+        if (!strcmp(entity_types[i],type)) return (int)i;
     return -1;
 }
 
@@ -240,6 +242,43 @@ static bool labels_valid(const Json *labels)
 bool wir_edit(Json *input, const Json *operation, Text *error)
 {
     const char *action=js(operation,"op"), *group=js(operation,"group"), *ref=js(operation,"ref");
+    if (!strcmp(action,"connect-chain")) {
+        const Json *task=at(operation,"roomTask"), *count=at(operation,"count");
+        if (!cJSON_IsNumber(task) || task->valueint<1 || task->valuedouble!=task->valueint ||
+            !cJSON_IsNumber(count) || count->valueint<2 || count->valuedouble!=count->valueint ||
+            count->valueint>cJSON_GetArraySize(at(input,"entities"))) {
+            append(error,"A traversal chain requires an existing generated room batch.");
+            return false;
+        }
+        Json *pending=cJSON_CreateArray();
+        if (!pending) return allocation_error(error);
+        for (int i=1;i<count->valueint;++i) {
+            char from[45], to[45];
+            snprintf(from,sizeof from,"task-%d-%d",task->valueint,i);
+            snprintf(to,sizeof to,"task-%d-%d",task->valueint,i+1);
+            Json *edge=cJSON_CreateObject();
+            if (!append_value(pending,edge) || !cJSON_AddStringToObject(edge,"from",from) ||
+                !cJSON_AddStringToObject(edge,"to",to)) {
+                cJSON_Delete(pending); return allocation_error(error);
+            }
+        }
+        Json *edges=at(input,"connections");
+        if (!edges) return store_value(input,"connections",pending) || allocation_error(error);
+        if (!cJSON_IsArray(edges)) {
+            cJSON_Delete(pending); append(error,"The current traversal list is invalid."); return false;
+        }
+        while (pending->child) cJSON_AddItemToArray(edges,cJSON_DetachItemViaPointer(pending,pending->child));
+        cJSON_Delete(pending);
+        return true;
+    }
+    if (!strcmp(action,"source-policy")) {
+        const char *policy=js(operation,"value");
+        if (strcmp(policy,"ranked") && strcmp(policy,"manual")) {
+            append(error,"Choose manual or ranked source conflict resolution.");
+            return false;
+        }
+        return store_value(input,"sourcePolicy",cJSON_CreateString(policy)) || allocation_error(error);
+    }
     if (!strcmp(action,"start") && cJSON_IsObject(operation)) {
         const Json *settings=at(operation,"value");
         if (cJSON_IsObject(settings)) {
@@ -405,6 +444,63 @@ static const PropertyRule property_rules[]={
     {WIR_RELATIONSHIP,"score",-100,100,-1}
 };
 
+bool wir_generation_property_schema(const char *type, Text *schema)
+{
+    const int rank=entity_rank(type);
+    if (rank<WIR_RULE) return false;
+    append(schema,"{\"type\":\"object\",\"properties\":{");
+    bool first=true;
+    for (size_t i=0;i<sizeof property_rules/sizeof *property_rules;++i) {
+        const PropertyRule *rule=&property_rules[i];
+        if (rank!=rule->rank) continue;
+        format(schema,"%s\"%s\":{",first ? "" : ",",rule->name);
+        first=false;
+        if (rule->target>=0 || rule->max<0) append(schema,"\"type\":\"string\"}");
+        else format(schema,"\"type\":\"%s\",\"minimum\":%.16g,\"maximum\":%.16g}",
+            rank==WIR_HISTORY || rank==WIR_RELATIONSHIP ? "integer" : "number",rule->min,rule->max);
+    }
+    append(schema,"},\"required\":[");
+    first=true;
+    for (size_t i=0;i<sizeof property_rules/sizeof *property_rules;++i) {
+        const PropertyRule *rule=&property_rules[i];
+        if (rank!=rule->rank) continue;
+        format(schema,"%s\"%s\"",first ? "" : ",",rule->name);
+        first=false;
+    }
+    append(schema,"],\"additionalProperties\":false}");
+    return true;
+}
+
+bool wir_generation_properties_valid(const char *type, const Json *properties)
+{
+    const int rank=entity_rank(type);
+    if (rank<WIR_RULE || !cJSON_IsObject(properties)) return false;
+    int expected=0;
+    for (size_t i=0;i<sizeof property_rules/sizeof *property_rules;++i) {
+        const PropertyRule *rule=&property_rules[i];
+        if (rank!=rule->rank) continue;
+        if (!at(properties,rule->name)) return false;
+        ++expected;
+    }
+    return cJSON_GetArraySize(properties)==expected;
+}
+
+const char *wir_generation_reference_type(const char *type, size_t index)
+{
+    const int rank=entity_rank(type);
+    if (rank<WIR_RULE) return nullptr;
+    bool seen[sizeof entity_types/sizeof *entity_types]={0};
+    for (size_t i=0;i<sizeof property_rules/sizeof *property_rules;++i) {
+        const PropertyRule *rule=&property_rules[i];
+        if (rank!=rule->rank || rule->target<0 || seen[rule->target]) continue;
+        seen[rule->target]=true;
+        if (!index) return entity_types[rule->target];
+        --index;
+    }
+    if (rank==WIR_RELATIONSHIP && !index) return "npc";
+    return nullptr;
+}
+
 static bool compile_properties(const Json *entry, Json *node, int rank, const WorldIndex *refs, Text *error)
 {
     const Json *properties=at(entry,"properties"), *field;
@@ -466,6 +562,66 @@ static bool compile_start(const Json *start, Json *compiled, const WorldIndex *r
     return !field;
 }
 
+typedef struct {
+    const Json *fact;
+    double precedence;
+    bool locked;
+} SourceClaim;
+
+static int claim_group(const SourceClaim *a, const SourceClaim *b)
+{
+    const int subject=compare_name(js(a->fact,"subject"),js(b->fact,"subject"));
+    return subject ? subject : compare_name(js(a->fact,"predicate"),js(b->fact,"predicate"));
+}
+
+static int claim_priority(const SourceClaim *a, const SourceClaim *b)
+{
+    if (a->locked!=b->locked) return a->locked ? -1 : 1;
+    if (a->locked) return 0;
+    return (a->precedence<b->precedence)-(a->precedence>b->precedence);
+}
+
+static int compare_claim(const void *first, const void *second)
+{
+    const SourceClaim *a=first,*b=second;
+    const int group=claim_group(a,b);
+    return group ? group : claim_priority(a,b);
+}
+
+static bool index_source_conflicts(const Json *facts, const WorldIndex *sources, WorldIndex *blocked)
+{
+    const size_t count=(size_t)cJSON_GetArraySize(facts);
+    if (count<2) return true;
+    if (count>SIZE_MAX/sizeof(SourceClaim) || !world_index_open(blocked,count)) return false;
+    SourceClaim *claims=malloc(count*sizeof *claims);
+    if (!claims) return false;
+    size_t used=0;
+    const Json *fact;
+    cJSON_ArrayForEach(fact,facts) {
+        if (!*js(fact,"subject") || !*js(fact,"predicate") || !*js(fact,"value")) continue;
+        const Json *source=world_index_find(sources,js(fact,"source"),nullptr);
+        const Json *priority=at(source,"precedence");
+        claims[used++]=(SourceClaim){fact,priority ? priority->valuedouble : 0,wir_locked(fact,nullptr)};
+    }
+    qsort(claims,used,sizeof *claims,compare_claim);
+    for (size_t first=0;first<used;) {
+        const char *value=js(claims[first].fact,"value");
+        size_t end=first+1;
+        bool tied=false;
+        while (end<used && !claim_group(&claims[first],&claims[end])) {
+            if (!claim_priority(&claims[first],&claims[end]) &&
+                compare_name(value,js(claims[end].fact,"value"))) tied=true;
+            ++end;
+        }
+        for (size_t i=first;i<end;++i)
+            if (tied || compare_name(value,js(claims[i].fact,"value")))
+                world_index_add(blocked,js(claims[i].fact,"ref"),nullptr,claims[i].fact);
+        first=end;
+    }
+    free(claims);
+    return true;
+}
+
 Json *wir_compile(const Json *input, Text *error)
 {
     const Json *entities=at(input,"entities"), *edges=at(input,"connections");
@@ -484,7 +640,13 @@ Json *wir_compile(const Json *input, Text *error)
     if (cJSON_GetArraySize(sources)>WIR_SOURCE_COUNT) {
         append(error,"The source count exceeds 128."); return nullptr;
     }
-    WorldIndex refs={0}, documents={0}, evidence={0}, connections={0}, grants={0}, layouts={0};
+    const Json *source_policy=at(input,"sourcePolicy");
+    const bool ranked=!strcmp(js(input,"sourcePolicy"),"ranked");
+    if (source_policy && !ranked && strcmp(js(input,"sourcePolicy"),"manual")) {
+        append(error,"Choose manual or ranked source conflict resolution.");
+        return nullptr;
+    }
+    WorldIndex refs={0}, documents={0}, evidence={0}, connections={0}, grants={0}, layouts={0}, blocked={0};
     Json *compiled=nullptr;
     if (!world_index_open(&refs,(size_t)count) ||
         !world_index_open(&documents,(size_t)cJSON_GetArraySize(sources)) ||
@@ -507,7 +669,8 @@ Json *wir_compile(const Json *input, Text *error)
         source_bytes+=bytes;
         if (!symbolic(ref) || !display_text(title) || strlen(title)>160 || !bytes || bytes>WIR_SOURCE_BYTES ||
             !locks_valid(entry,"sources") ||
-            (at(entry,"precedence") && !cJSON_IsNumber(at(entry,"precedence"))) ||
+            (at(entry,"precedence") && (!cJSON_IsNumber(at(entry,"precedence")) ||
+                !isfinite(at(entry,"precedence")->valuedouble))) ||
             !world_index_add(&documents,ref,nullptr,entry)) {
             format(error,"Invalid or duplicate source: %s.",ref); goto invalid;
         }
@@ -534,6 +697,7 @@ Json *wir_compile(const Json *input, Text *error)
             }
         }
     }
+    if (ranked && !index_source_conflicts(facts,&documents,&blocked)) goto memory;
     cJSON_ArrayForEach(entry,entities) {
         const char *ref=js(entry,"ref");
         if (!cJSON_IsObject(entry) || !symbolic(ref) || entity_rank(js(entry,"type"))<0 ||
@@ -569,6 +733,10 @@ Json *wir_compile(const Json *input, Text *error)
         }
         const Json *fact=world_index_find(&evidence,js(entry,"fact"),nullptr);
         if (at(entry,"fact") && !fact) { format(error,"Unknown source fact for %s.",ref); goto invalid; }
+        if (fact && world_index_find(&blocked,js(fact,"ref"),nullptr)) {
+            format(error,"Source conflict blocks fact %s for %s under the ranked policy.",js(fact,"ref"),ref);
+            goto invalid;
+        }
         Json *bucket=rank==WIR_ROOM ? rooms : rank==WIR_CHARACTER ? actors : other;
         if (rank==WIR_NPC) {
             bucket=at(compiled,"npcs");
@@ -659,6 +827,10 @@ Json *wir_compile(const Json *input, Text *error)
         const Json *recipient=world_index_find(&refs,js(entry,"recipient"),nullptr);
         const Json *fact=world_index_find(&evidence,js(entry,"fact"),nullptr);
         const char *text=fact ? js(fact,"quote") : js(entry,"text");
+        if (fact && world_index_find(&blocked,js(fact,"ref"),nullptr)) {
+            format(error,"Source conflict blocks fact %s for knowledge %s under the ranked policy.",js(fact,"ref"),ref);
+            goto invalid;
+        }
         if (!symbolic(ref) || (at(entry,"visibility") && !cJSON_IsString(at(entry,"visibility"))) ||
             (at(entry,"kind") && !cJSON_IsString(at(entry,"kind"))) ||
             (!private && strcmp(visibility,"public") && strcmp(visibility,"narrator")) ||
@@ -701,14 +873,14 @@ Json *wir_compile(const Json *input, Text *error)
             !store_value(layout,"name",cJSON_CreateString(js(room,"name")))) goto memory;
     }
     world_index_close(&refs); world_index_close(&documents); world_index_close(&evidence); world_index_close(&connections);
-    world_index_close(&grants); world_index_close(&layouts);
+    world_index_close(&grants); world_index_close(&layouts); world_index_close(&blocked);
     return compiled;
 memory:
     allocation_error(error);
 invalid:
     cJSON_Delete(compiled);
     world_index_close(&refs); world_index_close(&documents); world_index_close(&evidence); world_index_close(&connections);
-    world_index_close(&grants); world_index_close(&layouts);
+    world_index_close(&grants); world_index_close(&layouts); world_index_close(&blocked);
     return nullptr;
 }
 

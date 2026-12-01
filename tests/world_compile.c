@@ -232,7 +232,144 @@ static bool canonical_rename_example(void)
     return ok;
 }
 
+static bool top_down_example(void)
+{
+    Text error={0};
+    Json *document=cJSON_Parse("{\"version\":1,\"entities\":["
+        "{\"ref\":\"world\",\"type\":\"world\",\"name\":\"Orison\",\"description\":\"A planet.\"},"
+        "{\"ref\":\"task-6-1\",\"type\":\"room\",\"name\":\"Hall\",\"description\":\"A hall.\"},"
+        "{\"ref\":\"task-6-2\",\"type\":\"room\",\"name\":\"Quay\",\"description\":\"A quay.\"}]}");
+    int room_task=0;
+    Json *proposal=wir_top_down_plan(wir_find(document,"entities","world"),3,2,2,&room_task,&error);
+    Json *plan=wir_task_plan(document,proposal,&error);
+    bool ok=plan && cJSON_GetArraySize(plan)==8 && room_task==6 &&
+        number(cJSON_GetArrayItem(plan,1),"count")==3 &&
+        !strcmp(js(cJSON_GetArrayItem(plan,2),"parent"),"task-2-1") &&
+        !strcmp(js(cJSON_GetArrayItem(plan,6),"parent"),"task-6-1") &&
+        !wir_task_dependencies_done(plan,cJSON_GetArrayItem(plan,6));
+    Json *edit=cJSON_Parse("{\"op\":\"connect-chain\",\"roomTask\":6,\"count\":2}");
+    ok=ok && wir_edit(document,edit,&error);
+    Json *compiled=wir_compile(document,&error);
+    ok=ok && compiled && cJSON_GetArraySize(at(compiled,"links"))==1;
+    if (!ok) fprintf(stderr,"Top-down hierarchy fixture: %s\n",str(&error));
+    cJSON_Delete(compiled); cJSON_Delete(edit); cJSON_Delete(plan);
+    cJSON_Delete(proposal); cJSON_Delete(document); release(&error);
+    return ok;
+}
+
+static bool ranked_source_example(void)
+{
+    Text error={0};
+    Json *document=cJSON_Parse(fixture);
+    Json *first=wir_find(document,"facts","layout");
+    set(first,"subject","Hall"); set(first,"predicate","belongs to"); set(first,"value","Library");
+    cJSON_AddItemToArray(at(document,"sources"),cJSON_Parse(
+        "{\"ref\":\"ledger\",\"title\":\"Ledger\",\"precedence\":10,\"text\":\"The hall belongs to the city.\"}"));
+    cJSON_AddItemToArray(at(document,"facts"),cJSON_Parse(
+        "{\"ref\":\"city\",\"source\":\"ledger\",\"quote\":\"The hall belongs to the city.\","
+        "\"subject\":\"hall\",\"predicate\":\"belongs to\",\"value\":\"City\"}"));
+    bool ok=edited(document,"{\"op\":\"source-policy\",\"value\":\"ranked\"}") && rejected(document);
+    Json *hall=wir_find(document,"entities","hall");
+    set(hall,"fact","city");
+    Json *compiled=wir_compile(document,&error);
+    ok=ok && compiled && !strcmp(js(at(wir_find(compiled,"rooms","hall"),"provenance"),"ref"),"ledger") &&
+        cJSON_GetArraySize(at(document,"facts"))==2;
+    cJSON_Delete(compiled);
+    integer(wir_find(document,"sources","ledger"),"precedence",0);
+    ok=ok && rejected(document);
+    ok=ok && edited(document,"{\"op\":\"lock\",\"group\":\"facts\",\"ref\":\"layout\"}") && rejected(document);
+    set(hall,"fact","layout");
+    compiled=wir_compile(document,&error);
+    ok=ok && compiled;
+    if (!ok) fprintf(stderr,"Ranked source policy fixture: %s\n",str(&error));
+    cJSON_Delete(compiled); cJSON_Delete(document); release(&error);
+    return ok;
+}
+
 static size_t json_allocations_left;
+
+static bool append_rename(Json *story, int head, const char *ref, const char *name, Text *error)
+{
+    Json *event=world_rename_event(story,head,ref,name,error), *staged=cJSON_CreateArray();
+    const bool ready=event && cJSON_AddItemToArray(staged,event);
+    if (ready) world_append_events(story,head,staged);
+    else cJSON_Delete(event);
+    cJSON_Delete(staged);
+    return ready;
+}
+
+static bool runtime_rename_example(void)
+{
+    Text error={0};
+    Json *document=cJSON_Parse(fixture);
+    put(document,"knowledge",cJSON_Parse("[{\"ref\":\"id-note\",\"recipient\":\"lee\",\"text\":\"A sealed grant.\"}]"));
+    put(document,"physical",cJSON_Parse("[{\"ref\":\"geometry\",\"room\":\"hall\",\"min\":[0,0,0],"
+        "\"max\":[6,6,6],\"setup\":[{\"neutrino_tool\":\"scene_place\",\"name\":\"Desk\","
+        "\"kind\":\"object\",\"min\":[1,1,0],\"max\":[2,2,1]}]}]"));
+    Json *compiled=wir_compile(document,&error);
+    Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0,\"role\":\"user\","
+        "\"addressed\":\"Lee\",\"content\":\"An old private question.\"},"
+        "{\"id\":2,\"parent\":1},{\"id\":3,\"parent\":1},{\"id\":4,\"parent\":2}]}");
+    Json *events=world_bootstrap_events(story,1,compiled,&error);
+    bool ok=compiled && events;
+    if (ok) {
+        world_append_events(story,1,events);
+        const Json *event;
+        cJSON_ArrayForEach(event,at(at(story,"world"),"events")) if (!strcmp(js(event,"wirRef"),"hall")) break;
+        const char *hall_id=js(event,"nwcId");
+        cJSON_ArrayForEach(event,at(at(story,"world"),"events")) if (!strcmp(js(event,"wirRef"),"lee")) break;
+        const char *lee_id=js(event,"nwcId");
+        cJSON_ArrayForEach(event,at(at(story,"world"),"events")) if (!strcmp(js(event,"wirRef"),"desk")) break;
+        const char *desk_id=js(event,"nwcId");
+        cJSON_AddItemToArray(at(story,"characterKnowledge"),cJSON_Parse(
+            "{\"anchor\":1,\"recipient\":\"Lee\",\"fact\":\"A legacy grant.\"}"));
+        Json *cast=cJSON_Parse("{\"neutrino_tool\":\"stat\",\"actor\":\"Lee\",\"metric\":\"thirst\",\"value\":42}");
+        simulation_bootstrap_append(story,1,cast);
+        cJSON_Delete(cast);
+        ok=append_rename(story,2,hall_id,"Reading Hall",&error) &&
+            append_rename(story,2,lee_id,"Rowan",&error) && append_rename(story,2,desk_id,"Map Desk",&error);
+        Json *reuse=cJSON_Parse("{\"action\":\"create\",\"name\":\"Lee\",\"room\":\"Reading Hall\","
+            "\"description\":\"A different person.\"}");
+        ok=ok && world_character_tool(story,4,reuse);
+        cJSON_Delete(reuse);
+        Json *branch=world_wir(story,4), *sibling=world_wir(story,3);
+        WirCatalog *index=wir_catalog_open(branch);
+        const Json *peer=wir_catalog_neighbor(index,hall_id,0);
+        ok=ok && !strcmp(js(wir_catalog_entity(index,hall_id),"name"),"Reading Hall") &&
+            !strcmp(js(wir_catalog_entity(index,desk_id),"name"),"Map Desk") &&
+            !strcmp(js(wir_catalog_entity(index,lee_id),"location"),"Reading Hall") &&
+            !strcmp(js(peer,"name"),"Stacks") && !strcmp(js(wir_find(sibling,"entities",hall_id),"name"),"Hall");
+        wir_catalog_close(index);
+        cJSON_Delete(branch); cJSON_Delete(sibling);
+        Json *sim=simulation_state(story,4);
+        const Json *physical=at(sim,"physics"), *layout=cJSON_GetArrayItem(at(physical,"rooms3d"),0);
+        ok=ok && !strcmp(js(physical,"active3d"),"Reading Hall") &&
+            !strcmp(js(cJSON_GetArrayItem(at(layout,"objects"),0),"name"),"Map Desk") &&
+            !strcmp(js(cJSON_GetArrayItem(at(sim,"cast"),0),"actor"),"Rowan");
+        cJSON_Delete(sim);
+        for (int i=0;i<2;++i) {
+            Preview perspective={.story=story,.parent=4,.autopilot_planning=true};
+            append(&perspective.speaker,i ? "Lee" : "Rowan");
+            Json *messages=cJSON_CreateArray();
+            world_character_messages(&perspective,messages);
+            const char *system=js(messages->child,"content");
+            const char *turn=js(cJSON_GetArrayItem(messages,1),"content");
+            ok=ok && (!!strstr(system,"A sealed grant.")==!i) && (!!strstr(system,"A legacy grant.")==!i) &&
+                (!!strstr(turn,"An old private question.")==!i);
+            cJSON_Delete(messages); release(&perspective.speaker);
+        }
+        Json *unlink=cJSON_Parse("{\"action\":\"disconnect\",\"name\":\"Reading Hall\",\"room\":\"Stacks\"}");
+        ok=ok && world_edit(story,4,unlink);
+        cJSON_Delete(unlink);
+        branch=world_wir(story,4);
+        index=wir_catalog_open(branch);
+        ok=ok && !wir_catalog_neighbor(index,hall_id,0);
+        wir_catalog_close(index); cJSON_Delete(branch);
+    }
+    if (!ok) fprintf(stderr,"Runtime rename and private identity fixture: %s\n",str(&error));
+    cJSON_Delete(events); cJSON_Delete(compiled); cJSON_Delete(document); cJSON_Delete(story); release(&error);
+    return ok;
+}
 
 static void *budgeted_json_alloc(size_t bytes)
 {
@@ -374,7 +511,8 @@ static bool draft_disk_recovery(void)
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
-        !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+!allocation_recovery_example();
+        !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
+        !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

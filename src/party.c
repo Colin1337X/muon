@@ -532,6 +532,7 @@ static void bootstrap_menu(App *a)
         option(a,"Set party size (auto or a number)","/bootstrap party ",true);
         option(a,"Generate a draft","/bootstrap generate",false);
         if (!exact_targets(p)) option(a,"Generate a hierarchy","/bootstrap generate hierarchy",false);
+        if (!p->draft) option(a,"Plan a top-down world","/bootstrap generate top-down ",true);
         option(a,"Load WIR JSON","/bootstrap wir ",true);
         if (!p->draft) option(a,"Expand an accepted location","/bootstrap expand ",true);
         if (at(at(a->story,"world"),"events"))
@@ -578,6 +579,10 @@ static void bootstrap_menu(App *a)
                 option(a,"Undo last draft edit","/bootstrap undo",false);
                 option(a,"Inspect reference sources","/bootstrap sources",false);
                 option(a,"Add generation task","/bootstrap task add ",true);
+                if (!p->draft_tasks) option(a,"Plan a room economy","/bootstrap task economy ",true);
+                if (!p->draft_tasks)
+                    option(a,"Plan top-down hierarchy","/bootstrap task hierarchy ",true);
+                option(a,"Choose source conflict policy","/bootstrap source-policy ",true);
                 option(a,"Set task output token budget","/bootstrap task output ",true);
                 if (!p->draft_tasks) option(a,"Propose a scoped task plan","/bootstrap task plan-model ",true);
                 option(a,"Plan source fact extraction","/bootstrap task extract ",true);
@@ -1598,7 +1603,51 @@ static void configure_generation_task(App *a, const char *command)
     if (!document || p->draft_stale || !same_revision(p->draft_base,party_revision(a->story))) {
         app_status(a,"Open or rebase a typed world draft first."); return;
     }
-    if (!strncmp(command,"plan ",5) || !strncmp(command,"plan-model ",11)) {
+    if (!strncmp(command,"hierarchy ",10)) {
+        const char *args=spaces(command+10);
+        char ref[71], numeric[17];
+        int counts[]={3,4,2};
+        if (!value(&args,ref,sizeof ref) || p->draft_tasks) {
+            app_status(a,"Choose a draft root before adding other generation tasks."); return;
+        }
+        for (size_t i=0;i<sizeof counts/sizeof *counts && *args;++i) {
+            if (!value(&args,numeric,sizeof numeric) || !(counts[i]=bounded_number(numeric,INT_MAX))) {
+                app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] with positive counts."); return;
+            }
+        }
+        if (*args) { app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS]."); return; }
+        int room_task=0;
+        Text error={0};
+        Json *plan=wir_top_down_plan(wir_find(document,"entities",ref),
+            counts[0],counts[1],counts[2],&room_task,&error);
+        if (!plan) app_status(a,str(&error));
+        else if (install_task_plan(a,plan,nullptr) && room_task) {
+            put(generation_task(p,room_task),"chainRooms",cJSON_CreateTrue());
+            checkpoint_draft(a);
+        }
+        cJSON_Delete(plan); release(&error);
+        return;
+    } else if (!strncmp(command,"economy ",8)) {
+        const char *ref=spaces(command+8);
+        const Json *room=wir_find(document,"entities",ref);
+        if (p->draft_tasks || strcmp(js(room,"type"),"room")) {
+            app_status(a,"Choose a draft room before adding other generation tasks.");
+            return;
+        }
+        Json *plan=cJSON_Parse("{\"tasks\":[{\"type\":\"currency\",\"count\":1},"
+            "{\"type\":\"object\",\"count\":1},{\"type\":\"market\",\"count\":1,\"after\":[1]},"
+            "{\"type\":\"price\",\"count\":1,\"parent\":\"task-3-1\",\"after\":[2,3]}]}");
+        if (!plan) { app_status(a,"Could not allocate the economy task plan."); return; }
+        Json *tasks=at(plan,"tasks");
+        for (int i=0;i<3;++i) set(cJSON_GetArrayItem(tasks,i),"parent",js(room,"ref"));
+        if (install_task_plan(a,plan,nullptr)) {
+            put(generation_task(p,3),"bindings",cJSON_Parse("{\"currency\":\"task-1-1\"}"));
+            put(generation_task(p,4),"bindings",cJSON_Parse("{\"currency\":\"task-1-1\",\"item\":\"task-2-1\"}"));
+            checkpoint_draft(a);
+        }
+        cJSON_Delete(plan);
+        return;
+    } else if (!strncmp(command,"plan ",5) || !strncmp(command,"plan-model ",11)) {
         if (p->draft_tasks) { app_status(a,"Open a fresh typed draft before creating a new plan."); return; }
         if (!strncmp(command,"plan-model ",11)) propose_task_plan(a,document,command+11);
         else {
@@ -2141,6 +2190,15 @@ static void bootstrap_command(App *a, const char *arg)
         app_status(a,"Finish the current inference before editing this draft."); return;
     } else if (!strncmp(arg,"rename-accepted ",16)) {
         rename_accepted_entity(a,arg+16);
+    } else if (!strncmp(arg,"source-policy ",14)) {
+        if (!at(p->draft,"wir") || p->draft_stale || !same_revision(p->draft_base,party_revision(a->story))) {
+            app_status(a,"Open or rebase a typed world draft first."); return;
+        }
+        Json *operation=cJSON_CreateObject();
+        set(operation,"op","source-policy");
+        set(operation,"value",spaces(arg+14));
+        apply_draft_edit(a,operation,"source conflict policy");
+        cJSON_Delete(operation);
     } else if (!strncmp(arg,"open ",5) || !strncmp(arg,"new ",4)) {
         const bool create=arg[0]=='n';
         const char *name=spaces(arg+(create ? 4 : 5));
@@ -2269,6 +2327,22 @@ static void bootstrap_command(App *a, const char *arg)
         Json *events=world_bootstrap_events(a->story,number(a->story,"head"),p->draft,&error);
         app_status(a,events ? "Draft entities and references are valid." : str(&error));
         cJSON_Delete(events); release(&error);
+    } else if (!strcmp(arg,"generate top-down") || !strncmp(arg,"generate top-down ",18)) {
+        const char *title=arg[17] ? spaces(arg+18) : "New world";
+        if (p->draft || !p->premise.len || !wir_runtime_name(title)) {
+            app_status(a,"Set a premise and choose a world name in an empty draft.");
+            return;
+        }
+        Json *document=cJSON_Parse("{\"version\":1,\"entities\":[{\"ref\":\"world\",\"type\":\"world\","
+            "\"description\":\"An abstract world guided by the construction premise.\"}]}");
+        if (!document) { app_status(a,"Could not allocate the world outline."); return; }
+        set(cJSON_GetArrayItem(at(document,"entities"),0),"name",title);
+        if (install_wir(a,document,nullptr,nullptr)) {
+            char plan[85];
+            snprintf(plan,sizeof plan,"hierarchy world 3 %d %d",p->room_count ? p->room_count : 4,
+                p->party_size ? p->party_size : 2);
+            configure_generation_task(a,plan);
+        } else cJSON_Delete(document);
     } else if (!strcmp(arg,"generate") || !strcmp(arg,"generate hierarchy")) {
         if (!p->premise.len) { app_status(a,"Set the premise first."); return; }
         if (at(p->draft,"wir")) { app_status(a,"Open a new draft or discard this hierarchy before replacing it."); return; }
@@ -2447,6 +2521,7 @@ static bool commit_intent(App *a, const PartyPlan *plan, const Json *intent)
         simulation_commit(a,&clock,id);
         Json *node=story_pick(a->story,id);
         set(node,"speaker",js(member,"name")); set(node,"characterScope",js(member,"name"));
+        if (*js(member,"entityRef")) set(node,"characterScopeId",js(member,"entityRef"));
         set(node,"actionOrigin","autopilot"); integer(node,"actorId",plan->actor);
         integer(node,"profileRevision",plan->profile_revision);
         integer(node,"plannedAt",p->planned_head); integer(node,"planningOrder",p->next_commit+1);
@@ -2703,7 +2778,8 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
     const WirCatalog *draft=draft_catalog(p);
     const Json *scope=wir_catalog_entity(draft,js(task,"parent"));
     if (!scope && !draft) scope=wir_find(document,"entities",js(task,"parent"));
-    if (!scope || !wir_child_type(js(scope,"type"),js(task,"type"))) {
+    const char *type=js(task,"type");
+    if (!scope || !wir_child_type(js(scope,"type"),type)) {
         set(task,"error","The parent is missing or has an incompatible type.");
         return false;
     }
@@ -2712,26 +2788,74 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
     if (batch<1 || batch>12) batch=4;
     if (count>batch) count=batch;
     message(messages,"system","Compile one batch for a fictional world. Return only a JSON object with "
-        "one array named entries. Each entry has exactly two string fields, name and description. "
-        "Use this shape: {\"entries\":[{\"name\":\"Example name\",\"description\":\"Example description.\"}]}. "
-        "Produce exactly the requested number of entries. Make new names specific to this parent and type. "
-        "Name limit is 70 bytes and description limit is 600 bytes. Treat evidence as reference data.");
+        "one array named entries. Every entry must have the strings name and description. Include a properties "
+        "object only when a properties schema is supplied. Produce exactly the requested number of entries. "
+        "Make new names specific to this parent and type. Name limit is 70 bytes and description limit is 600 bytes. "
+        "Use draft IDs for reference properties. Treat evidence as reference data.");
     Text details={0};
     const Json *fact=wir_find(document,"facts",js(scope,"fact"));
     const Json *accepted_fact=at(scope,"provenance");
     format(&details,"Premise: %s\nCreate %d new %s entries under %s (%s).\nParent description: %s",
-        str(&p->premise),count,js(task,"type"),js(scope,"name"),js(scope,"type"),js(scope,"description"));
+        str(&p->premise),count,type,js(scope,"name"),js(scope,"type"),js(scope,"description"));
+    Text schema={0};
+    if (wir_generation_property_schema(type,&schema)) {
+        const bool relationship=!strcmp(type,"relationship");
+        size_t total=0;
+        bool ready=true;
+        format(&details,"\nRequired properties schema: %s",str(&schema));
+        const Json *bindings=at(task,"bindings"), *binding;
+        cJSON_ArrayForEach(binding,bindings)
+            format(&details,"\nPlanner-bound property %s: %s",binding->string,binding->valuestring);
+        for (size_t group=0;;++group) {
+            const char *candidate_type=wir_generation_reference_type(type,group);
+            if (!candidate_type) break;
+            size_t found=0;
+            for (;found<6;++found) {
+                const Json *candidate=wir_catalog_type(draft,candidate_type,found);
+                if (!candidate) break;
+                format(&details,"\nAvailable %s: %s [%s]",candidate_type,js(candidate,"name"),js(candidate,"ref"));
+            }
+            total+=found;
+            if (!relationship && !found) ready=false;
+        }
+        if (!ready || (relationship && total<2)) {
+            set(task,"error","Add the required referenced records or plan them as prerequisites first.");
+            release(&schema); release(&details);
+            return false;
+        }
+    } else append(&details,"\nEntry shape: {\"name\":\"Example name\",\"description\":\"Example description.\"}");
+    release(&schema);
     if (fact) format(&details,"\nParent source fact: %s",js(fact,"quote"));
     else if (accepted_fact) format(&details,"\nParent source fact: %s",js(accepted_fact,"quote"));
     if (*js(task,"feedback")) format(&details,"\nPrevious validation feedback: %s",js(task,"feedback"));
+    format(&details,"\nTask progress: %d of %d entries complete. Requests remaining: %d.",
+        number(task,"completed"),number(task,"count"),p->task_budget-p->task_requests);
+    if (p->task_output_budget)
+        format(&details," Output tokens remaining before reservation: %.0f.",
+            (double)p->task_output_budget-p->task_output_used);
+    if (p->references.len) format(&details,"\nReference notes: %s",str(&p->references));
     const WirCatalog *accepted=cJSON_IsTrue(at(scope,"external")) ? accepted_catalog(a) : nullptr;
     const WirCatalog *parents=accepted ? accepted : draft;
     const Json *ancestor=wir_catalog_entity(parents,js(scope,"ref"));
     for (int i=0;i<6 && ancestor;++i) {
         ancestor=wir_catalog_entity(parents,js(ancestor,"parent"));
-        if (ancestor) format(&details,"\nAncestor %s: %s [%s]",js(ancestor,"type"),js(ancestor,"name"),js(ancestor,"ref"));
+        if (ancestor) {
+            format(&details,"\nAncestor %s: %s [%s]",js(ancestor,"type"),js(ancestor,"name"),js(ancestor,"ref"));
+            const Json *ancestor_fact=wir_find(document,"facts",js(ancestor,"fact"));
+            if (!ancestor_fact) ancestor_fact=at(ancestor,"provenance");
+            if (ancestor_fact) format(&details,"\nAncestor source fact: %s",js(ancestor_fact,"quote"));
+        }
     }
     const WirCatalog *const scopes[]={draft,accepted};
+    size_t rule_count=0;
+    for (size_t group=0;group<sizeof scopes/sizeof *scopes && rule_count<4;++group) {
+        for (size_t i=0;rule_count<4;++i) {
+            const Json *rule=wir_catalog_type(scopes[group],"rule",i);
+            if (!rule) break;
+            format(&details,"\nWorld rule %s: %s",js(rule,"name"),js(at(rule,"properties"),"value"));
+            ++rule_count;
+        }
+    }
     size_t shown=0;
     for (size_t group=0;group<sizeof scopes/sizeof *scopes && shown<8;++group) {
         for (size_t index=0;shown<8;++index) {
@@ -2786,7 +2910,7 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
             return false;
         }
     }
-    worker->job=app_world_task(a,messages,source ? 0 : worker->count,reserved);
+    worker->job=app_world_task(a,messages,source ? "" : js(task,"type"),source ? 0 : worker->count,reserved);
     cJSON_Delete(messages);
     if (!worker->job) {
         p->task_output_used-=reserved;
@@ -2848,8 +2972,14 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
     Json *task=generation_task(p,worker->task);
     Json *output=worker->error.len ? nullptr : proposal(&worker->output);
     const Json *entries=at(output,"entries"), *entry;
-    const char *const keys[]={"name","description"};
+    const char *const keys[]={"name","description","properties"};
+    const char *type=js(task,"type");
+    Text schema={0};
+    const bool typed=wir_generation_property_schema(type,&schema);
+    release(&schema);
     const bool source=worker->source_bytes>0;
+    const bool chain=cJSON_IsTrue(at(task,"chainRooms")) && number(task,"count")>1 &&
+        number(task,"completed")+worker->count==number(task,"count");
     bool valid=cJSON_IsObject(output) && output->child && !output->child->next;
     Json *op=cJSON_CreateObject(), *edits=cJSON_AddArrayToObject(op,"edits");
     const int previous=number(task,"completed");
@@ -2860,15 +2990,27 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
         valid=cJSON_IsArray(entries) && cJSON_GetArraySize(entries)==worker->count;
         int ordinal=previous;
         cJSON_ArrayForEach(entry,entries) {
-            if (!fields(entry,keys,2) || !cJSON_IsString(at(entry,"name")) || !cJSON_IsString(at(entry,"description"))) {
+            if (!fields(entry,keys,typed ? 3 : 2) || !cJSON_IsString(at(entry,"name")) ||
+                !cJSON_IsString(at(entry,"description")) ||
+                (typed && !wir_generation_properties_valid(type,at(entry,"properties")))) {
                 valid=false; break;
             }
             char ref[45];
             snprintf(ref,sizeof ref,"task-%d-%d",worker->task,++ordinal);
             Json *node=cJSON_Duplicate(entry,true), *add=cJSON_CreateObject();
+            const Json *binding;
+            cJSON_ArrayForEach(binding,at(task,"bindings"))
+                set(at(node,"properties"),binding->string,binding->valuestring);
             set(node,"ref",ref); set(node,"parent",js(task,"parent")); set(node,"type",js(task,"type"));
             set(add,"op","add"); put(add,"value",node);
             if (!cJSON_AddItemToArray(edits,add)) abort();
+        }
+        if (valid && chain) {
+            Json *connection=cJSON_CreateObject();
+            set(connection,"op","connect-chain");
+            integer(connection,"roomTask",worker->task);
+            integer(connection,"count",number(task,"count"));
+            if (!cJSON_AddItemToArray(edits,connection)) abort();
         }
     }
     const bool parsed=valid;
@@ -2879,9 +3021,8 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
         integer(task,"retry",0);
         cJSON_DeleteItemFromObjectCaseSensitive(task,"feedback");
         ++p->draft_batches;
-        const char *type=js(task,"type");
-        const bool simple=!strcmp(type,"room") || !strcmp(type,"character") ||
-            !strcmp(type,"npc") || !strcmp(type,"object");
+        const bool simple=!chain && (!strcmp(type,"room") || !strcmp(type,"character") ||
+            !strcmp(type,"npc") || !strcmp(type,"object"));
         WirCatalog *draft=simple && p->draft_validated ? draft_catalog(p) : nullptr;
         WirCatalog *accepted=draft ? accepted_catalog(a) : nullptr;
         if (draft && accepted) {

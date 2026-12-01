@@ -197,12 +197,22 @@ bool wir_catalog_has_name(const WirCatalog *catalog, const char *name, const cha
     return false;
 }
 
+static const Json *nth_posting(const WirCatalog *catalog, Field field, const char *key, size_t index)
+{
+    if (!catalog || !*key) return nullptr;
+    const size_t first=posting_start(catalog,field,key);
+    if (index>=catalog->posted-first || !posting_matches(catalog,first+index,field,key)) return nullptr;
+    return catalog->entries[catalog->postings[first+index].ordinal];
+}
+
 const Json *wir_catalog_child(const WirCatalog *catalog, const char *parent, size_t index)
 {
-    if (!catalog || !*parent) return nullptr;
-    const size_t first=posting_start(catalog,BY_PARENT,parent);
-    if (index>=catalog->posted-first || !posting_matches(catalog,first+index,BY_PARENT,parent)) return nullptr;
-    return catalog->entries[catalog->postings[first+index].ordinal];
+    return nth_posting(catalog,BY_PARENT,parent,index);
+}
+
+const Json *wir_catalog_type(const WirCatalog *catalog, const char *type, size_t index)
+{
+    return nth_posting(catalog,BY_TYPE,type,index);
 }
 
 const Json *wir_catalog_neighbor(const WirCatalog *catalog, const char *room, size_t index)

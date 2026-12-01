@@ -136,7 +136,7 @@ enum {
 };
 typedef struct {
     int slot, max_tokens, timeout_ms, reasoning_budget_tokens, world_entries, world_output;
-    const char *json_schema;
+    const char *json_schema, *world_type;
     bool include_usage, disable_thinking;
 } RequestOptions;
 typedef struct {
@@ -147,7 +147,8 @@ typedef struct {
 } InferenceMetrics;
 Inference *inference_start(const char *endpoint, const char *key, const char *model,
                            const Json *messages);
-Inference *inference_world_task(const char *endpoint, const char *key, const Json *messages, int count, int output);
+Inference *inference_world_task(const char *endpoint, const char *key, const Json *messages,
+                                const char *type, int count, int output);
 Inference *inference_request(const char *endpoint, const char *key, const char *model,
                              const Json *messages, RequestOptions options);
 Inference *inference_web(const char *mode, const Json *messages);

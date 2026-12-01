@@ -189,9 +189,9 @@ Inference *app_inference(const App *a, const char *role, const Json *messages)
     release(&route);
     return job;
 }
-Inference *app_world_task(const App *a, const Json *messages, int count, int output)
+Inference *app_world_task(const App *a, const Json *messages, const char *type, int count, int output)
 {
-    return inference_world_task(ui_endpoint(a),server_token(a),messages,count,output);
+    return inference_world_task(ui_endpoint(a),server_token(a),messages,type,count,output);
 }
 const char *ui_scene_name(const App *a) { return a->scene ? js(a->scene, "name") : "Scratchpad"; }
 const char *ui_story_name(const App *a) { return a->story ? js(a->story, "title") : "New roleplay"; }
@@ -1307,6 +1307,10 @@ static bool update_generation(App *a)
             if (p->speaker.len) {
                 set(reply, "speaker", str(&p->speaker));
                 set(reply, "characterScope", str(&p->speaker));
+                Text identity={0};
+                world_actor_reference(p->story,p->parent,str(&p->speaker),&identity);
+                if (identity.len) set(reply,"characterScopeId",str(&identity));
+                release(&identity);
             }
             if (p->memory_picks) put(reply, "memoryRecallPicks", cJSON_Duplicate(p->memory_picks, true));
             if (!p->speaker.len) memory_schedule(a, p->story, id);
@@ -2288,7 +2292,13 @@ static void roleplay_action(App *a, const char *message, const char *addressed)
     const int id = story_push(&a->ws,a->story,parent,"user",message);
     Json *node = story_pick(a->story,id);
     if (actor.len) set(node,"speaker",str(&actor));
-    if (addressed && *addressed) set(node,"addressed",addressed);
+    if (addressed && *addressed) {
+        set(node,"addressed",addressed);
+        Text identity={0};
+        world_actor_reference(a->story,parent,addressed,&identity);
+        if (identity.len) set(node,"addressedId",str(&identity));
+        release(&identity);
+    }
     close_panel(a);
     a->scroll = INT_MAX;
     save(a);
