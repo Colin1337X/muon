@@ -12,6 +12,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <fcntl.h>
 #include <io.h>
 #else
 #include <dirent.h>
@@ -287,6 +288,304 @@ bool write_file(const char *path, const char *data, bool replace)
     return write_atomically(path,replace,write_text,data);
 }
 
+enum { DRAFT_LOG_LIMIT = 32*1024*1024, DRAFT_FRAME_LIMIT = 8*1024*1024 };
+static const char draft_log_key[]="nwcJournal";
+
+static uint64_t draft_frame_checksum(const char *json, size_t size)
+{
+    uint64_t hash=UINT64_C(14695981039346656037);
+    for (size_t i=0;i<size;++i) hash=(hash^(unsigned char)json[i])*UINT64_C(1099511628211);
+    return hash;
+}
+
+static bool draft_epoch_valid(const char *token)
+{
+    if (strlen(token)!=64) return false;
+    for (;*token;++token) if (!isxdigit((unsigned char)*token)) return false;
+    return true;
+}
+
+static void draft_log_path(const Workspace *ws, Text *path)
+{
+    format(path,"%s.nwc-journal",ws->path);
+}
+
+static FILE *open_draft_log(const char *path, bool update)
+{
+#ifdef _WIN32
+    wchar_t *wide=wide_path(path);
+    if (!wide) return nullptr;
+    HANDLE handle=CreateFileW(wide,GENERIC_READ|(update ? GENERIC_WRITE : 0),
+        FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    const DWORD failure=handle==INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    free(wide);
+    if (handle==INVALID_HANDLE_VALUE) {
+        errno=failure==ERROR_FILE_NOT_FOUND || failure==ERROR_PATH_NOT_FOUND ? ENOENT : EIO;
+        return nullptr;
+    }
+    BY_HANDLE_FILE_INFORMATION metadata;
+    if (GetFileType(handle)!=FILE_TYPE_DISK || !GetFileInformationByHandle(handle,&metadata) ||
+        metadata.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(handle); errno=EINVAL; return nullptr;
+    }
+    const int fd=_open_osfhandle((intptr_t)handle,_O_BINARY|(update ? _O_RDWR : _O_RDONLY));
+    if (fd<0) { CloseHandle(handle); return nullptr; }
+    FILE *file=_fdopen(fd,update ? "r+b" : "rb");
+    if (!file) _close(fd);
+    return file;
+#else
+    int fd=open(path,(update ? O_RDWR : O_RDONLY)|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if (fd<0) return nullptr;
+    struct stat metadata;
+    if (fstat(fd,&metadata) || !S_ISREG(metadata.st_mode)) { close(fd); errno=EINVAL; return nullptr; }
+    FILE *file=fdopen(fd,update ? "r+b" : "rb");
+    if (!file) close(fd);
+    return file;
+#endif
+}
+
+static bool append_draft_frame(const char *path, size_t previous, const Text *frame)
+{
+    FILE *file=open_draft_log(path,true);
+    if (!file) return false;
+#ifdef _WIN32
+    bool ok=!_fseeki64(file,0,SEEK_END) && _ftelli64(file)==(int64_t)previous;
+#else
+    bool ok=!fseeko(file,0,SEEK_END) && ftello(file)==(off_t)previous;
+#endif
+    ok=ok && fwrite(str(frame),1,frame->len,file)==frame->len && !fflush(file);
+#ifdef _WIN32
+    if (ok) ok=_commit(_fileno(file))==0;
+#else
+    if (ok) ok=fsync(fileno(file))==0;
+#endif
+    if (fclose(file)) ok=false;
+    return ok;
+}
+
+static const char *const draft_batch_groups[]={"rooms","characters","links"};
+
+static bool replay_flat_batch(Json *checkpoint, const Json *record, const Json *change)
+{
+    Json *draft=at(checkpoint,"draft");
+    const Json *previous=at(record,"previous"), *batch=at(record,"batches"), *size=at(record,"batchSize");
+    const int count=number(checkpoint,"batches");
+    if (!cJSON_IsObject(draft) || at(checkpoint,"wirBase") || at(draft,"wir") ||
+        !cJSON_IsObject(previous) || !cJSON_IsNumber(batch) || count<1 || count==INT_MAX ||
+        batch->valuedouble!=count+1 || !cJSON_IsNumber(size) ||
+        size->valuedouble!=size->valueint || size->valueint<2 || size->valueint>12) return false;
+    for (size_t i=0;i<sizeof draft_batch_groups/sizeof *draft_batch_groups;++i) {
+        const char *key=draft_batch_groups[i];
+        const Json *entries=at(change,key), *expected=at(previous,key), *entry;
+        if (!cJSON_IsArray(at(draft,key)) || !cJSON_IsArray(entries) || !cJSON_IsNumber(expected) ||
+            expected->valuedouble!=cJSON_GetArraySize(at(draft,key))) return false;
+        cJSON_ArrayForEach(entry,entries) {
+            if (!cJSON_IsObject(entry) || (i==2 ?
+                !cJSON_IsString(at(entry,"from")) || !cJSON_IsString(at(entry,"to")) :
+                !cJSON_IsString(at(entry,"name")) || !cJSON_IsString(at(entry,"description")) ||
+                (i==1 && !cJSON_IsString(at(entry,"room"))))) return false;
+        }
+    }
+    Json *copy=cJSON_Duplicate(change,true);
+    if (!copy) return false;
+    for (size_t i=0;i<sizeof draft_batch_groups/sizeof *draft_batch_groups;++i) {
+        const char *key=draft_batch_groups[i];
+        Json *entries=at(copy,key), *list=at(draft,key);
+        while (entries->child)
+            if (!cJSON_AddItemToArray(list,cJSON_DetachItemViaPointer(entries,entries->child))) abort();
+    }
+    cJSON_Delete(copy);
+    integer(checkpoint,"batches",count+1);
+    integer(checkpoint,"batchSize",size->valueint);
+    return true;
+}
+
+static bool replay_draft_change(Workspace *ws, const Json *record)
+{
+    if (!cJSON_IsString(at(record,"story")) || !cJSON_IsString(at(record,"name")) ||
+        !cJSON_IsString(at(record,"origin"))) return false;
+    const char *story_id=js(record,"story"), *name=js(record,"name");
+    Json *story=*story_id ? story_find(ws,story_id) : nullptr;
+    Json *checkpoint=*name ? at(at(story,"bootstrapDrafts"),name) : at(story,"bootstrapDraft");
+    const Json *edit=at(record,"edit"), *summary=at(record,"summary");
+    Json *patches=at(checkpoint,"patches"), *journal=at(checkpoint,"journal");
+    const int count=cJSON_GetArraySize(patches);
+    if (number(checkpoint,"version")!=2 || strcmp(js(checkpoint,"origin"),js(record,"origin")) ||
+        !cJSON_IsArray(journal) || !cJSON_IsObject(summary) || !*js(summary,"operation")) return false;
+    if (!strcmp(js(record,"kind"),"batch")) {
+        Json *row=cJSON_Duplicate(summary,true);
+        if (!row || !replay_flat_batch(checkpoint,record,at(record,"batch"))) {
+            cJSON_Delete(row); return false;
+        }
+        if (!cJSON_AddItemToArray(journal,row)) abort();
+        return true;
+    }
+    if (*js(record,"kind") || !cJSON_IsObject(at(checkpoint,"wirBase")) ||
+        !cJSON_IsNumber(at(record,"previous")) || at(record,"previous")->valuedouble!=count ||
+        count>=WORKSPACE_DRAFT_PATCH_LIMIT ||
+        (patches && !cJSON_IsArray(patches)) || !cJSON_IsObject(edit) || !*js(edit,"op"))
+        return false;
+    Json *tasks=at(checkpoint,"tasks"), *updated=nullptr;
+    const int id=number(edit,"task");
+    const Json *batches=at(record,"batches"), *usage=at(record,"taskReportedTokens");
+    if (id) {
+        const Json *before=id>0 ? cJSON_GetArrayItem(tasks,id-1) : nullptr;
+        const Json *next=at(record,"taskUpdate");
+        const int prior=number(before,"completed"), total=number(before,"count"), amount=number(edit,"amount");
+        const int prior_batches=number(checkpoint,"batches");
+        const Json *prior_usage=at(checkpoint,"taskReportedTokens");
+        if (!cJSON_IsArray(tasks) || !cJSON_IsObject(before) || !cJSON_IsObject(next) ||
+            prior<0 || prior>total || amount<1 || amount>total-prior ||
+            number(next,"completed")!=prior+amount || number(next,"count")!=total ||
+            strcmp(js(before,"type"),js(next,"type")) || strcmp(js(before,"parent"),js(next,"parent")) ||
+            prior_batches<1 || prior_batches==INT_MAX || !cJSON_IsNumber(batches) ||
+            batches->valuedouble!=prior_batches+1 || !cJSON_IsNumber(usage) ||
+            !(usage->valuedouble>=(prior_usage ? prior_usage->valuedouble : 0))) return false;
+        updated=cJSON_Duplicate(next,true);
+        if (!updated) return false;
+    } else if (at(record,"taskUpdate")) return false;
+    Json *patch=cJSON_Duplicate(edit,true), *row=cJSON_Duplicate(summary,true);
+    if (!patch || !row) { cJSON_Delete(updated); cJSON_Delete(patch); cJSON_Delete(row); return false; }
+    if (!patches) patches=cJSON_AddArrayToObject(checkpoint,"patches");
+    if (!cJSON_AddItemToArray(patches,patch)) {
+        cJSON_Delete(updated); cJSON_Delete(patch); cJSON_Delete(row); return false;
+    }
+    if (!cJSON_AddItemToArray(journal,row)) {
+        cJSON_Delete(updated); cJSON_Delete(cJSON_DetachItemViaPointer(patches,patch)); cJSON_Delete(row); return false;
+    }
+    if (updated) {
+        if (!cJSON_ReplaceItemInArray(tasks,id-1,updated)) abort();
+        integer(checkpoint,"batches",batches->valueint);
+        put(checkpoint,"taskReportedTokens",cJSON_CreateNumber(usage->valuedouble));
+    }
+    return true;
+}
+
+typedef enum { FRAME_APPLIED, FRAME_OBSOLETE, FRAME_INVALID } DraftFrame;
+
+static DraftFrame replay_draft_frame(Workspace *ws, const Text *frame)
+{
+    if (frame->len<18 || memchr(frame->data,0,frame->len) || frame->data[16]!=' ') return FRAME_INVALID;
+    const char *payload=frame->data+17;
+    char checksum[17];
+    snprintf(checksum,sizeof checksum,"%016llx",(unsigned long long)draft_frame_checksum(payload,frame->len-17));
+    if (memcmp(frame->data,checksum,16)) return FRAME_INVALID;
+    Json *record=cJSON_ParseWithOpts(payload,nullptr,true);
+    const Json *sequence=at(record,"sequence");
+    const int next=number(record,"sequence");
+    DraftFrame result=FRAME_INVALID;
+    if (cJSON_IsObject(record) && cJSON_IsNumber(sequence) && sequence->valuedouble==next && next>0) {
+        if (!ws->draft_log_bytes && (strcmp(js(record,"epoch"),ws->draft_epoch) || next<=ws->draft_sequence))
+            result=FRAME_OBSOLETE;
+        else if (!strcmp(js(record,"epoch"),ws->draft_epoch) && ws->draft_sequence<INT_MAX &&
+                 next==ws->draft_sequence+1 && replay_draft_change(ws,record)) {
+            ws->draft_sequence=next;
+            result=FRAME_APPLIED;
+        }
+    }
+    cJSON_Delete(record);
+    return result;
+}
+
+static void restore_draft_log(Workspace *ws)
+{
+    const Json *saved=at(ws->root,draft_log_key), *sequence=at(saved,"sequence");
+    const char *epoch=js(saved,"epoch");
+    if (draft_epoch_valid(epoch) && cJSON_IsNumber(sequence) &&
+        sequence->valuedouble>=0 && sequence->valuedouble==(double)sequence->valueint) {
+        memcpy(ws->draft_epoch,epoch,sizeof ws->draft_epoch);
+        ws->draft_sequence=sequence->valueint;
+    }
+    cJSON_DeleteItemFromObjectCaseSensitive(ws->root,draft_log_key);
+    if (!ws->path || !*ws->draft_epoch) return;
+    Text path={0}, frame={0};
+    draft_log_path(ws,&path);
+    FILE *file=open_draft_log(str(&path),false);
+    const int failure=errno;
+    release(&path);
+    if (!file) { ws->draft_log_recovered=failure!=ENOENT; return; }
+    bool done=false;
+    char chunk[8192];
+    size_t n;
+    while (!done && (n=fread(chunk,1,sizeof chunk,file))) {
+        for (const char *start=chunk;start<chunk+n;) {
+            const char *end=memchr(start,'\n',(size_t)(chunk+n-start));
+            const size_t bytes=(size_t)((end ? end : chunk+n)-start);
+            if (frame.len+bytes>=DRAFT_FRAME_LIMIT ||
+                ws->draft_log_bytes+frame.len+bytes+(end!=nullptr)>DRAFT_LOG_LIMIT) {
+                ws->draft_log_recovered=true; done=true; break;
+            }
+            append_n(&frame,start,bytes);
+            if (!end) break;
+            const DraftFrame status=replay_draft_frame(ws,&frame);
+            if (status!=FRAME_APPLIED) {
+                ws->draft_log_recovered=status==FRAME_INVALID; done=true; break;
+            }
+            ws->draft_log_bytes+=frame.len+1;
+            clear(&frame);
+            start=end+1;
+        }
+    }
+    if (!done && (frame.len || ferror(file))) ws->draft_log_recovered=true;
+    release(&frame);
+    fclose(file);
+}
+
+bool workspace_append_draft(Workspace *ws, const Json *story, const char *name,
+                            const Json *checkpoint, const Json *change, bool flat_batch)
+{
+    if (!ws->path || !ws->lock || ws->dirty || !*ws->draft_epoch ||
+        ws->draft_log_recovered || ws->draft_sequence==INT_MAX || !*js(story,"id")) return false;
+    const Json *history=at(checkpoint,"journal");
+    if (!history || !history->child) return false;
+    Json *record=cJSON_CreateObject();
+    if (!record) return false;
+    set(record,"epoch",ws->draft_epoch);
+    integer(record,"sequence",ws->draft_sequence+1);
+    set(record,"story",js(story,"id")); set(record,"name",name);
+    set(record,"origin",js(checkpoint,"origin"));
+    if (flat_batch) {
+        set(record,"kind","batch");
+        integer(record,"batches",number(checkpoint,"batches"));
+        integer(record,"batchSize",number(checkpoint,"batchSize"));
+        Json *previous=cJSON_AddObjectToObject(record,"previous");
+        for (size_t i=0;i<sizeof draft_batch_groups/sizeof *draft_batch_groups;++i) {
+            const char *key=draft_batch_groups[i];
+            integer(previous,key,cJSON_GetArraySize(at(at(checkpoint,"draft"),key))-cJSON_GetArraySize(at(change,key)));
+        }
+    } else integer(record,"previous",cJSON_GetArraySize(at(checkpoint,"patches"))-1);
+    bool attached=cJSON_AddItemReferenceToObject(record,flat_batch ? "batch" : "edit",(Json *)change) &&
+        cJSON_AddItemReferenceToObject(record,"summary",history->child->prev);
+    const int id=number(change,"task");
+    if (id>0) {
+        Json *task=cJSON_GetArrayItem(at(checkpoint,"tasks"),id-1);
+        integer(record,"batches",number(checkpoint,"batches"));
+        put(record,"taskReportedTokens",cJSON_Duplicate(at(checkpoint,"taskReportedTokens"),true));
+        attached=attached && task && cJSON_AddItemReferenceToObject(record,"taskUpdate",task);
+    }
+    char *json=attached ? cJSON_PrintUnformatted(record) : nullptr;
+    cJSON_Delete(record);
+    if (!json) return false;
+    const size_t bytes=strlen(json);
+    if (bytes>=DRAFT_FRAME_LIMIT-18 || ws->draft_log_bytes+bytes+18>DRAFT_LOG_LIMIT) {
+        cJSON_free(json); return false;
+    }
+    Text path={0}, frame={0};
+    draft_log_path(ws,&path);
+    format(&frame,"%016llx %s\n",(unsigned long long)draft_frame_checksum(json,bytes),json);
+    cJSON_free(json);
+    /* Even an unconfirmed write may have reached disk. A fallback snapshot
+       must cover this sequence before another edit can be appended. */
+    ++ws->draft_sequence;
+    const bool ok=ws->draft_log_bytes ? append_draft_frame(str(&path),ws->draft_log_bytes,&frame) :
+        write_file(str(&path),str(&frame),true);
+    if (ok) ws->draft_log_bytes+=frame.len;
+    else ws->dirty=true;
+    release(&frame); release(&path);
+    return ok;
+}
+
 static Json *ensure(Json *obj, const char *key, bool array)
 {
     Json *value = at(obj, key);
@@ -481,6 +780,7 @@ bool workspace_open(Workspace *ws, const char *path, bool writable)
         workspace_close(ws);
         return false;
     }
+    restore_draft_log(ws);
     return true;
 }
 static void strip_workspace_secrets(Json *root)
@@ -507,6 +807,7 @@ Json *workspace_snapshot(const Workspace *ws)
 {
     Json *safe = cJSON_CreateObject(), *field;
     cJSON_ArrayForEach(field,ws->root) {
+        if (!strcmp(field->string,draft_log_key)) continue;
         if (!strcmp(field->string,"config") && cJSON_IsObject(field)) {
             if (!cJSON_AddItemToObject(safe,field->string,public_settings(field))) abort();
         } else if (!strcmp(field->string,"profiles") && cJSON_IsArray(field)) {
@@ -570,9 +871,15 @@ static bool write_workspace_json(FILE *file, const void *value)
     return write_json_value(file,(Json *)value,chunk);
 }
 
-static bool save_as(const Workspace *ws, const char *path, bool replace)
+static bool save_as(const Workspace *ws, const char *path, bool replace, bool primary)
 {
     Json *safe = workspace_snapshot(ws);
+    if (primary && *ws->draft_epoch) {
+        Json *journal=cJSON_CreateObject();
+        set(journal,"epoch",ws->draft_epoch);
+        integer(journal,"sequence",ws->draft_sequence);
+        put(safe,draft_log_key,journal);
+    }
     bool ok = write_atomically(path,replace,write_workspace_json,safe);
     cJSON_Delete(safe);
     return ok;
@@ -580,11 +887,15 @@ static bool save_as(const Workspace *ws, const char *path, bool replace)
 bool workspace_save(Workspace *ws)
 {
     if (!ws->dirty || !ws->path) return true;
-    if (!save_as(ws, ws->path, true)) return false;
+    if (!save_as(ws, ws->path, true, true)) return false;
+    /* A leftover journal is obsolete at this snapshot's sequence. The
+       first subsequent append atomically replaces it. */
+    ws->draft_log_bytes=0;
+    ws->draft_log_recovered=false;
     ws->dirty = false;
     return true;
 }
-bool workspace_export(const Workspace *ws, const char *path) { return save_as(ws, path, false); }
+bool workspace_export(const Workspace *ws, const char *path) { return save_as(ws, path, false, false); }
 
 Json *scene_add(Workspace *ws, const char *path)
 {

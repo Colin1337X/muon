@@ -60,12 +60,20 @@ typedef struct {
     const char *path;
     struct WorkspaceLock *lock;
     bool dirty;
+    char draft_epoch[65];
+    int draft_sequence;
+    size_t draft_log_bytes;
+    bool draft_log_recovered;
 } Workspace;
+
+enum { WORKSPACE_DRAFT_PATCH_LIMIT = 64 };
 
 bool workspace_open(Workspace *ws, const char *path, bool writable);
 bool workspace_lock(Workspace *ws);
 void workspace_close(Workspace *ws);
 bool workspace_save(Workspace *ws);
+bool workspace_append_draft(Workspace *ws, const Json *story, const char *name,
+                            const Json *checkpoint, const Json *change, bool flat_batch);
 bool workspace_export(const Workspace *ws, const char *path);
 /* Owns its top-level view. Referenced values remain owned by the workspace. */
 Json *workspace_snapshot(const Workspace *ws);

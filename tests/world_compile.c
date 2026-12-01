@@ -107,9 +107,55 @@ static bool task_plan_example(void)
     return ok;
 }
 
+static bool draft_disk_recovery(void)
+{
+    const char *path=NEUTRINO_WIR_TEST_SOURCE "/journal-test.workspace";
+    const char *log=NEUTRINO_WIR_TEST_SOURCE "/journal-test.workspace.nwc-journal";
+    Workspace ws={0};
+    bool ok=write_file(path,"{\"records\":[],\"config\":{}}",true) && workspace_open(&ws,path,true);
+    if (!ok) return false;
+    Json *story=story_add(&ws,"Journal fixture",nullptr);
+    char id[96];
+    snprintf(id,sizeof id,"%s",js(story,"id"));
+    Json *draft=cJSON_Parse("{\"version\":2,\"origin\":\"0000000000000001\","
+        "\"wirBase\":{\"version\":1,\"entities\":[{\"ref\":\"hall\",\"type\":\"room\","
+        "\"name\":\"Hall\",\"description\":\"Old.\"}]},\"patches\":[],\"journal\":[]}");
+    put(story,"bootstrapDraft",draft);
+    memset(ws.draft_epoch,'a',sizeof ws.draft_epoch-1);
+    ws.dirty=true;
+    ok=workspace_save(&ws);
+    Json *edit=cJSON_Parse("{\"op\":\"set\",\"ref\":\"hall\",\"field\":\"description\",\"value\":\"New.\"}");
+    if (!cJSON_AddItemToArray(at(draft,"patches"),edit) ||
+        !cJSON_AddItemToArray(at(draft,"journal"),cJSON_Parse("{\"operation\":\"edit\"}"))) abort();
+    ok=ok && workspace_append_draft(&ws,story,"",draft,edit,false);
+    workspace_close(&ws);
+    char *intact=ok ? read_file(log) : nullptr;
+    Text damaged={0};
+    if (intact) append(&damaged,intact);
+    append(&damaged,"truncated frame");
+    ok=intact && write_file(log,str(&damaged),true) && workspace_open(&ws,path,true);
+    free(intact); release(&damaged);
+    if (!ok) return false;
+    story=story_find(&ws,id);
+    draft=at(story,"bootstrapDraft");
+    Json *portable=workspace_snapshot(&ws);
+    ok=ws.draft_log_recovered && ws.draft_sequence==1 &&
+        cJSON_GetArraySize(at(draft,"patches"))==1 && !at(portable,"nwcJournal");
+    cJSON_Delete(portable);
+    ws.dirty=true;
+    ok=ok && workspace_save(&ws);
+    workspace_close(&ws);
+    if (!ok || !workspace_open(&ws,path,false)) return false;
+    draft=at(story_find(&ws,id),"bootstrapDraft");
+    ok=!ws.draft_log_recovered && !ws.draft_log_bytes &&
+        cJSON_GetArraySize(at(draft,"patches"))==1;
+    workspace_close(&ws);
+    return ok;
+}
+
 int world_compiler_test(void)
 {
-    int failures=!catalog_example()+!source_directory_example()+!task_plan_example();
+    int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

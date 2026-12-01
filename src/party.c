@@ -689,18 +689,44 @@ static void restore_draft(App *a)
     p->draft_stale=strcmp(origin,current)!=0;
     p->draft_base=party_revision(a->story);
     p->draft_state=target_met(p) ? DRAFT_IDLE : DRAFT_PAUSED;
+    if (a->ws.draft_log_recovered && !p->draft_issue.len)
+        append(&p->draft_issue,"Recovered the workspace draft journal through its last intact record.");
 }
 
-static void checkpoint_flat_draft(Json *checkpoint, const Json *draft)
+static Json *flat_batch_delta(const Json *saved, const Json *draft)
+{
+    if (!cJSON_IsObject(saved)) return nullptr;
+    Json *delta=cJSON_CreateObject();
+    for (size_t group=0;group<sizeof draft_groups/sizeof *draft_groups;++group) {
+        const char *key=draft_groups[group];
+        const Json *old=at(saved,key), *current=at(draft,key);
+        if (!cJSON_IsArray(old) || !cJSON_IsArray(current) ||
+            cJSON_GetArraySize(old)>cJSON_GetArraySize(current)) {
+            cJSON_Delete(delta); return nullptr;
+        }
+        const Json *entry=current->child, *previous;
+        cJSON_ArrayForEach(previous,old) {
+            if (group==2 && !cJSON_Compare(previous,entry,true)) {
+                cJSON_Delete(delta); return nullptr;
+            }
+            entry=entry->next;
+        }
+        Json *list=cJSON_AddArrayToObject(delta,key);
+        for (;entry;entry=entry->next)
+            if (!cJSON_AddItemReferenceToArray(list,(Json *)entry)) abort();
+    }
+    return delta;
+}
+
+static void checkpoint_flat_draft(Json *checkpoint, const Json *draft, bool append_links)
 {
     Json *saved=at(checkpoint,"draft");
-    const char *const append_only[]={"rooms","characters"};
     if (!cJSON_IsObject(saved)) {
         put(checkpoint,"draft",cJSON_Duplicate(draft,true));
         return;
     }
-    for (size_t i=0;i<sizeof append_only/sizeof *append_only;++i) {
-        const char *key=append_only[i];
+    for (size_t i=0;i<(append_links ? 3u : 2u);++i) {
+        const char *key=draft_groups[i];
         const Json *entries=at(draft,key);
         Json *persisted=at(saved,key);
         const int count=cJSON_GetArraySize(persisted);
@@ -713,7 +739,7 @@ static void checkpoint_flat_draft(Json *checkpoint, const Json *draft)
             if (!cJSON_AddItemToArray(persisted,cJSON_Duplicate(entry,true))) abort();
     }
     /* Link normalization can remove an earlier edge on a rebase. */
-    put(saved,"links",cJSON_Duplicate(at(draft,"links"),true));
+    if (!append_links) put(saved,"links",cJSON_Duplicate(at(draft,"links"),true));
 }
 
 static void checkpoint_edit(App *a, const Json *edit)
@@ -733,6 +759,7 @@ static void checkpoint_edit(App *a, const Json *edit)
     } else {
         Json *checkpoint=at(owner,key);
         if (!cJSON_IsObject(checkpoint)) put(owner,key,checkpoint=cJSON_CreateObject());
+        const int previous_batches=number(checkpoint,"batches");
         integer(checkpoint,"version",2);
         set(checkpoint,"origin",p->draft_origin);
         set(checkpoint,"premise",str(&p->premise));
@@ -751,24 +778,48 @@ static void checkpoint_edit(App *a, const Json *edit)
         if (p->draft_tasks) put(checkpoint,"tasks",cJSON_Duplicate(p->draft_tasks,true));
         else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"tasks");
         const Json *wir=at(p->draft,"wir");
+        bool appended=false;
+        const bool standalone=a->ws.path && a->ws.lock && !a->session.linked && !a->session.serving;
+        Json *delta=nullptr;
+        if (p->draft && standalone && !*a->ws.draft_epoch) {
+            Text epoch={0};
+            if (credential_token(&epoch) && epoch.len==sizeof a->ws.draft_epoch-1)
+                memcpy(a->ws.draft_epoch,epoch.data,sizeof a->ws.draft_epoch);
+            release(&epoch);
+            a->ws.dirty=true;
+        }
         if (wir) {
             Json *patches=at(checkpoint,"patches");
-            if (!at(checkpoint,"wirBase") || (edit && cJSON_GetArraySize(patches)>=64)) {
+            if (!at(checkpoint,"wirBase") || (edit && cJSON_GetArraySize(patches)>=WORKSPACE_DRAFT_PATCH_LIMIT)) {
                 put(checkpoint,"wirBase",cJSON_Duplicate(wir,true));
                 cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"patches");
                 cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"draft");
             } else if (edit) {
                 if (!patches) patches=cJSON_AddArrayToObject(checkpoint,"patches");
                 if (!cJSON_AddItemToArray(patches,cJSON_Duplicate(edit,true))) abort();
+                appended=true;
             }
-        } else if (p->draft) checkpoint_flat_draft(checkpoint,p->draft);
+        } else if (p->draft) {
+            if (standalone && !a->ws.dirty && previous_batches>0 &&
+                p->draft_batches==(size_t)previous_batches+1)
+                delta=flat_batch_delta(at(checkpoint,"draft"),p->draft);
+            checkpoint_flat_draft(checkpoint,p->draft,delta!=nullptr);
+        }
         else {
             cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"draft");
             cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"wirBase");
             cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"patches");
         }
-        if (p->draft_journal) put(checkpoint,"journal",cJSON_Duplicate(p->draft_journal,true));
+        Json *history=at(checkpoint,"journal");
+        if ((appended || delta) && cJSON_IsArray(history) && p->draft_journal && p->draft_journal->child &&
+            cJSON_GetArraySize(history)==cJSON_GetArraySize(p->draft_journal)-1) {
+            if (!cJSON_AddItemToArray(history,cJSON_Duplicate(p->draft_journal->child->prev,true))) abort();
+        } else if (p->draft_journal) put(checkpoint,"journal",cJSON_Duplicate(p->draft_journal,true));
         else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"journal");
+        const bool logged=(appended || delta) && standalone &&
+            workspace_append_draft(&a->ws,a->story,p->draft_name,checkpoint,delta ? delta : edit,delta!=nullptr);
+        cJSON_Delete(delta);
+        if (logged) return;
     }
     a->ws.dirty=true;
 }
@@ -2412,6 +2463,7 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
     bool valid=cJSON_IsObject(output) && output->child && !output->child->next;
     Json *op=cJSON_CreateObject(), *edits=cJSON_AddArrayToObject(op,"edits");
     const int previous=number(task,"completed");
+    const int prior_retry=number(task,"retry");
     set(op,"op","batch"); integer(op,"task",worker->task); integer(op,"amount",worker->count);
     if (valid && source) valid=source_task_edits(at(p->draft,"wir"),worker,task,output,edits);
     else if (valid) {
@@ -2432,20 +2484,19 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
     const bool parsed=valid;
     if (valid) {
         integer(task,"completed",previous+worker->count);
+        const int batch=worker->output.len<2400 && worker->count<10 ? worker->count+2 : worker->count;
+        integer(task,"batch",batch);
+        integer(task,"retry",0);
+        cJSON_DeleteItemFromObjectCaseSensitive(task,"feedback");
         ++p->draft_batches;
         valid=apply_draft_edit(a,op,"generate task batch");
-        if (valid) {
-            const int batch=worker->output.len<2400 && worker->count<10 ? worker->count+2 : worker->count;
-            integer(task,"batch",batch);
-            integer(task,"retry",0);
-            cJSON_DeleteItemFromObjectCaseSensitive(task,"feedback");
-        } else {
+        if (!valid) {
             integer(task,"completed",previous);
             --p->draft_batches;
         }
     }
     if (!valid) {
-        const int retry=number(task,"retry")+1;
+        const int retry=prior_retry+1;
         integer(task,"retry",retry);
         integer(task,"batch",worker->count>1 ? worker->count/2 : 1);
         const char *feedback=parsed ? str(&a->status) : worker->error.len ?
@@ -2462,7 +2513,7 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
 static bool tick_generation_tasks(App *a, PartyRevision revision, bool available)
 {
     PhaseMenu *p=&a->phase;
-    bool changed=false;
+    bool changed=false, checkpoint_needed=false;
     if (!same_revision(p->draft_base,revision) && (p->task_run || draft_workers_active(p))) {
         if (p->task_run || !p->draft_stale) {
             p->task_run=false;
@@ -2495,7 +2546,7 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
             integer(task,"lastPromptTokens",metrics.prompt_tokens);
             integer(task,"lastCompletionTokens",metrics.completion_tokens);
             p->task_reported_tokens+=(double)metrics.prompt_tokens+metrics.completion_tokens;
-            commit_generation_task(a,next);
+            if (!commit_generation_task(a,next)) checkpoint_needed=true;
         }
         else if (!available) p->task_run=false;
         release(&next->output); release(&next->thinking); release(&next->error);
@@ -2515,6 +2566,7 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
             if (slot>=p->task_workers) break;
             start_generation_task(a,&p->draft_workers[slot],task,id);
             changed=true;
+            checkpoint_needed=true;
         }
         if (!draft_workers_active(p)) {
             p->task_run=false;
@@ -2527,7 +2579,7 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
         }
     }
     if (changed && p->draft_tasks) {
-        checkpoint_draft(a);
+        if (checkpoint_needed) checkpoint_draft(a);
         if (a->view_panel && !strcmp(a->info_title,"World generation tasks")) show_generation_tasks(a);
         else refresh_bootstrap(a);
     }
