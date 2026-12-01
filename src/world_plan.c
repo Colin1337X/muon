@@ -38,6 +38,8 @@ bool wir_task_scope(const char *parent, const char *type, int count)
     if (!strcmp(type,"layout")) return count==1 && !strcmp(parent,"room");
     if (!strcmp(type,"private-knowledge"))
         return !strcmp(parent,"character") || !strcmp(parent,"npc");
+    if (!strcmp(type,"objective"))
+        return count==1 && (!strcmp(parent,"character") || !strcmp(parent,"npc") || !strcmp(parent,"organization"));
     return wir_child_type(parent,type);
 }
 
@@ -45,6 +47,7 @@ const char *wir_setup_task_group(const char *type)
 {
     if (!strcmp(type,"layout")) return "physical";
     if (!strcmp(type,"private-knowledge")) return "knowledge";
+    if (!strcmp(type,"objective")) return "entities";
     return nullptr;
 }
 
@@ -61,6 +64,9 @@ const char *wir_setup_task_schema(const char *type)
         return "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"belief\",\"memory\","
             "\"hearsay\",\"observed\",\"assumption\"]},\"text\":{\"type\":\"string\"}},"
             "\"required\":[\"kind\",\"text\"],\"additionalProperties\":false}";
+    if (!strcmp(type,"objective"))
+        return "{\"type\":\"object\",\"properties\":{\"objective\":{\"type\":\"string\"}},"
+            "\"required\":[\"objective\"],\"additionalProperties\":false}";
     return nullptr;
 }
 #undef COORDINATES
@@ -123,12 +129,18 @@ static bool setup_geometry(Json *record, const Json *document, const Json *room,
     return true;
 }
 
-Json *wir_setup_task_record(const Json *document, const char *type, const char *parent,
-                            const char *ref, const Json *entry)
+Json *wir_setup_task_value(const Json *document, const char *type, const char *parent,
+                           const char *ref, const Json *entry)
 {
     const Json *scope=wir_find(document,"entities",parent);
     if (!scope || !cJSON_IsObject(entry) || !wir_setup_task_group(type) ||
         !wir_task_scope(js(scope,"type"),type,1)) return nullptr;
+    if (!strcmp(type,"objective")) {
+        const char *objective=js(entry,"objective");
+        if (cJSON_GetArraySize(entry)!=1 || !*objective || strlen(objective)>600 || at(scope,"objective") ||
+            cJSON_IsTrue(at(scope,"external")) || wir_locked(scope,"objective")) return nullptr;
+        return cJSON_CreateString(objective);
+    }
     Json *record=cJSON_CreateObject();
     if (!record || !cJSON_AddStringToObject(record,"ref",ref)) goto invalid;
     if (!strcmp(type,"layout")) {

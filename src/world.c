@@ -1360,10 +1360,12 @@ void world_character_messages(const Preview *p, Json *messages)
         else format(&rules,"\nShared with you: %s",fact);
     }
     if (!p->autopilot_planning) {
-        Text local={0};
-        world_character_room(p->story,p->parent,speaker,&local);
-        if (local.len) format(&rules,"\nYour current room: %s.",str(&local));
-        release(&local);
+        Json *local=world_state(p->story,p->parent);
+        const Json *npc=named(at(local,"npc"),speaker), *member=named(at(local,"party"),speaker);
+        const char *room=member ? actor_room(local,speaker) : js(npc,"room");
+        if (*room) format(&rules,"\nYour current room: %s.",room);
+        if (!member && *js(npc,"objective")) format(&rules,"\nYour initial objective: %s",js(npc,"objective"));
+        cJSON_Delete(local);
     }
     character_message(messages, "system", str(&rules));
     release(&rules);

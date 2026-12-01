@@ -406,10 +406,13 @@ static bool plan_actor(App *a, const Json *next)
     world_character_messages(&context,messages);
     Text visible = {0};
     world_actor_context(a->story,head,str(&context.speaker),&visible);
-    format(&visible,"\nPrivate objective: %s\n%s\nChoose one intent only. Return JSON with two string fields "
+    format(&visible,"\nPrivate objective: %s\n%s\nChoose one intent only. Return JSON with string fields "
         "action and target. Allowed actions: wait (empty target), move (connected room), take (nearby item), "
-        "drop (carried item), say (spoken words). Use only visible local information and existing names. "
-        "Output shape: {\"action\":\"wait\",\"target\":\"\"}. For a move, the target is exactly the name listed under Exits. ",
+        "drop (carried item), give (carried item), say (spoken words). For give, target is the exact item name and "
+        "recipient is the exact name of another party member in the same room. Example give intent: "
+        "{\"action\":\"give\",\"target\":\"Example Item\",\"recipient\":\"Example Character\"}. "
+        "For any other action omit recipient. For a move, target is a name listed under Exits. "
+        "Use only visible local information and existing names. Example wait intent: {\"action\":\"wait\",\"target\":\"\"}. ",
         js(settings,"objective"),guidance[preset]);
     const bool can_approach=!strcmp(js(a->story,"bootstrapExpansion"),"on-approach") && !p->draft;
     if (can_approach)
@@ -417,7 +420,7 @@ static bool plan_actor(App *a, const Json *next)
             "named in the objective. It requests a reviewable local expansion without moving the character. ");
     append(&visible,"Return only the object, without commentary.");
     message(messages,"user",str(&visible));
-    Inference *job=app_inference(a,can_approach ? "narrator-bootstrap" : "narrator",messages);
+    Inference *job=app_inference(a,"narrator-bootstrap",messages);
     if (job) {
         p->plans[p->wave_size++]=(PartyPlan){.job=job,.actor=id,.profile_revision=number(settings,"revision")};
         p->selected=id;
@@ -589,7 +592,7 @@ static void bootstrap_menu(App *a)
             if (!at(p->draft,"wir")) option(a,"Extend this draft","/bootstrap extend",false);
             if (at(p->draft,"wir")) {
                 option(a,"Inspect draft entities","/bootstrap inspect ",true);
-                option(a,"Review a room layout or character knowledge","/bootstrap setup ",true);
+                option(a,"Review a layout, objective or private knowledge","/bootstrap setup ",true);
                 option(a,"Rename draft entity by reference","/bootstrap rename ",true);
                 option(a,"Edit draft description","/bootstrap edit ",true);
                 option(a,"Lock draft properties","/bootstrap lock ",true);
@@ -1188,6 +1191,10 @@ static void review_draft_setup(App *a, const char *ref)
     format(&a->info,"Draft setup for %s [%s]\n",js(scope,"name"),js(scope,"ref"));
     const Json *entry;
     bool shown=false;
+    if (*js(scope,"objective")) {
+        format(&a->info,"Objective: %s\n",js(scope,"objective"));
+        shown=true;
+    }
     cJSON_ArrayForEach(entry,at(document,"physical")) {
         if (!same_name(js(entry,"room"),ref)) continue;
         char *record=cJSON_PrintUnformatted(entry);
@@ -1203,7 +1210,7 @@ static void review_draft_setup(App *a, const char *ref)
             fact ? js(fact,"quote") : js(entry,"text"));
         shown=true;
     }
-    if (!shown) append(&a->info,"No draft layout or private knowledge for this reference.\n");
+    if (!shown) append(&a->info,"No draft layout, objective or private knowledge for this reference.\n");
     app_status(a,"Review the proposed setup. It will take effect on acceptance.");
 }
 
@@ -1632,7 +1639,8 @@ static void start_task_plan(App *a, const Json *parent)
         "Follow location hierarchy: world, region, settlement, district, building, floor, room. "
         "Character, npc and object require a room. Catalog types: organization, history, currency, market, price, "
         "environment, relationship and rule. A price belongs under a market. A room can have one layout task "
-        "and characters or NPCs can have private-knowledge tasks when requested. Do not start executing the tasks. "
+        "and characters or NPCs can have private-knowledge tasks when requested. Characters, NPCs and "
+        "organizations can have one objective task. Do not start executing the tasks. "
         "Use the bare scope reference for parent. Omit the scope type and name from the reference. Task numbers start at one.");
     Text details={0};
     format(&details,"Premise: %s\nScope reference: %s\nScope type: %s\nScope name: %s\nDescription: %s\nRequirements: %s",
@@ -2584,10 +2592,13 @@ bool phase_manual_allowed(App *a)
 
 static bool commit_intent(App *a, const PartyPlan *plan, const Json *intent)
 {
-    const char *const keys[]={"action","target"};
-    if (!fields(intent,keys,2) || !cJSON_IsString(at(intent,"action")) || !cJSON_IsString(at(intent,"target"))) return false;
     const char *act=js(intent,"action"), *target=js(intent,"target");
-    if (strlen(target)>600) return false;
+    const bool give=!strcmp(act,"give");
+    const char *const keys[]={"action","target","recipient"};
+    const char *recipient=js(intent,"recipient");
+    if (!fields(intent,keys,give ? 3 : 2) || !cJSON_IsString(at(intent,"action")) ||
+        !cJSON_IsString(at(intent,"target")) || strlen(target)>600 ||
+        (give && (!cJSON_IsString(at(intent,"recipient")) || !wir_runtime_name(recipient)))) return false;
     PhaseMenu *p=&a->phase;
     const int head=number(a->story,"head");
     Json *party=world_party(a->story,head), *member=member_by_id(party,plan->actor), *op=cJSON_CreateObject();
@@ -2601,12 +2612,14 @@ static bool commit_intent(App *a, const PartyPlan *plan, const Json *intent)
         }
         if (!strcmp(act,"move")) allowed=world_edit(a->story,head,op);
         if (!strcmp(act,"say")) { set(op,"description",target); allowed=world_edit(a->story,head,op); }
-        if (!strcmp(act,"take") || !strcmp(act,"drop")) allowed=world_inventory_tool(a->story,head,op);
+        if (give) set(op,"target",recipient);
+        if (give || !strcmp(act,"take") || !strcmp(act,"drop")) allowed=world_inventory_tool(a->story,head,op);
     }
     if (allowed) {
         Text text={0};
         if (!strcmp(act,"say")) format(&text,"“%s”",target);
         else if (!strcmp(act,"wait")) format(&text,"%s waits.",js(member,"name"));
+        else if (give) format(&text,"%s gives %s to %s.",js(member,"name"),target,recipient);
         else format(&text,"%s %s %s.",js(member,"name"),!strcmp(act,"move") ? "moves to" :
                !strcmp(act,"take") ? "takes" : "drops",target);
         int id=story_push(&a->ws,a->story,head,"assistant",str(&text));
@@ -2894,6 +2907,14 @@ static void setup_task_prompt(const PhaseMenu *p, const WirCatalog *draft, const
         append(&details,"\nExample JSON format, with illustrative dimensions: {\"entries\":[{\"size\":[6,5,3],\"objects\":[");
         if (example) format(&details,"{\"ref\":\"%s\",\"min\":[1,1,0],\"max\":[2,1.5,0.8]}",js(example,"ref"));
         append(&details,"]}]}");
+    } else if (!strcmp(type,"objective")) {
+        message(messages,"system","Return only JSON with an entries array containing one objective. "
+            "Use the target's own interests, role and local circumstances to propose one distinctive initial goal. "
+            "The goal can express an obligation, an unresolved problem or a personal interest. Leave its outcome "
+            "open and ground it in the supplied facts. Return one field objective, a sentence up to 600 bytes. "
+            "Example: {\"entries\":[{\"objective\":\"Recover the damaged catalog before the reading room reopens.\"}]}");
+        const Json *parent=wir_catalog_entity(draft,js(scope,"parent"));
+        if (parent) format(&details,"\nParent scope: %s. %s",js(parent,"name"),js(parent,"description"));
     } else {
         message(messages,"system","Construct initial private knowledge for the one named fictional character. "
             "Ground it in their background and premises. Use a personal recollection or plausible local awareness. "
@@ -2928,6 +2949,11 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
     if (count>batch) count=batch;
     if (count>count_limit) count=count_limit;
     if (wir_setup_task_group(type)) {
+        if (!strcmp(type,"objective") && (at(scope,"objective") || wir_locked(scope,"objective") ||
+            cJSON_IsTrue(at(scope,"external")))) {
+            set(task,"error","Choose a new, unlocked draft entity without an existing objective.");
+            return false;
+        }
         setup_task_prompt(p,draft,scope,task,count,messages);
         worker->count=count;
         worker->source_bytes=0;
@@ -3165,10 +3191,13 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
             char ref[45];
             snprintf(ref,sizeof ref,"task-%d-%d",worker->task,++ordinal);
             if (setup_group) {
-                Json *node=wir_setup_task_record(at(p->draft,"wir"),type,js(task,"parent"),ref,entry);
+                Json *node=wir_setup_task_value(at(p->draft,"wir"),type,js(task,"parent"),ref,entry);
                 Json *add=cJSON_CreateObject();
-                if (!node || !add || !cJSON_AddStringToObject(add,"op","add") ||
+                const bool objective=!strcmp(type,"objective");
+                if (!node || !add || !cJSON_AddStringToObject(add,"op",objective ? "set" : "add") ||
                     !cJSON_AddStringToObject(add,"group",setup_group) ||
+                    (objective && (!cJSON_AddStringToObject(add,"field","objective") ||
+                                   !cJSON_AddStringToObject(add,"ref",js(task,"parent")))) ||
                     !cJSON_AddItemToArray(edits,add)) {
                     cJSON_Delete(node); cJSON_Delete(add); valid=false; break;
                 }
@@ -3235,7 +3264,8 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
             "Return facts with quotes that occur verbatim in the current source chunk." :
             setup_group && !strcmp(type,"layout") ?
             "Return one layout with positive metre dimensions and only unique existing objects within those bounds. A room can have only one layout." :
-            setup_group ? "Return the requested number of private knowledge entries containing only kind and text." :
+            !strcmp(type,"private-knowledge") ? "Return the requested number of private knowledge entries containing only kind and text." :
+            !strcmp(type,"objective") ? "Return a single, nonempty objective sentence for this draft entity." :
             "Return the requested number of well-formed entries.";
         set(task,"feedback",feedback);
         if (retry>=2) set(task,"error",feedback);

@@ -268,19 +268,27 @@ static bool generated_setup_example(void)
     Json *document=cJSON_Parse(fixture);
     Json *entry=cJSON_Parse("{\"size\":[8,6,4],\"objects\":[{\"ref\":\"desk\","
         "\"min\":[1,2,0],\"max\":[3,3,1]}]}");
-    Json *layout=wir_setup_task_record(document,"layout","hall","layout",entry);
+    Json *layout=wir_setup_task_value(document,"layout","hall","layout",entry);
     const Json *operation=cJSON_GetArrayItem(at(layout,"setup"),0);
     bool ok=layout && !strcmp(js(operation,"name"),"Desk") && !at(operation,"mass_kg");
     set(cJSON_GetArrayItem(at(entry,"objects"),0),"ref","unknown");
-    Json *bad=wir_setup_task_record(document,"layout","hall","bad",entry);
+    Json *bad=wir_setup_task_value(document,"layout","hall","bad",entry);
     ok=ok && !bad;
     cJSON_Delete(bad); cJSON_Delete(entry);
     entry=cJSON_Parse("{\"kind\":\"memory\",\"text\":\"The red bell is cracked.\"}");
-    Json *knowledge=wir_setup_task_record(document,"private-knowledge","lee","memory",entry);
+    Json *knowledge=wir_setup_task_value(document,"private-knowledge","lee","memory",entry);
     ok=ok && knowledge && !strcmp(js(knowledge,"recipient"),"lee") &&
         !strcmp(js(knowledge,"visibility"),"private");
     set(entry,"recipient","hall");
-    bad=wir_setup_task_record(document,"private-knowledge","lee","bad",entry);
+    bad=wir_setup_task_value(document,"private-knowledge","lee","bad",entry);
+    ok=ok && !bad;
+    cJSON_Delete(bad); cJSON_Delete(entry);
+    entry=cJSON_Parse("{\"objective\":\"Reopen the archive before the next tide.\"}");
+    Json *objective=wir_setup_task_value(document,"objective","lee","unused",entry);
+    Json *lee=wir_find(document,"entities","lee");
+    ok=ok && objective && cJSON_AddItemToObject(lee,"objective",objective);
+    if (at(lee,"objective")!=objective) cJSON_Delete(objective);
+    bad=wir_setup_task_value(document,"objective","lee","unused",entry);
     ok=ok && !bad;
     cJSON_Delete(bad); cJSON_Delete(entry);
     if (layout && knowledge) {
@@ -292,6 +300,9 @@ static bool generated_setup_example(void)
         ok=ok && events;
         if (events) {
             world_append_events(story,1,events);
+            const Json *profiles=at(story,"autopilot");
+            ok=ok && profiles && !strcmp(js(profiles->child,"objective"),
+                "Reopen the archive before the next tide.");
             Json *physical=simulation_state(story,1);
             const Json *room=cJSON_GetArrayItem(at(at(physical,"physics"),"rooms3d"),0);
             ok=ok && cJSON_GetArraySize(at(room,"objects"))==1 &&

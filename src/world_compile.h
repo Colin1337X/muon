@@ -39,8 +39,8 @@ Json *wir_task_plan(const Json *document, const Json *proposal, Text *error);
 bool wir_task_scope(const char *parent, const char *type, int count);
 const char *wir_setup_task_group(const char *type);
 const char *wir_setup_task_schema(const char *type);
-Json *wir_setup_task_record(const Json *document, const char *type, const char *parent,
-                            const char *ref, const Json *entry);
+Json *wir_setup_task_value(const Json *document, const char *type, const char *parent,
+                           const char *ref, const Json *entry);
 Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, bool setup,
                         int *room_task, Text *error);
 bool wir_task_dependencies_done(const Json *tasks, const Json *task);
