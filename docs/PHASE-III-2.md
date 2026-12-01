@@ -35,7 +35,7 @@ Checkpoint writes use the workspace's atomic save path. The checkpoint holds the
 | Area | Current state |
 | --- | --- |
 | Representation and identity | WIR 1, draft-local references, stable event IDs for new compiler output, branch-aware retrieval. General identity migration and canonical rename remain open. |
-| Generation | Flat multi-batch generation and a single hierarchical WIR proposal. Dependency-aware planning, parallel construction, task persistence, budgets and named presets remain open. |
+| Generation | Flat multi-batch generation and one hierarchical WIR proposal, with a single retry that includes validation feedback. Dependency-aware planning, parallel construction, task persistence, budgets and named presets remain open. |
 | Index and validation | Native exact reference, name and undirected-edge indices during validation. Inspect supports exact reference, name, type and immediate children with a 20-row limit. Persistent adjacency, alias and text search indices and model retrieval tools remain open. |
 | Persistence and editing | Named checkpoints, replay-free recovery, operation summaries, validated rebase, and draft rename. Incremental on-disk journal replay, compaction, fact locking and selective regeneration remain open. |
 | Sources | Inline structured text sources, exact quote validation and entity citations. File and document extraction, chunking, contradiction resolution and model-driven source ingestion remain open. |
