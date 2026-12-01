@@ -825,6 +825,11 @@ static bool player_action_example(void)
     Json *op=cJSON_Parse("{\"action\":\"place\",\"name\":\"Copper Key\",\"relation\":\"on\",\"target\":\"Writing Desk\"}");
     ok=ok && !world_place(story,1,"Copper Key","on","Remote Table") &&
         world_edit(story,1,op) && !world_place(story,1,"Writing Desk","under","Copper Key");
+    Json *compound=world_natural_placement(story,"I put the Copper Key on the Writing Desk and listen.");
+    Json *dialogue=world_natural_placement(story,"I ask Mara to put the Copper Key on the Writing Desk and listen.");
+    const int events=cJSON_GetArraySize(at(at(story,"world"),"events"));
+    ok=ok && compound && !dialogue && !strcmp(js(compound,"target"),"Writing Desk") &&
+        world_edit(story,1,compound) && cJSON_GetArraySize(at(at(story,"world"),"events"))==events;
     Json *active=world_wir(story,1), *sibling=world_wir(story,2);
     const Json *item;
     cJSON_ArrayForEach(item,at(active,"entities")) if (!strcmp(js(item,"name"),"Copper Key")) break;
@@ -832,6 +837,7 @@ static bool player_action_example(void)
     cJSON_ArrayForEach(item,at(sibling,"entities")) if (!strcmp(js(item,"name"),"Copper Key")) break;
     ok=ok && item && !*js(item,"target");
     cJSON_Delete(active); cJSON_Delete(sibling); cJSON_Delete(op); cJSON_Delete(story);
+    cJSON_Delete(compound); cJSON_Delete(dialogue);
     release(&command);
     return ok;
 }

@@ -527,7 +527,7 @@ static const Json *natural_name(const Json *items, const char *start, size_t len
     return natural_prefix(word,"the ") ? named(items,word+4) : nullptr;
 }
 
-bool world_natural_command(const Json *story, const char *line, Text *command)
+static bool natural_action(const Json *story, const char *line, Text *command, Json **placement_op)
 {
     static const struct { const char *phrase, *verb, *bucket; } actions[]={
         {"put on ","wear","item"}, {"take off ","remove","item"},
@@ -583,10 +583,18 @@ bool world_natural_command(const Json *story, const char *line, Text *command)
             }
         }
         if (item && !ambiguous) {
-            if (placement) format(command,"/place \"%s\" %s \"%s\"",js(item,"name"),relation,js(target,"name"));
-            else format(command,"/give %s | %s",js(item,"name"),js(target,"name"));
+            if (placement_op && placement) {
+                Json *op=cJSON_CreateObject();
+                if (op && cJSON_AddStringToObject(op,"neutrino_tool","world") &&
+                    cJSON_AddStringToObject(op,"action","place") && cJSON_AddStringToObject(op,"name",js(item,"name")) &&
+                    cJSON_AddStringToObject(op,"relation",relation) && cJSON_AddStringToObject(op,"target",js(target,"name")))
+                    *placement_op=op;
+                else cJSON_Delete(op);
+            } else if (command && placement)
+                format(command,"/place \"%s\" %s \"%s\"",js(item,"name"),relation,js(target,"name"));
+            else if (command) format(command,"/give %s | %s",js(item,"name"),js(target,"name"));
         }
-    } else {
+    } else if (command) {
         const Json *entity=natural_name(actions[index].bucket ? at(state,actions[index].bucket) : items,start,len);
         if (!actions[index].bucket && !entity) entity=natural_name(rooms,start,len);
         if (!actions[index].bucket && !entity) entity=natural_name(at(state,"party"),start,len);
@@ -594,7 +602,35 @@ bool world_natural_command(const Json *story, const char *line, Text *command)
         if (entity) format(command,"/%s %s",verb,js(entity,"name"));
     }
     cJSON_Delete(state);
-    return command->len!=0;
+    return placement_op ? *placement_op!=nullptr : command->len!=0;
+}
+
+bool world_natural_command(const Json *story, const char *line, Text *command)
+{
+    return natural_action(story,line,command,nullptr);
+}
+
+Json *world_natural_placement(const Json *story, const char *line)
+{
+    const char *action=line;
+    if (natural_prefix(action,"i ")) action+=2;
+    else if (natural_prefix(action,"please ")) action+=7;
+    if (!natural_prefix(action,"put ") && !natural_prefix(action,"place ") && !natural_prefix(action,"set "))
+        return nullptr;
+    size_t length=strlen(line);
+    while (length && isspace((unsigned char)line[length-1])) --length;
+    if (length && line[length-1]=='?') return nullptr;
+    bool quoted=false;
+    char prefix[193];
+    for (size_t i=0; i<length && i<sizeof prefix-1; ++i) {
+        if (line[i]=='"') quoted=!quoted;
+        if (quoted || line[i]!=' ' || !natural_prefix(line+i," and ") || !line[i+5]) continue;
+        memcpy(prefix,line,i);
+        prefix[i]=0;
+        Json *placement=nullptr;
+        if (natural_action(story,prefix,nullptr,&placement)) return placement;
+    }
+    return nullptr;
 }
 
 static Json *world_event(int head, const char *type, const char *name, const char *text,
@@ -1178,7 +1214,10 @@ static bool place_item(Json *story, int head, const Json *state, const char *act
         parent = named(at(state,"item"),next);
     }
     if (!valid) return false;
-    Json *event=world_event(head,"placement",js(item,"name"),room_target ? room : js(surface,"name"),room,actor);
+    const char *destination=room_target ? room : js(surface,"name");
+    if (!held_by(item,actor) && equal_name(js(item,"target"),destination) &&
+        !strcmp(js(item,"relation"),relation) && cJSON_IsTrue(at(item,"targetIsRoom"))==room_target) return true;
+    Json *event=world_event(head,"placement",js(item,"name"),destination,room,actor);
     valid=cJSON_AddStringToObject(event,"relation",relation) &&
         cJSON_AddBoolToObject(event,"targetIsRoom",room_target) &&
         cJSON_AddItemToArray(array(world_object(story),"events"),event);

@@ -605,6 +605,13 @@ static void messages_add(Json *messages, const char *role, const char *text)
     set(entry, "content", text);
     cJSON_AddItemToArray(messages, entry);
 }
+static void player_placement_result(const Json *placement, Text *out)
+{
+    format(out,"Player placement %s: %s %s %s.\n",
+           cJSON_IsTrue(at(placement,"accepted")) ? "saved" : "rejected",
+           js(placement,"name"),js(placement,"relation"),js(placement,"target"));
+}
+
 static void messages_for_story(App *a, Json *messages)
 {
     Preview *p = &a->preview;
@@ -646,6 +653,13 @@ static void messages_for_story(App *a, Json *messages)
     if (p->objective.len) format(&system, "\nPlayer direction: %s", str(&p->objective));
     if (*js(p->story, "authorNote")) format(&system, "\nAuthor's note: %s", js(p->story, "authorNote"));
     if (p->messages_context.len) format(&system, "\n\nStory sources:\n%s", str(&p->messages_context));
+    const Json *placement=at(story_pick(p->story,p->parent),"playerPlacement");
+    if (placement) {
+        append(&system,"\n\n");
+        player_placement_result(placement,&system);
+        append(&system,"The placement clause has already been resolved. Start from its result, "
+                       "respond to the rest of the player's message, and do not retry the placement.\n");
+    }
     if (p->world_context.len)
         format(&system, "\n\nWorld state before the narrator's tool calls:\n%s", str(&p->world_context));
     Json *preset = at(p->story, "preset"), *prompt;
@@ -1063,6 +1077,8 @@ static void begin(App *a, Operation op, const char *objective, int parent, const
         if (!p->speaker.len) {
             remember_previous_reply(p);
             world_context(p->story, parent, &p->world_context);
+            const Json *placement=at(story_pick(p->story,parent),"playerPlacement");
+            if (placement) player_placement_result(placement,&p->tool_results);
         }
         if (p->world_context.len > 32000) {
             status(a, "World context exceeds the size limit for this request.");
@@ -2298,6 +2314,13 @@ static void roleplay_action(App *a, const char *message, const char *addressed)
         world_actor_reference(a->story,parent,addressed,&identity);
         if (identity.len) set(node,"addressedId",str(&identity));
         release(&identity);
+    } else {
+        Json *placement=world_natural_placement(a->story,message);
+        if (placement) {
+            const bool placed=world_edit(a->story,id,placement);
+            put(placement,"accepted",cJSON_CreateBool(placed));
+            put(node,"playerPlacement",placement);
+        }
     }
     close_panel(a);
     a->scroll = INT_MAX;

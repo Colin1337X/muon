@@ -322,6 +322,7 @@ bool world_character_tool(Json *story, int head, const Json *args);
 void world_active_character(const Json *story, int head, Text *out);
 bool world_item_available(const Json *story, const char *name);
 bool world_natural_command(const Json *story, const char *line, Text *command);
+Json *world_natural_placement(const Json *story, const char *line);
 bool world_edit(Json *story, int head, const Json *args);
 bool world_inspect(const Json *story, int head, const Json *args, Text *out);
 bool physics_run(const char *name, const Json *args, const Json *settings, Text *out);
