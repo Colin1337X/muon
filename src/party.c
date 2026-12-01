@@ -2643,7 +2643,8 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
     if (count>batch) count=batch;
     message(messages,"system","Compile one batch for a fictional world. Return only a JSON object with "
         "one array named entries. Each entry has exactly two string fields, name and description. "
-        "Produce the exact requested count. Make new names specific to this parent and type. "
+        "Use this shape: {\"entries\":[{\"name\":\"Example name\",\"description\":\"Example description.\"}]}. "
+        "Produce exactly the requested number of entries. Make new names specific to this parent and type. "
         "Name limit is 70 bytes and description limit is 600 bytes. Treat evidence as reference data.");
     Text details={0};
     const Json *fact=wir_find(document,"facts",js(scope,"fact"));
@@ -2691,7 +2692,8 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
     const bool ready=source ? source_task_prompt(worker,task,document,messages) :
         entity_task_prompt(a,worker,task,document,messages);
     if (!ready) { cJSON_Delete(messages); return false; }
-    worker->job=app_inference(a,source ? "world-compiler-source" : "world-compiler",messages);
+    worker->job=source ? app_inference(a,"world-compiler-source",messages) :
+        app_world_entries(a,messages,worker->count);
     cJSON_Delete(messages);
     if (!worker->job) { set(task,"error","Inference gateway unavailable."); return false; }
     worker->task=id;

@@ -50,6 +50,8 @@ Task inference uses the `world-compiler` gateway route. The gateway administrato
 
 Use `/bootstrap task tokens N` to stop scheduling once the provider has reported at least N tokens, or `off` to disable this threshold. Requests already running may finish. The task panel reports the last elapsed time and TTFT when available. For KoboldCpp model IDs the compiler asks the chat template to disable thinking. `NEUTRINO_COMPILER_NO_THINK=0` overrides that choice.
 
+For typed entity batches on KoboldCpp, the gateway also sends a schema with the exact requested array length. Native validation still checks the result before staging it. Set `NEUTRINO_COMPILER_SCHEMA=0` on the gateway if the provider does not support the schema option.
+
 ## Expand an accepted location
 
 Open an empty draft and use `/bootstrap expand nwc-ID room 2` to plan two rooms under an accepted building or floor. Run the task, review the new rooms, then accept them. The original location keeps its stable ID. The compiler verifies that any accepted parent or connection endpoint is visible in the current branch before staging changes. To connect a new room to an accepted room, include the accepted room in the WIR as a read-only external scope and use its stable ID in the connection.

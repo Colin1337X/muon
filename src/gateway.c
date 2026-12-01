@@ -39,6 +39,7 @@ typedef struct {
     Inference *job;
     Json *messages;
     Route route;
+    char compiler_schema[384];
     bool closing, provider_request, model_catalog;
 } Client;
 typedef struct {
@@ -355,6 +356,18 @@ static void parse_request(Client *c, const char *token, Gateway *gateway)
         !route_for(&gateway->provider,js(body, "model"), &c->route)) {
         http_error(c, 400, "Invalid Messages Or Unconfigured Model");
     } else {
+        const Json *entries=at(body,"neutrino_world_entries");
+        if (cJSON_IsNumber(entries) && entries->valueint>=1 && entries->valueint<=NEUTRINO_WORLD_BATCH_LIMIT &&
+            entries->valuedouble==entries->valueint && !strcmp(js(body,"model"),"world-compiler") &&
+            !strncmp(c->route.model,"koboldcpp/",10) && strcmp(env("NEUTRINO_COMPILER_SCHEMA","1"),"0")) {
+            const int count=entries->valueint;
+            snprintf(c->compiler_schema,sizeof c->compiler_schema,
+                "{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\",\"minItems\":%d,\"maxItems\":%d,"
+                "\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},"
+                "\"description\":{\"type\":\"string\"}},\"required\":[\"name\",\"description\"],\"additionalProperties\":false}}},"
+                "\"required\":[\"entries\"],\"additionalProperties\":false}",count,count);
+            c->route.options.json_schema=c->compiler_schema;
+        }
         Json *message;
         bool valid = true;
         cJSON_ArrayForEach(message, messages) {

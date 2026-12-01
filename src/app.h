@@ -269,6 +269,7 @@ const char *ui_story_name(const App *app);
 const char *ui_model(const App *app);
 const char *ui_endpoint(const App *app);
 Inference *app_inference(const App *app, const char *role, const Json *messages);
+Inference *app_world_entries(const App *app, const Json *messages, int count);
 void app_info(App *app, const char *title);
 void app_status(App *app, const char *message);
 

@@ -189,6 +189,10 @@ Inference *app_inference(const App *a, const char *role, const Json *messages)
     release(&route);
     return job;
 }
+Inference *app_world_entries(const App *a, const Json *messages, int count)
+{
+    return inference_world_entries(ui_endpoint(a),server_token(a),messages,count);
+}
 const char *ui_scene_name(const App *a) { return a->scene ? js(a->scene, "name") : "Scratchpad"; }
 const char *ui_story_name(const App *a) { return a->story ? js(a->story, "title") : "New roleplay"; }
 static const char *trim_left(const char *s)

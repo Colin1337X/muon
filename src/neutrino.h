@@ -130,9 +130,9 @@ int session_http(const char *url, const char *path, const char *password, const 
                  const Text *input, Text *output);
 Inference *session_request(const char *url, const char *path, const char *password, const char *admin,
                            const Json *settings);
-enum { NEUTRINO_GATEWAY_MESSAGE_LIMIT = 512 };
+enum { NEUTRINO_GATEWAY_MESSAGE_LIMIT = 512, NEUTRINO_WORLD_BATCH_LIMIT = 12 };
 typedef struct {
-    int slot, max_tokens, timeout_ms, reasoning_budget_tokens;
+    int slot, max_tokens, timeout_ms, reasoning_budget_tokens, world_entries;
     const char *json_schema;
     bool include_usage, disable_thinking;
 } RequestOptions;
@@ -144,6 +144,7 @@ typedef struct {
 } InferenceMetrics;
 Inference *inference_start(const char *endpoint, const char *key, const char *model,
                            const Json *messages);
+Inference *inference_world_entries(const char *endpoint, const char *key, const Json *messages, int count);
 Inference *inference_request(const char *endpoint, const char *key, const char *model,
                              const Json *messages, RequestOptions options);
 Inference *inference_web(const char *mode, const Json *messages);
