@@ -232,6 +232,99 @@ static bool canonical_rename_example(void)
     return ok;
 }
 
+static size_t json_allocations_left;
+
+static void *budgeted_json_alloc(size_t bytes)
+{
+    if (!json_allocations_left) return nullptr;
+    --json_allocations_left;
+    return malloc(bytes);
+}
+
+static bool allocation_recovery_example(void)
+{
+    cJSON_Hooks hooks={.malloc_fn=budgeted_json_alloc,.free_fn=free};
+    Text error={0};
+    Json *document=cJSON_Parse(fixture);
+    put(document,"knowledge",cJSON_Parse("[{\"ref\":\"note\",\"recipient\":\"lee\",\"fact\":\"layout\"}]"));
+    put(document,"physical",cJSON_Parse("[{\"ref\":\"geometry\",\"room\":\"hall\","
+        "\"min\":[0,0,0],\"max\":[6,6,6]}]"));
+    put(document,"start",cJSON_Parse("{\"minute\":540,\"location\":\"hall\",\"weather\":\"Mist\"}"));
+    Json *compiled=nullptr;
+    bool ok=true;
+    size_t limit=0;
+    for (;limit<1000 && !compiled;++limit) {
+        clear(&error);
+        json_allocations_left=limit;
+        cJSON_InitHooks(&hooks);
+        compiled=wir_compile(document,&error);
+        cJSON_InitHooks(nullptr);
+        ok=ok && (compiled || strstr(str(&error),"allocate")!=nullptr);
+    }
+    if (!ok || !compiled) {
+        fprintf(stderr,"World compilation fault recovery at allocation %zu: %s\n",limit,str(&error));
+        cJSON_Delete(compiled); cJSON_Delete(document); release(&error); return false;
+    }
+    put(compiled,"wir",document);
+    Json *snapshot=cJSON_Duplicate(compiled,true);
+    const char *replacement="A sheltered hall with windows.";
+    bool completed=false;
+    for (limit=0;limit<24 && !completed;++limit) {
+        clear(&error);
+        json_allocations_left=limit;
+        cJSON_InitHooks(&hooks);
+        completed=wir_update_description(compiled,"hall",replacement,&error);
+        cJSON_InitHooks(nullptr);
+        if (!completed) ok=ok && error.len && cJSON_Compare(compiled,snapshot,true);
+    }
+    ok=ok && completed && !strcmp(js(wir_find(document,"entities","hall"),"description"),replacement) &&
+        !strcmp(js(wir_find(compiled,"rooms","hall"),"description"),replacement);
+    cJSON_Delete(snapshot);
+    snapshot=cJSON_Duplicate(compiled,true);
+
+    Json *accepted=cJSON_Parse("{\"entities\":[]}");
+    WirCatalog *draft_index=wir_catalog_open(document), *accepted_index=wir_catalog_open(accepted);
+    Json *edits=cJSON_Parse("[{\"op\":\"add\",\"value\":{\"ref\":\"clerk\",\"type\":\"npc\","
+        "\"parent\":\"hall\",\"name\":\"Clerk\",\"description\":\"A clerk.\"}}]");
+    completed=false;
+    for (limit=0;limit<128 && !completed;++limit) {
+        clear(&error);
+        json_allocations_left=limit;
+        cJSON_InitHooks(&hooks);
+        completed=wir_append_generated_children(compiled,edits,draft_index,accepted_index,0,0,&error);
+        cJSON_InitHooks(nullptr);
+        if (!completed) ok=ok && error.len && cJSON_Compare(compiled,snapshot,true);
+    }
+    ok=ok && completed && wir_find(compiled,"npcs","clerk");
+    Json *proposed=cJSON_Parse("{\"tasks\":[{\"parent\":\"library\",\"type\":\"room\",\"count\":1},"
+        "{\"parent\":\"task-1-1\",\"type\":\"object\",\"count\":1,\"after\":[1]}]}");
+    Json *plan=nullptr, *source=nullptr;
+    for (limit=0;limit<128 && (!plan || !source);++limit) {
+        if (!plan) {
+            clear(&error);
+            json_allocations_left=limit;
+            cJSON_InitHooks(&hooks);
+            plan=wir_task_plan(document,proposed,&error);
+            cJSON_InitHooks(nullptr);
+            ok=ok && (plan || strstr(str(&error),"allocate")!=nullptr);
+        }
+        if (!source) {
+            clear(&error);
+            json_allocations_left=limit;
+            cJSON_InitHooks(&hooks);
+            source=wir_source_file_edit("p","plan.md","A source document.",&error);
+            cJSON_InitHooks(nullptr);
+            ok=ok && (source || strstr(str(&error),"allocate")!=nullptr);
+        }
+    }
+    ok=ok && cJSON_GetArraySize(plan)==2 && !strcmp(js(at(source,"value"),"text"),"A source document.");
+    if (!ok) fprintf(stderr,"World draft fault recovery: %s\n",str(&error));
+    wir_catalog_close(draft_index); wir_catalog_close(accepted_index);
+    cJSON_Delete(snapshot); cJSON_Delete(compiled); cJSON_Delete(accepted); cJSON_Delete(edits);
+    cJSON_Delete(proposed); cJSON_Delete(plan); cJSON_Delete(source); release(&error);
+    return ok;
+}
+
 static bool draft_disk_recovery(void)
 {
     const char *path=NEUTRINO_WIR_TEST_SOURCE "/journal-test.workspace";
@@ -281,7 +374,7 @@ static bool draft_disk_recovery(void)
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
-        !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example();
+        !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+!allocation_recovery_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

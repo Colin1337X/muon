@@ -99,7 +99,7 @@ Use workspace export for a self-contained copy of the current draft and story. F
 | Sources | Bounded text, Markdown and JSON imports, local directory selection, resumable chunk extraction, exact quote and byte-offset validation, source precedence, conflict review, and fact locks. Automatic contradiction resolution remains open. |
 | World features | Hierarchy, traversal, controllable parties and NPCs, starting inventories, world catalog and chronology, initialized bonds, and branch-aware expansion with an opt-in player or autopilot approach trigger. Inspect shows semantic and physical detail levels. Saved layouts can follow the active room. Automatic geometry generation, simultaneous active regions, and autonomous inventory and economy generation remain open. |
 | Simulation and knowledge | Validated room initialization, branch-local private, public, and narrator knowledge, per-character objectives, and explicit resolution of supported uncertainty markers. Lazy solver lifecycle and automatic generation of setup and grants remain open. |
-| Resource handling | Index allocation failures return validation errors. End-to-end allocator recovery and resumable resource ceilings remain open. |
+| Resource handling | Index and WIR builder allocation failures return validation errors. Native fault tests cover full WIR compilation, atomic description edits, incremental batch staging, task-plan validation, and source import. Workspace and application-wide allocator recovery remain open. |
 
 ## Verification and reproduction
 

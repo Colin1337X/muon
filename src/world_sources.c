@@ -48,10 +48,12 @@ Json *wir_source_file_edit(const char *ref, const char *name, const char *data, 
         cJSON_Delete(parsed);
         if (!valid) { append(error,"The source file must contain a JSON object or array."); return nullptr; }
     }
-    Json *op=cJSON_CreateObject(), *entry=cJSON_CreateObject();
-    set(op,"op","add"); set(op,"group","sources");
-    set(entry,"ref",ref); set(entry,"title",name); set(entry,"text",data); set(entry,"format",kind);
-    put(op,"value",entry);
+    Json *op=cJSON_CreateObject(), *entry=cJSON_AddObjectToObject(op,"value");
+    if (!entry || !cJSON_AddStringToObject(op,"op","add") || !cJSON_AddStringToObject(op,"group","sources") ||
+        !cJSON_AddStringToObject(entry,"ref",ref) || !cJSON_AddStringToObject(entry,"title",name) ||
+        !cJSON_AddStringToObject(entry,"text",data) || !cJSON_AddStringToObject(entry,"format",kind)) {
+        cJSON_Delete(op); append(error,"Could not allocate the source import."); return nullptr;
+    }
     return op;
 }
 
@@ -76,10 +78,13 @@ static bool add_directory_source(const char *path, const char *name, void *opaqu
     char ref[24];
     do snprintf(ref,sizeof ref,"source-%d",++dir->ordinal); while (wir_find(dir->document,"sources",ref));
     Json *op=wir_source_file_edit(ref,name,data,dir->error);
+    if (op && !cJSON_AddItemToArray(dir->operations,op)) {
+        cJSON_Delete(op); op=nullptr;
+        append(dir->error,"Could not allocate the source directory import.");
+    }
     if (op) {
         dir->bytes+=strlen(data);
         ++dir->count;
-        if (!cJSON_AddItemToArray(dir->operations,op)) abort();
     }
     free(data);
     return op!=nullptr;
@@ -88,8 +93,10 @@ static bool add_directory_source(const char *path, const char *name, void *opaqu
 Json *wir_source_directory_edit(const Json *document, const char *path, unsigned depth, Text *error)
 {
     Json *batch=cJSON_CreateObject();
-    set(batch,"op","batch");
     SourceDirectory imported={.document=document,.operations=cJSON_AddArrayToObject(batch,"edits"),.error=error};
+    if (!imported.operations || !cJSON_AddStringToObject(batch,"op","batch")) {
+        cJSON_Delete(batch); append(error,"Could not allocate the source directory import."); return nullptr;
+    }
     const Json *source;
     cJSON_ArrayForEach(source,at(document,"sources")) {
         imported.bytes+=strlen(js(source,"text"));

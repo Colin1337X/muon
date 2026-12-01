@@ -42,6 +42,7 @@ Json *wir_task_plan(const Json *document, const Json *proposal, Text *error)
     unsigned char *seen=calloc((size_t)total+1,1);
     if (!seen) { append(error,"Could not allocate the dependency index."); return nullptr; }
     Json *tasks=cJSON_CreateArray();
+    if (!tasks) { append(error,"Could not allocate the world task plan."); goto invalid; }
     const Json *entry;
     int id=0;
     cJSON_ArrayForEach(entry,entries) {
@@ -74,7 +75,10 @@ Json *wir_task_plan(const Json *document, const Json *proposal, Text *error)
             goto invalid;
         }
         cJSON_ArrayForEach(field,after) seen[field->valueint]=0;
-        if (!cJSON_AddItemToArray(tasks,cJSON_Duplicate(entry,true))) abort();
+        Json *copy=cJSON_Duplicate(entry,true);
+        if (!copy || !cJSON_AddItemToArray(tasks,copy)) {
+            cJSON_Delete(copy); append(error,"Could not allocate the world task plan."); goto invalid;
+        }
     }
     free(seen);
     return tasks;
