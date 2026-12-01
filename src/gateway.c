@@ -83,6 +83,19 @@ static bool route_for(const Provider *provider, const char *name, Route *route)
         if (slots) route->options.reasoning_budget_tokens = 256;
         return *route->model != 0;
     }
+    if (!strcmp(name, "world-compiler") || !strcmp(name,"world-compiler-source")) {
+        const char *endpoint=env("NEUTRINO_COMPILER_ENDPOINT","");
+        route->model=env("NEUTRINO_COMPILER_MODEL",route->model);
+        route->options.max_tokens=!strcmp(name,"world-compiler-source") ? 1600 : 3072;
+        route->options.disable_thinking=!strcmp(env("NEUTRINO_COMPILER_NO_THINK",
+            strncmp(route->model,"koboldcpp/",10) ? "" : "1"),"1");
+        if (*endpoint && strcmp(endpoint,base)) {
+            route->endpoint=endpoint;
+            route->key=env("NEUTRINO_COMPILER_KEY","");
+            route->options.slot=-1;
+        } else if (slots) route->options.reasoning_budget_tokens=256;
+        return *route->model != 0;
+    }
     if (!strcmp(name, "narrator-acoustic") ||
         (!strncmp(name, "narrator-acoustic/", 18) && !strcmp(name + 18, route->model))) {
         if (slots) {

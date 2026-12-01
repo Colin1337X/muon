@@ -448,6 +448,80 @@ static void log_stat(Json *story, int head, const Json *op)
     if (events < INT_MAX) integer(copy, "simSequence", events + 1);
     cJSON_AddItemToArray(log, copy);
 }
+
+static bool bootstrap_physics_tool(const char *name)
+{
+    static const char *const supported[]={"scene_place","scene_material","scene_air","scene_surface",
+        "scene_medium","scene_sensor","scene_runoff","scene_body","scene_constraint"};
+    for (size_t i=0;i<sizeof supported/sizeof *supported;++i)
+        if (!strcmp(name,supported[i])) return true;
+    return false;
+}
+
+Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts, Text *error)
+{
+    Json *state=simulation_state(story,head), *ops=cJSON_CreateArray();
+    Json *settings=at(state,"physics");
+    char active[65];
+    snprintf(active,sizeof active,"%s",js(settings,"active3d"));
+    const bool restore=*active || at(settings,"room3d");
+    const Json *layout;
+    unsigned resolved=0;
+    cJSON_ArrayForEach(layout,layouts) {
+        const char *name=js(layout,"name");
+        const Json *known;
+        cJSON_ArrayForEach(known,at(settings,"rooms3d")) if (!strcmp(name,js(known,"name"))) break;
+        if (known) {
+            format(error,"Physical layout already exists for %s.",name); goto invalid;
+        }
+        Json *bounds=cJSON_CreateObject();
+        set(bounds,"neutrino_tool","scene_room"); set(bounds,"name",name);
+        if (at(layout,"min")) put(bounds,"min",cJSON_Duplicate(at(layout,"min"),true));
+        if (at(layout,"max")) put(bounds,"max",cJSON_Duplicate(at(layout,"max"),true));
+        if (!cJSON_AddItemToArray(ops,bounds)) abort();
+        if (!physics_scene_edit(settings,bounds)) {
+            format(error,"Invalid physical room bounds for %s.",name); goto invalid;
+        }
+        const Json *operation;
+        cJSON_ArrayForEach(operation,at(layout,"setup")) {
+            const char *tool=js(operation,"neutrino_tool");
+            const Json *effective=operation;
+            Json *materialized=nullptr, *evidence=nullptr;
+            bool allowed=bootstrap_physics_tool(tool) && parameter_allows_edit(state,operation);
+            if (allowed && parameter_syntax(operation)) {
+                allowed=cJSON_IsTrue(at(layout,"resolve")) &&
+                    parameter_resolve(story,head,state,operation,&resolved,&materialized,&evidence)==PARAM_RESOLVED;
+                if (allowed) effective=materialized;
+            }
+            allowed=allowed && (!evidence || parameter_apply_event(state,evidence)) &&
+                (strcmp(tool,"scene_material") || !at(at(settings,"materials3d"),js(effective,"name"))) &&
+                physics_scene_edit(settings,effective);
+            if (!allowed) {
+                cJSON_Delete(materialized); cJSON_Delete(evidence);
+                format(error,"Invalid or conflicting physical initialization in %s (%s).",name,tool); goto invalid;
+            }
+            if (evidence && !cJSON_AddItemToArray(ops,evidence)) abort();
+            if (!cJSON_AddItemToArray(ops,materialized ? materialized : cJSON_Duplicate(operation,true))) abort();
+        }
+    }
+    if (restore) {
+        Json *selection=cJSON_CreateObject();
+        set(selection,"neutrino_tool","scene_select"); set(selection,"name",active);
+        if (!cJSON_AddItemToArray(ops,selection)) abort();
+    }
+    cJSON_Delete(state);
+    return ops;
+invalid:
+    cJSON_Delete(state); cJSON_Delete(ops);
+    return nullptr;
+}
+
+void simulation_bootstrap_append(Json *story, int head, const Json *operation)
+{
+    log_stat(story,head,operation);
+    if (!strcmp(js(operation,"neutrino_tool"),parameter_event)) put(story,"simHasParameters",cJSON_CreateTrue());
+}
+
 static void clock_text(const Json *state, Text *out)
 {
     const uint64_t clock = (uint64_t)clock_value(state,"clock"), step = (uint64_t)clock_value(state,"step");
@@ -533,7 +607,8 @@ static const struct { unsigned families; const char *help; } schemas[] = {
     {SCHEMA_BODY, "injury: actor, part, kind, severity (mild/moderate/severe/critical).\n"},
     {SCHEMA_BODY, "treat or heal: actor, part, kind.\n"},
     {SCHEMA_BODY, "set_time: minutes since start of day one. advance: minutes to elapse. auto_time: minutes per reply (0 disables).\n"},
-    {SCHEMA_WORLD, "world_inspect: list the branch's rooms, connections, characters and items; optional offset for more.\n"},
+    {SCHEMA_WORLD, "world_inspect: list the branch's rooms, connections, characters and items. Optional query looks up "
+     "a stable compiler ID, entity type, exact name, or 'search TEXT' in the accepted world. Use offset for more.\n"},
     {SCHEMA_WORLD, "world: action room (name, description), remove_room (name), connect/disconnect (name, room), "
      "move (name of connected room), relocate (name for a scene transition), weather (description), "
      "npc/item (name, room, description for new entries), "

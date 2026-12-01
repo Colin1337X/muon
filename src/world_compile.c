@@ -1,6 +1,7 @@
 #include "world_compile.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -71,12 +72,29 @@ void world_index_close(WorldIndex *index)
     free(index->entries);
 }
 
+enum {
+    WIR_ROOM=6, WIR_CHARACTER, WIR_OBJECT, WIR_NPC, WIR_RULE, WIR_ORGANIZATION,
+    WIR_HISTORY, WIR_CURRENCY, WIR_MARKET, WIR_PRICE, WIR_ENVIRONMENT, WIR_RELATIONSHIP
+};
+
 static int entity_rank(const char *type)
 {
-    static const char *const types[]={"world","region","settlement","district","building","floor","room","character","object"};
+    static const char *const types[]={"world","region","settlement","district","building","floor",
+        "room","character","object","npc","rule","organization","history","currency","market","price",
+        "environment","relationship"};
     for (size_t i=0;i<sizeof types/sizeof *types;++i)
         if (!strcmp(types[i],type)) return (int)i;
     return -1;
+}
+
+bool wir_child_type(const char *parent, const char *child)
+{
+    const int upper=entity_rank(parent), lower=entity_rank(child);
+    if (upper<0 || lower<0) return false;
+    if (lower<=WIR_ROOM) return lower>upper;
+    if (lower<=WIR_NPC) return upper==WIR_ROOM;
+    if (lower==WIR_PRICE) return upper==WIR_MARKET;
+    return upper<=WIR_ROOM || (lower==WIR_HISTORY && upper==WIR_ORGANIZATION);
 }
 
 static bool symbolic(const char *ref)
@@ -101,6 +119,28 @@ Json *wir_find(const Json *input, const char *group, const char *ref)
     return nullptr;
 }
 
+bool wir_update_description(Json *compiled, const char *ref, const char *description, Text *error)
+{
+    Json *entry=wir_find(at(compiled,"wir"),"entities",ref);
+    if (!entry || cJSON_IsTrue(at(entry,"external"))) {
+        append(error,"Choose a new entity from this draft."); return false;
+    }
+    if (wir_locked(entry,"description")) {
+        append(error,"That property is locked."); return false;
+    }
+    if (!display_text(description) || strlen(description)>600) {
+        append(error,"Use a description of 1 to 600 bytes."); return false;
+    }
+    const int rank=entity_rank(js(entry,"type"));
+    const char *group=rank==WIR_ROOM ? "rooms" : rank==WIR_CHARACTER ? "characters" :
+        rank==WIR_NPC ? "npcs" : "entities";
+    Json *projected=wir_find(compiled,group,ref);
+    if (!projected) { append(error,"The compiled entity could not be found."); return false; }
+    set(entry,"description",description);
+    set(projected,"description",description);
+    return true;
+}
+
 bool wir_locked(const Json *entry, const char *field)
 {
     const Json *locks=at(entry,"locks");
@@ -110,10 +150,16 @@ bool wir_locked(const Json *entry, const char *field)
 static bool editable(const char *group, const char *field)
 {
     if (!strcmp(group,"facts"))
-        return !strcmp(field,"source") || !strcmp(field,"quote");
+        return !strcmp(field,"source") || !strcmp(field,"quote") || !strcmp(field,"subject") ||
+            !strcmp(field,"predicate") || !strcmp(field,"value");
     if (!strcmp(group,"sources"))
         return !strcmp(field,"title") || !strcmp(field,"text") || !strcmp(field,"precedence");
-    static const char *const fields[]={"name","description","parent","fact","objective","material"};
+    if (!strcmp(group,"knowledge"))
+        return !strcmp(field,"recipient") || !strcmp(field,"fact") || !strcmp(field,"text") || !strcmp(field,"kind");
+    if (!strcmp(group,"physical")) return !strcmp(field,"room") || !strcmp(field,"min") ||
+        !strcmp(field,"max") || !strcmp(field,"setup") || !strcmp(field,"resolve");
+    static const char *const fields[]={"name","description","parent","fact","objective","material",
+        "carriedBy","worn","placement","properties"};
     for (size_t i=0;i<sizeof fields/sizeof *fields;++i) if (!strcmp(fields[i],field)) return true;
     return false;
 }
@@ -130,11 +176,29 @@ static bool locks_valid(const Json *entry, const char *group)
 bool wir_edit(Json *input, const Json *operation, Text *error)
 {
     const char *action=js(operation,"op"), *group=js(operation,"group"), *ref=js(operation,"ref");
+    if (!strcmp(action,"start") && cJSON_IsObject(operation)) {
+        const Json *settings=at(operation,"value");
+        if (cJSON_IsObject(settings)) put(input,"start",cJSON_Duplicate(settings,true));
+        else if (cJSON_IsNull(settings)) cJSON_DeleteItemFromObjectCaseSensitive(input,"start");
+        else { append(error,"Provide starting settings or null."); return false; }
+        return true;
+    }
+    if (!strcmp(action,"batch") && cJSON_IsObject(operation)) {
+        const Json *edits=at(operation,"edits"), *edit;
+        if (!cJSON_IsArray(edits)) {
+            append(error,"An edit batch must contain an operations array."); return false;
+        }
+        cJSON_ArrayForEach(edit,edits) {
+            if (!strcmp(js(edit,"op"),"batch")) { append(error,"Nested edit batches are invalid."); return false; }
+            if (!wir_edit(input,edit,error)) return false;
+        }
+        return true;
+    }
     if (!*group) group="entities";
     const bool connections=!strcmp(group,"connections");
     if (!cJSON_IsObject(operation) || (!connections && strcmp(group,"entities") &&
-        strcmp(group,"facts") && strcmp(group,"sources"))) {
-        append(error,"Choose entities, facts, sources or connections."); return false;
+        strcmp(group,"facts") && strcmp(group,"sources") && strcmp(group,"knowledge") && strcmp(group,"physical"))) {
+        append(error,"Choose entities, facts, sources, knowledge, physical or connections."); return false;
     }
     Json *array=at(input,group), *entry=nullptr;
     if (connections) {
@@ -158,6 +222,9 @@ bool wir_edit(Json *input, const Json *operation, Text *error)
         return true;
     }
     if (!entry) { append(error,"No matching draft record."); return false; }
+    if (cJSON_IsTrue(at(entry,"external"))) {
+        append(error,"An accepted scope cannot be edited in an expansion draft."); return false;
+    }
     if (!strcmp(action,"remove")) {
         if (wir_locked(entry,nullptr)) { append(error,"This record has locked properties."); return false; }
         cJSON_Delete(cJSON_DetachItemViaPointer(array,entry));
@@ -178,6 +245,11 @@ bool wir_edit(Json *input, const Json *operation, Text *error)
     }
     const Json *value=at(operation,"value");
     if (!strcmp(action,"set") && *field && (cJSON_IsString(value) || cJSON_IsNull(value) ||
+        (!strcmp(group,"physical") && cJSON_IsArray(value)) ||
+        (!strcmp(group,"physical") && !strcmp(field,"resolve") && cJSON_IsBool(value)) ||
+        (!strcmp(group,"entities") && !strcmp(field,"placement") && cJSON_IsObject(value)) ||
+        (!strcmp(group,"entities") && !strcmp(field,"properties") && cJSON_IsObject(value)) ||
+        (!strcmp(group,"entities") && !strcmp(field,"worn") && cJSON_IsBool(value)) ||
         (!strcmp(field,"precedence") && cJSON_IsNumber(value)))) {
         if (wir_locked(entry,field)) { append(error,"That property is locked."); return false; }
         if (cJSON_IsNull(value)) cJSON_DeleteItemFromObjectCaseSensitive(entry,field);
@@ -188,27 +260,158 @@ bool wir_edit(Json *input, const Json *operation, Text *error)
     return false;
 }
 
+static bool placement_acyclic(const Json *entities, const WorldIndex *refs, Text *error)
+{
+    unsigned char *marks=nullptr;
+    const Json *entry;
+    cJSON_ArrayForEach(entry,entities) {
+        if (!at(entry,"placement")) continue;
+        if (!marks) marks=calloc(refs->mask+1,1);
+        if (!marks) { append(error,"Could not allocate the placement index."); return false; }
+        const Json *cursor=entry;
+        while (at(cursor,"placement")) {
+            const WorldIndexEntry *slot=index_slot(refs,js(cursor,"ref"),nullptr);
+            const size_t i=(size_t)(slot-refs->entries);
+            if (marks[i]==1) {
+                format(error,"Object placement contains a cycle at %s.",js(cursor,"ref"));
+                free(marks); return false;
+            }
+            if (marks[i]==2) break;
+            marks[i]=1;
+            cursor=world_index_find(refs,js(at(cursor,"placement"),"target"),nullptr);
+        }
+        cursor=entry;
+        while (at(cursor,"placement")) {
+            const WorldIndexEntry *slot=index_slot(refs,js(cursor,"ref"),nullptr);
+            const size_t i=(size_t)(slot-refs->entries);
+            if (marks[i]!=1) break;
+            marks[i]=2;
+            cursor=world_index_find(refs,js(at(cursor,"placement"),"target"),nullptr);
+        }
+    }
+    free(marks);
+    return true;
+}
+
+typedef struct {
+    int rank;
+    const char *name;
+    double min,max;
+    int target;
+} PropertyRule;
+
+/* A negative target describes a scalar property, with min/max selecting
+   numeric values and a negative maximum selecting display text. */
+static const PropertyRule property_rules[]={
+    {WIR_RULE,"value",0,-1,-1},
+    {WIR_ORGANIZATION,"mandate",0,-1,-1},
+    {WIR_HISTORY,"minute",0,9007199254740991.0,-1},
+    {WIR_HISTORY,"account",0,-1,-1},
+    {WIR_CURRENCY,"unit",0,-1,-1},
+    {WIR_MARKET,"currency",0,0,WIR_CURRENCY},
+    {WIR_PRICE,"amount",0,1e15,-1},
+    {WIR_PRICE,"item",0,0,WIR_OBJECT},
+    {WIR_PRICE,"currency",0,0,WIR_CURRENCY},
+    {WIR_ENVIRONMENT,"weather",0,-1,-1},
+    {WIR_ENVIRONMENT,"temperatureK",0.01,10000,-1},
+    {WIR_ENVIRONMENT,"relativeHumidity",0,1,-1},
+    {WIR_ENVIRONMENT,"illuminanceLux",0,1e9,-1},
+    {WIR_CHARACTER,"organization",0,0,WIR_ORGANIZATION},
+    {WIR_NPC,"organization",0,0,WIR_ORGANIZATION},
+    {WIR_RELATIONSHIP,"from",0,0,WIR_CHARACTER},
+    {WIR_RELATIONSHIP,"to",0,0,WIR_CHARACTER},
+    {WIR_RELATIONSHIP,"score",-100,100,-1}
+};
+
+static bool compile_properties(const Json *entry, Json *node, int rank, const WorldIndex *refs)
+{
+    const Json *properties=at(entry,"properties"), *field;
+    if (!properties) return true;
+    if (!cJSON_IsObject(properties)) return false;
+    if (rank==WIR_RELATIONSHIP) {
+        const char *from=js(properties,"from"), *to=js(properties,"to");
+        if ((*from && !compare_name(from,to)) || (at(properties,"score") && (!*from || !*to))) return false;
+    }
+    Json *identities=nullptr, *names=nullptr;
+    cJSON_ArrayForEach(field,properties) {
+        const PropertyRule *rule=nullptr;
+        for (size_t i=0;i<sizeof property_rules/sizeof *property_rules;++i)
+            if (property_rules[i].rank==rank && !strcmp(property_rules[i].name,field->string)) {
+                rule=&property_rules[i]; break;
+            }
+        if (!rule) return false;
+        if (rule->target>=0) {
+            if (!cJSON_IsString(field)) return false;
+            const Json *target=world_index_find(refs,field->valuestring,nullptr);
+            const int kind=entity_rank(js(target,"type"));
+            if (kind!=rule->target && !(rule->target==WIR_CHARACTER && kind==WIR_NPC)) return false;
+            if (!identities) identities=cJSON_AddObjectToObject(node,"propertyRefs");
+            set(identities,field->string,js(target,"ref"));
+            if (rank==WIR_RELATIONSHIP) {
+                if (!names) names=cJSON_AddObjectToObject(node,"participants");
+                set(names,field->string,js(target,"name"));
+            }
+        } else if (rule->max<0) {
+            if (!cJSON_IsString(field) || !display_text(field->valuestring) || strlen(field->valuestring)>600) return false;
+        } else if (!cJSON_IsNumber(field) || !(field->valuedouble>=rule->min && field->valuedouble<=rule->max) ||
+                   ((rank==WIR_HISTORY || rank==WIR_RELATIONSHIP) &&
+                    floor(field->valuedouble)!=field->valuedouble)) return false;
+    }
+    put(node,"properties",cJSON_Duplicate(properties,true));
+    return true;
+}
+
+static bool compile_start(const Json *start, Json *compiled, const WorldIndex *refs)
+{
+    if (!start) return true;
+    if (!cJSON_IsObject(start)) return false;
+    Json *resolved=cJSON_CreateObject();
+    const Json *field;
+    cJSON_ArrayForEach(field,start) {
+        if (!strcmp(field->string,"minute") || !strcmp(field->string,"step")) {
+            const double value=field->valuedouble;
+            if (!cJSON_IsNumber(field) || !(value>=0 && value<=9007199254740991.0) || floor(value)!=value) break;
+            put(resolved,field->string,cJSON_Duplicate(field,false));
+        } else if (!strcmp(field->string,"location")) {
+            const Json *room=world_index_find(refs,js(start,"location"),nullptr);
+            if (strcmp(js(room,"type"),"room")) break;
+            set(resolved,"location",js(room,"name"));
+        } else if (!strcmp(field->string,"weather")) {
+            if (!cJSON_IsString(field) || !display_text(field->valuestring) || strlen(field->valuestring)>600) break;
+            set(resolved,"weather",field->valuestring);
+        } else break;
+    }
+    if (field) { cJSON_Delete(resolved); return false; }
+    put(compiled,"start",resolved);
+    return true;
+}
+
 Json *wir_compile(const Json *input, Text *error)
 {
     const Json *entities=at(input,"entities"), *edges=at(input,"connections");
     const Json *sources=at(input,"sources"), *facts=at(input,"facts");
+    const Json *knowledge=at(input,"knowledge");
+    const Json *physical=at(input,"physical");
     const int count=cJSON_GetArraySize(entities);
     if (!cJSON_IsObject(input) || !cJSON_IsNumber(at(input,"version")) ||
         at(input,"version")->valuedouble!=1 || !cJSON_IsArray(entities) || !count ||
         (edges && !cJSON_IsArray(edges)) || (sources && !cJSON_IsArray(sources)) ||
-        (facts && !cJSON_IsArray(facts))) {
+        (facts && !cJSON_IsArray(facts)) || (knowledge && !cJSON_IsArray(knowledge)) ||
+        (physical && !cJSON_IsArray(physical))) {
         append(error,"Expected WIR version 1 with entities and an optional connections array.");
         return nullptr;
     }
     if (cJSON_GetArraySize(sources)>WIR_SOURCE_COUNT) {
         append(error,"The source count exceeds 128."); return nullptr;
     }
-    WorldIndex refs={0}, documents={0}, evidence={0}, connections={0};
+    WorldIndex refs={0}, documents={0}, evidence={0}, connections={0}, grants={0}, layouts={0};
     Json *compiled=nullptr;
     if (!world_index_open(&refs,(size_t)count) ||
         !world_index_open(&documents,(size_t)cJSON_GetArraySize(sources)) ||
         !world_index_open(&evidence,(size_t)cJSON_GetArraySize(facts)) ||
-        !world_index_open(&connections,(size_t)cJSON_GetArraySize(edges))) {
+        !world_index_open(&connections,(size_t)cJSON_GetArraySize(edges)) ||
+        !world_index_open(&grants,(size_t)cJSON_GetArraySize(knowledge)) ||
+        !world_index_open(&layouts,(size_t)cJSON_GetArraySize(physical))) {
         append(error,"Could not allocate the WIR reference index."); goto invalid;
     }
     compiled=cJSON_CreateObject();
@@ -242,12 +445,20 @@ Json *wir_compile(const Json *input, Text *error)
             !locks_valid(entry,"facts") || !world_index_add(&evidence,ref,nullptr,entry)) {
             format(error,"Fact %s has a duplicate reference or a quote absent from its source.",ref); goto invalid;
         }
+        const char *const metadata[]={"subject","predicate","value"};
+        for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i) {
+            const char *field=js(entry,metadata[i]);
+            if (at(entry,metadata[i]) && (!display_text(field) || strlen(field)>200)) {
+                format(error,"Invalid %s in source fact %s.",metadata[i],ref); goto invalid;
+            }
+        }
     }
     cJSON_ArrayForEach(entry,entities) {
         const char *ref=js(entry,"ref");
         if (!cJSON_IsObject(entry) || !symbolic(ref) || entity_rank(js(entry,"type"))<0 ||
             !display_text(js(entry,"name")) || !display_text(js(entry,"description")) ||
             !locks_valid(entry,"entities") ||
+            (at(entry,"external") && !cJSON_IsBool(at(entry,"external"))) ||
             (at(entry,"objective") && !display_text(js(entry,"objective"))) ||
             (at(entry,"material") && !display_text(js(entry,"material"))) ||
             !world_index_add(&refs,ref,nullptr,entry)) {
@@ -257,10 +468,21 @@ Json *wir_compile(const Json *input, Text *error)
     cJSON_ArrayForEach(entry,entities) {
         const char *ref=js(entry,"ref"), *type=js(entry,"type"), *parent=js(entry,"parent");
         const int rank=entity_rank(type);
+        const bool local=rank>WIR_ROOM && rank<=WIR_NPC;
+        if (cJSON_IsTrue(at(entry,"external"))) {
+            if (strncmp(ref,"nwc-",4) || rank>WIR_ROOM || *parent ||
+                at(entry,"placement") || at(entry,"carriedBy") || at(entry,"worn")) {
+                format(error,"Invalid accepted scope: %s.",ref); goto invalid;
+            }
+            Json *scopes=at(compiled,"externals");
+            if (!scopes) scopes=cJSON_AddArrayToObject(compiled,"externals");
+            if (!cJSON_AddItemToArray(scopes,cJSON_Duplicate(entry,true))) abort();
+            continue;
+        }
         const Json *owner=*parent ? world_index_find(&refs,parent,nullptr) : nullptr;
         if ((at(entry,"parent") && !cJSON_IsString(at(entry,"parent"))) ||
-            (rank<7 && *parent && (!owner || entity_rank(js(owner,"type"))>=rank)) ||
-            (rank>=7 && (!owner || strcmp(js(owner,"type"),"room")))) {
+            (*parent && (!owner || !wir_child_type(js(owner,"type"),type))) ||
+            ((local || rank==WIR_PRICE) && !owner)) {
             format(error,"Invalid parent for %s: %s.",ref,parent); goto invalid;
         }
         const Json *fact=world_index_find(&evidence,js(entry,"fact"),nullptr);
@@ -271,8 +493,37 @@ Json *wir_compile(const Json *input, Text *error)
         static const char *const metadata[]={"locks","objective","material"};
         for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
             if (at(entry,metadata[i])) put(node,metadata[i],cJSON_Duplicate(at(entry,metadata[i]),true));
-        if (owner) set(node,"parent",js(owner,"ref"));
-        if (rank>=7) set(node,"room",js(owner,"name"));
+        if (owner) {
+            set(node,"parent",js(owner,"ref"));
+            if (cJSON_IsTrue(at(owner,"external"))) put(node,"externalParent",cJSON_CreateTrue());
+        }
+        if (local) set(node,"room",js(owner,"name"));
+        if (!compile_properties(entry,node,rank,&refs)) {
+            format(error,"Invalid properties for %s.",ref); cJSON_Delete(node); goto invalid;
+        }
+        const Json *placement=at(entry,"placement"), *worn=at(entry,"worn"), *carrier=at(entry,"carriedBy");
+        if (placement || worn || carrier) {
+            const Json *holder=world_index_find(&refs,js(entry,"carriedBy"),nullptr);
+            const Json *target=world_index_find(&refs,js(placement,"target"),nullptr);
+            const char *relation=js(placement,"relation");
+            const bool compatible=!compare_name(parent,js(holder,"parent"));
+            const int holder_rank=entity_rank(js(holder,"type"));
+            if (rank!=WIR_OBJECT || (worn && (!carrier || !cJSON_IsBool(worn))) ||
+                (carrier && ((holder_rank!=WIR_CHARACTER && holder_rank!=WIR_NPC) || !compatible || placement)) ||
+                (placement && (!cJSON_IsObject(placement) || entity_rank(js(target,"type"))!=WIR_OBJECT ||
+                    target==entry || at(target,"carriedBy") || compare_name(parent,js(target,"parent")) ||
+                    (strcmp(relation,"in") && strcmp(relation,"on") && strcmp(relation,"under") &&
+                        strcmp(relation,"beside"))))) {
+                format(error,"Invalid inventory or placement for %s.",ref); cJSON_Delete(node); goto invalid;
+            }
+            if (carrier) {
+                set(node,"holder",js(holder,"name")); set(node,"holderRef",js(holder,"ref"));
+                put(node,"worn",cJSON_CreateBool(cJSON_IsTrue(worn)));
+            } else if (placement) {
+                set(node,"target",js(target,"name")); set(node,"targetRef",js(target,"ref"));
+                set(node,"relation",relation);
+            }
+        }
         if (fact) {
             Json *source=cJSON_CreateObject();
             const Json *document=world_index_find(&documents,js(fact,"source"),nullptr);
@@ -284,7 +535,16 @@ Json *wir_compile(const Json *input, Text *error)
             if (at(document,"precedence")) put(source,"precedence",cJSON_Duplicate(at(document,"precedence"),true));
             put(node,"provenance",source);
         }
-        if (!cJSON_AddItemToArray(rank==6 ? rooms : rank==7 ? actors : other,node)) abort();
+        Json *bucket=rank==WIR_ROOM ? rooms : rank==WIR_CHARACTER ? actors : other;
+        if (rank==WIR_NPC) {
+            bucket=at(compiled,"npcs");
+            if (!bucket) bucket=cJSON_AddArrayToObject(compiled,"npcs");
+        }
+        if (!cJSON_AddItemToArray(bucket,node)) abort();
+    }
+    if (!placement_acyclic(entities,&refs,error)) goto invalid;
+    if (!compile_start(at(input,"start"),compiled,&refs)) {
+        append(error,"Invalid starting clock, weather, or location."); goto invalid;
     }
     cJSON_ArrayForEach(entry,edges) {
         const Json *from=world_index_find(&refs,js(entry,"from"),nullptr);
@@ -296,38 +556,105 @@ Json *wir_compile(const Json *input, Text *error)
         Json *link=cJSON_CreateObject();
         set(link,"from",js(from,"name")); set(link,"to",js(to,"name"));
         set(link,"fromRef",js(from,"ref")); set(link,"toRef",js(to,"ref"));
+        if (cJSON_IsTrue(at(from,"external"))) put(link,"externalFrom",cJSON_CreateTrue());
+        if (cJSON_IsTrue(at(to,"external"))) put(link,"externalTo",cJSON_CreateTrue());
         if (!cJSON_AddItemToArray(links,link)) abort();
     }
+    cJSON_ArrayForEach(entry,knowledge) {
+        const char *ref=js(entry,"ref"), *kind=js(entry,"kind");
+        const Json *recipient=world_index_find(&refs,js(entry,"recipient"),nullptr);
+        const Json *fact=world_index_find(&evidence,js(entry,"fact"),nullptr);
+        const char *text=fact ? js(fact,"quote") : js(entry,"text");
+        if (!symbolic(ref) || !recipient ||
+            (strcmp(js(recipient,"type"),"character") && strcmp(js(recipient,"type"),"npc")) ||
+            (at(entry,"fact") && (!fact || at(entry,"text"))) || !display_text(text) || strlen(text)>1200 ||
+            (*kind && strcmp(kind,"belief") && strcmp(kind,"memory") && strcmp(kind,"hearsay")) ||
+            !locks_valid(entry,"knowledge") || !world_index_add(&grants,ref,nullptr,entry)) {
+            format(error,"Invalid private knowledge record: %s.",ref); goto invalid;
+        }
+        Json *list=at(compiled,"knowledge");
+        if (!list) list=cJSON_AddArrayToObject(compiled,"knowledge");
+        Json *grant=cJSON_CreateObject();
+        set(grant,"ref",ref); set(grant,"recipient",js(recipient,"name"));
+        set(grant,"recipientRef",js(recipient,"ref")); set(grant,"fact",text);
+        set(grant,"kind",*kind ? kind : fact ? "hearsay" : "belief");
+        set(grant,"source",fact ? "world compiler source" : "world compiler draft");
+        if (fact) {
+            set(grant,"sourceRef",js(fact,"source")); set(grant,"factRef",js(fact,"ref"));
+        }
+        if (at(entry,"locks")) put(grant,"locks",cJSON_Duplicate(at(entry,"locks"),true));
+        if (!cJSON_AddItemToArray(list,grant)) abort();
+    }
+    cJSON_ArrayForEach(entry,physical) {
+        const char *ref=js(entry,"ref");
+        const Json *room=world_index_find(&refs,js(entry,"room"),nullptr), *setup=at(entry,"setup");
+        if (!symbolic(ref) || strcmp(js(room,"type"),"room") || !locks_valid(entry,"physical") ||
+            (setup && !cJSON_IsArray(setup)) || !cJSON_IsArray(at(entry,"min")) ||
+            (at(entry,"resolve") && !cJSON_IsBool(at(entry,"resolve"))) ||
+            !cJSON_IsArray(at(entry,"max")) || !world_index_add(&layouts,ref,nullptr,entry)) {
+            format(error,"Invalid physical room definition: %s.",ref); goto invalid;
+        }
+        Json *list=at(compiled,"physical");
+        if (!list) list=cJSON_AddArrayToObject(compiled,"physical");
+        Json *layout=cJSON_Duplicate(entry,true);
+        set(layout,"name",js(room,"name"));
+        if (!cJSON_AddItemToArray(list,layout)) abort();
+    }
     world_index_close(&refs); world_index_close(&documents); world_index_close(&evidence); world_index_close(&connections);
+    world_index_close(&grants); world_index_close(&layouts);
     return compiled;
 invalid:
     cJSON_Delete(compiled);
     world_index_close(&refs); world_index_close(&documents); world_index_close(&evidence); world_index_close(&connections);
+    world_index_close(&grants); world_index_close(&layouts);
     return nullptr;
 }
 
-void wir_inspect(const Json *input, const char *query, Text *out)
+static bool contains_name(const char *text, const char *query)
+{
+    for (; *text; ++text) {
+        const char *a=text, *b=query;
+        while (*a && *b && folded((unsigned char)*a)==folded((unsigned char)*b)) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return !*query;
+}
+
+void wir_inspect_page(const Json *input, const char *query, size_t offset, Text *out)
 {
     const Json *entry, *entities=at(input,"entities");
     WorldIndex refs={0};
     if (!world_index_open(&refs,(size_t)cJSON_GetArraySize(entities))) { append(out,"Index allocation failed.\n"); return; }
     cJSON_ArrayForEach(entry,entities) world_index_add(&refs,js(entry,"ref"),nullptr,entry);
-    const bool exact=*query && world_index_find(&refs,query,nullptr);
-    int total=0;
+    const bool search=!strncmp(query,"search ",7);
+    if (search) query+=7;
+    const bool exact=!search && *query && world_index_find(&refs,query,nullptr);
+    size_t total=0, displayed=0;
     cJSON_ArrayForEach(entry,entities) {
         const char *ref=js(entry,"ref"), *parent=js(entry,"parent");
-        if (*query && (exact ? compare_name(ref,query) && compare_name(parent,query) :
+        if (*query && (search ? !contains_name(js(entry,"name"),query) && !contains_name(js(entry,"description"),query) :
+            exact ? compare_name(ref,query) && compare_name(parent,query) :
             compare_name(js(entry,"type"),query) && compare_name(js(entry,"name"),query))) continue;
-        if (++total<=20) {
+        if (total++>=offset && displayed<20) {
+            ++displayed;
             const Json *owner=*parent ? world_index_find(&refs,parent,nullptr) : nullptr;
             format(out,"%s · %s · %s%s%s\n",ref,js(entry,"type"),js(entry,"name"),
                    owner ? " · in " : "",js(owner,"name"));
             if (exact && !compare_name(ref,query)) {
                 const Json *source=at(entry,"provenance");
                 if (*js(entry,"description")) format(out,"  %s\n",js(entry,"description"));
+                const int rank=entity_rank(js(entry,"type"));
+                if (rank>=0 && rank<=WIR_NPC)
+                    format(out,"  Detail level %d\n",rank<2 ? 0 : rank<4 ? 1 : rank<6 ? 2 : 3);
+                if (cJSON_IsTrue(at(entry,"external"))) append(out,"  Accepted scope\n");
                 if (wir_locked(entry,nullptr)) append(out,"  Locked properties\n");
                 if (*js(entry,"objective")) format(out,"  Objective: %s\n",js(entry,"objective"));
                 if (*js(entry,"material")) format(out,"  Material: %s\n",js(entry,"material"));
+                const Json *property;
+                cJSON_ArrayForEach(property,at(entry,"properties")) {
+                    if (cJSON_IsString(property)) format(out,"  %s · %s\n",property->string,property->valuestring);
+                    else if (cJSON_IsNumber(property)) format(out,"  %s · %.9g\n",property->string,property->valuedouble);
+                }
                 if (!source) {
                     const Json *fact=wir_find(input,"facts",js(entry,"fact"));
                     const Json *document=fact ? wir_find(input,"sources",js(fact,"source")) : nullptr;
@@ -335,10 +662,31 @@ void wir_inspect(const Json *input, const char *query, Text *out)
                 }
                 if (source) format(out,"  Source: %s · %s\n",js(source,"title"),js(source,"quote"));
                 if (*js(entry,"from")) format(out,"  Connects %s and %s\n",js(entry,"from"),js(entry,"to"));
+                if (rank==6) {
+                    const Json *edge;
+                    int shown=0;
+                    for (int pass=0;pass<2 && shown<8;++pass) {
+                        const Json *edges=pass ? entities : at(input,"connections");
+                        cJSON_ArrayForEach(edge,edges) {
+                            const char *from=js(edge,"from"), *to=js(edge,"to");
+                            const char *other=!compare_name(ref,from) ? to : !compare_name(ref,to) ? from : "";
+                            if (!*other) continue;
+                            const Json *neighbor=world_index_find(&refs,other,nullptr);
+                            format(out,"  Connection: %s (%s)\n",js(neighbor,"name"),other);
+                            if (++shown==8) break;
+                        }
+                    }
+                }
             }
         }
     }
     if (!total) append(out,"No matching entities.\n");
-    else if (total>20) format(out,"Showing 20 of %d. Filter by type, exact name, or parent reference.\n",total);
+    else if (!displayed) format(out,"No results at this offset. %zu matching entities.\n",total);
+    else if (total>offset+displayed) format(out,"Showing %zu of %zu. Next offset %zu.\n",displayed,total,offset+displayed);
     world_index_close(&refs);
+}
+
+void wir_inspect(const Json *input, const char *query, Text *out)
+{
+    wir_inspect_page(input,query,0,out);
 }

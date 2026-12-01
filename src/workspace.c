@@ -14,8 +14,10 @@
 #include <windows.h>
 #include <io.h>
 #else
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -167,6 +169,73 @@ char *read_text(const char *path, size_t limit)
     return data;
 }
 char *read_file(const char *path) { return read_text(path,FILE_LIMIT); }
+
+static bool visit_directory(const char *path, unsigned depth, size_t *remaining,
+                            WorkspaceFileVisitor visit, void *context)
+{
+    Text full={0};
+    bool ok=true;
+#ifdef _WIN32
+    wchar_t *wide=wide_path(path);
+    if (!wide) return false;
+    const DWORD attributes=GetFileAttributesW(wide);
+    free(wide);
+    if (attributes==INVALID_FILE_ATTRIBUTES || !(attributes&FILE_ATTRIBUTE_DIRECTORY) ||
+        (attributes&FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    format(&full,"%s\\*",path);
+    wide=wide_path(str(&full));
+    if (!wide) { release(&full); return false; }
+    WIN32_FIND_DATAW item;
+    HANDLE listing=FindFirstFileW(wide,&item);
+    const DWORD error=listing==INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    free(wide);
+    if (listing==INVALID_HANDLE_VALUE) {
+        release(&full); return error==ERROR_FILE_NOT_FOUND;
+    }
+    do {
+        char name[1024];
+        if (!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,item.cFileName,-1,name,sizeof name,nullptr,nullptr)) {
+            ok=false; break;
+        }
+        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
+        if (!*remaining) { ok=false; break; }
+        --*remaining;
+        if (item.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) continue;
+        clear(&full); format(&full,"%s\\%s",path,name);
+        if (item.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)
+            ok=!depth || visit_directory(str(&full),depth-1,remaining,visit,context);
+        else ok=visit(str(&full),name,context);
+    } while (ok && FindNextFileW(listing,&item));
+    if (ok && GetLastError()!=ERROR_NO_MORE_FILES) ok=false;
+    FindClose(listing);
+#else
+    struct stat metadata;
+    if (lstat(path,&metadata) || !S_ISDIR(metadata.st_mode)) return false;
+    DIR *listing=opendir(path);
+    if (!listing) return false;
+    while (ok) {
+        errno=0;
+        const struct dirent *item=readdir(listing);
+        if (!item) { ok=errno==0; break; }
+        const char *name=item->d_name;
+        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
+        if (!*remaining) { ok=false; break; }
+        --*remaining;
+        clear(&full); format(&full,"%s/%s",path,name);
+        if (lstat(str(&full),&metadata)) { ok=false; break; }
+        if (S_ISDIR(metadata.st_mode)) ok=!depth || visit_directory(str(&full),depth-1,remaining,visit,context);
+        else if (S_ISREG(metadata.st_mode)) ok=visit(str(&full),name,context);
+    }
+    closedir(listing);
+#endif
+    release(&full);
+    return ok;
+}
+
+bool workspace_visit_files(const char *path, unsigned depth, size_t limit, WorkspaceFileVisitor visit, void *context)
+{
+    return visit_directory(path,depth,&limit,visit,context);
+}
 
 static bool write_atomically(const char *path, bool replace, bool (*write)(FILE *, const void *), const void *value)
 {

@@ -29,7 +29,7 @@ foreach(asset IN ITEMS index.html app.css app.js)
     string(APPEND browser_assets "static const unsigned char ${identifier}[] = {${data}0};\n")
 endforeach()
 file(GENERATE OUTPUT "${browser_header}" CONTENT "${browser_assets}")
-add_executable(neutrino src/main.c src/workspace.c src/terminal.c src/inference.c src/gateway.c src/memory.c src/facts.c src/world.c src/world_compile.c src/ui.c src/web.c
+add_executable(neutrino src/main.c src/workspace.c src/terminal.c src/inference.c src/gateway.c src/memory.c src/facts.c src/world.c src/world_compile.c src/world_sources.c src/ui.c src/web.c
     src/simulation.c src/scenario.c src/parameter.c src/physics.c src/rigid.c src/rigid_spin.c src/spill.c src/runoff.c
     src/physics_flow.c src/physics_models.c src/mass_transfer.c src/measurements.c src/ray_gpu.c src/parallel.c src/prose.c src/prompt.c src/browser.c src/session.c src/credentials.c src/party.c
     third_party/cjson/cJSON.c)
@@ -127,7 +127,12 @@ if(BUILD_TESTING)
         src/physics_flow.c src/physics_models.c src/mass_transfer.c
         src/measurements.c src/ray_gpu.c src/parallel.c src/simulation.c src/scenario.c src/parameter.c
         src/workspace.c src/world.c third_party/cjson/cJSON.c)
-    target_sources(scene_physics_test PRIVATE src/world_compile.c tests/world_compile.c)
+    target_sources(scene_physics_test PRIVATE src/world_compile.c src/world_sources.c tests/world_compile.c)
+    set(world_source_fixture "${CMAKE_CURRENT_BINARY_DIR}/world-source-fixture")
+    file(GENERATE OUTPUT "${world_source_fixture}/survey.md" CONTENT "# Survey\nThe west quay has a tide gauge.\n")
+    file(GENERATE OUTPUT "${world_source_fixture}/archive/card.JSON" CONTENT "{\"name\":\"Lee\"}\n")
+    file(GENERATE OUTPUT "${world_source_fixture}/ignored.raw" CONTENT "unsupported")
+    target_compile_definitions(scene_physics_test PRIVATE NEUTRINO_WIR_TEST_SOURCE="${world_source_fixture}")
     target_include_directories(scene_physics_test PRIVATE src third_party/cjson)
     if(MSVC)
         target_compile_definitions(scene_physics_test PRIVATE _CRT_SECURE_NO_WARNINGS)

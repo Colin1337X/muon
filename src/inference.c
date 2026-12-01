@@ -337,6 +337,10 @@ static char *request_body(const char *model, const Json *messages, RequestOption
     if (options.max_tokens > 0) integer(body, "max_tokens", options.max_tokens);
     if (options.reasoning_budget_tokens > 0)
         integer(body, "reasoning_budget_tokens", options.reasoning_budget_tokens);
+    if (options.disable_thinking) {
+        Json *template=cJSON_AddObjectToObject(body,"chat_template_kwargs");
+        put(template,"enable_thinking",cJSON_CreateFalse());
+    }
     if (options.json_schema) {
         Json *format = cJSON_CreateObject();
         Json *wrapper = cJSON_CreateObject();

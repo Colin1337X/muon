@@ -36,9 +36,55 @@ static bool edited(Json *input, const char *operation)
     return success;
 }
 
+static bool catalog_example(void)
+{
+    Json *input=cJSON_Parse("{\"version\":1,\"entities\":["
+        "{\"ref\":\"port\",\"type\":\"room\",\"name\":\"Port\",\"description\":\"A port.\"},"
+        "{\"ref\":\"lee\",\"type\":\"character\",\"parent\":\"port\",\"name\":\"Lee\",\"description\":\"Traveler.\"},"
+        "{\"ref\":\"mara\",\"type\":\"npc\",\"parent\":\"port\",\"name\":\"Mara\",\"description\":\"Merchant.\"},"
+        "{\"ref\":\"bond\",\"type\":\"relationship\",\"parent\":\"port\",\"name\":\"Old Friends\",\"description\":\"Trust.\","
+        "\"properties\":{\"from\":\"lee\",\"to\":\"mara\",\"score\":40}},"
+        "{\"ref\":\"money\",\"type\":\"currency\",\"name\":\"Credits\",\"description\":\"Local money.\"},"
+        "{\"ref\":\"market\",\"type\":\"market\",\"parent\":\"port\",\"name\":\"Shop\",\"description\":\"A kiosk.\","
+        "\"properties\":{\"currency\":\"money\"}}],"
+        "\"start\":{\"minute\":540,\"step\":5,\"weather\":\"Fog\",\"location\":\"port\"}}");
+    Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");
+    Text error={0}, result={0};
+    Json *compiled=wir_compile(input,&error);
+    Json *events=world_bootstrap_events(story,1,compiled,&error);
+    bool ok=compiled && events;
+    if (ok) {
+        world_append_events(story,1,events);
+        Json *query=cJSON_Parse("{\"query\":\"nwc-6\"}");
+        world_inspect(story,1,query,&result);
+        Json *state=simulation_state(story,1);
+        ok=strstr(str(&result),"currency · nwc-5") && number(state,"clock")==540 && number(state,"step")==5 &&
+            number(cJSON_GetArrayItem(at(state,"bonds"),0),"value")==40;
+        cJSON_Delete(query); cJSON_Delete(state);
+    }
+    if (!ok) fprintf(stderr,"World catalog and starting settings: %s\n",str(&error));
+    release(&error); release(&result);
+    cJSON_Delete(events); cJSON_Delete(compiled); cJSON_Delete(story); cJSON_Delete(input);
+    return ok;
+}
+
+static bool source_directory_example(void)
+{
+    Text error={0};
+    Json *base=cJSON_Parse(fixture);
+    Json *top=wir_source_directory_edit(base,NEUTRINO_WIR_TEST_SOURCE,0,&error);
+    Json *nested=wir_source_directory_edit(base,NEUTRINO_WIR_TEST_SOURCE,1,&error);
+    const bool success=cJSON_GetArraySize(at(top,"edits"))==1 &&
+        cJSON_GetArraySize(at(nested,"edits"))==2 && wir_edit(base,nested,&error) &&
+        cJSON_GetArraySize(at(base,"sources"))==3 && wir_source_chunk("hello\n\nworld")==12;
+    if (!success) fprintf(stderr,"World source directory fixture: %s\n",str(&error));
+    cJSON_Delete(top); cJSON_Delete(nested); cJSON_Delete(base); release(&error);
+    return success;
+}
+
 int world_compiler_test(void)
 {
-    int failures=0;
+    int failures=!catalog_example()+!source_directory_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");
@@ -52,6 +98,28 @@ int world_compiler_test(void)
         if (cJSON_GetArraySize(at(accepted,"entities"))!=6 ||
             cJSON_GetArraySize(at(before,"entities")) ||
             !strstr(str(&inspect),"Survey") || !strstr(str(&inspect),"Library")) ++failures;
+        Json *expansion=cJSON_Parse("{\"version\":1,\"entities\":["
+            "{\"ref\":\"nwc-6\",\"type\":\"building\",\"name\":\"Library\",\"description\":\"A library.\",\"external\":true},"
+            "{\"ref\":\"nwc-1\",\"type\":\"room\",\"name\":\"Hall\",\"description\":\"A hall.\",\"external\":true},"
+            "{\"ref\":\"attic\",\"type\":\"room\",\"name\":\"Attic\",\"description\":\"A loft.\",\"parent\":\"nwc-6\"}],"
+            "\"connections\":[{\"from\":\"attic\",\"to\":\"nwc-1\"}]}");
+        Json *expanded=wir_compile(expansion,&error);
+        Json *hidden=world_bootstrap_events(story,0,expanded,&error);
+        clear(&error);
+        Json *visible=world_bootstrap_events(story,1,expanded,&error);
+        if (!expanded || hidden || cJSON_GetArraySize(visible)!=2 ||
+            edited(expansion,"{\"op\":\"set\",\"ref\":\"nwc-6\",\"field\":\"name\",\"value\":\"Elsewhere\"}"))
+            ++failures;
+        if (visible) {
+            world_append_events(story,1,visible);
+            Json *after=world_wir(story,1);
+            const Json *entities=at(after,"entities");
+            if (cJSON_GetArraySize(entities)!=8 ||
+                strcmp(js(wir_find(after,"entities","nwc-7"),"parent"),"nwc-6") ||
+                strcmp(js(wir_find(after,"entities","nwc-8"),"to"),"nwc-1")) ++failures;
+            cJSON_Delete(after);
+        }
+        cJSON_Delete(visible); cJSON_Delete(hidden); cJSON_Delete(expanded); cJSON_Delete(expansion);
         cJSON_Delete(accepted); cJSON_Delete(before); release(&inspect);
     }
     Json *entities=at(input,"entities");
@@ -62,6 +130,57 @@ int world_compiler_test(void)
     set(hall,"ref","DESK");
     if (!rejected(input)) ++failures;
     set(hall,"ref","hall");
+    put(input,"knowledge",cJSON_Parse("[{\"ref\":\"secret\",\"recipient\":\"lee\",\"text\":\"The sealed ledger opens at dusk.\"}]"));
+    put(input,"physical",cJSON_Parse("[{\"ref\":\"hall-layout\",\"room\":\"hall\",\"min\":[0,0,0],\"max\":[8,6,4],"
+        "\"resolve\":true,\"setup\":[{\"neutrino_tool\":\"scene_place\",\"name\":\"Desk\",\"kind\":\"object\",\"min\":[1,2,0],\"max\":[3,3,1]},"
+        "{\"neutrino_tool\":\"scene_body\",\"name\":\"Desk\",\"mass_kg\":\"EBTI\"}]}]"));
+    Json *visitor=cJSON_Parse("{\"ref\":\"visitor\",\"type\":\"npc\",\"parent\":\"hall\",\"name\":\"Mara\",\"description\":\"Visitor.\"}");
+    Json *badge=cJSON_Parse("{\"ref\":\"badge\",\"type\":\"object\",\"parent\":\"hall\",\"name\":\"Badge\",\"description\":\"A brass badge.\","
+        "\"carriedBy\":\"lee\",\"worn\":true}");
+    if (!cJSON_AddItemToArray(entities,visitor) || !cJSON_AddItemToArray(entities,badge)) abort();
+    Json *private_draft=wir_compile(input,&error);
+    Json *private_story=cJSON_Parse("{\"head\":1,\"simUncertainty\":\"nominal\",\"nodes\":[{\"id\":1,\"parent\":0}]}");
+    Json *private_events=world_bootstrap_events(private_story,1,private_draft,&error);
+    if (!private_draft || cJSON_GetArraySize(private_events)!=13 ||
+        cJSON_GetArraySize(at(private_draft,"characters"))!=1 || cJSON_GetArraySize(at(private_draft,"npcs"))!=1) {
+        fprintf(stderr,"Private knowledge and physical initialization fixture: %s\n",str(&error));
+        ++failures;
+    }
+    else {
+        world_append_events(private_story,1,private_events);
+        Text state={0};
+        world_inspect(private_story,1,nullptr,&state);
+        if (!strstr(str(&state),"Item: Badge · Worn by Lee") || !strstr(str(&state),"Character: Mara in Hall")) ++failures;
+        release(&state);
+        Json *physical=simulation_state(private_story,1), *previous=simulation_state(private_story,0);
+        const Json *settings=at(physical,"physics");
+        if (strcmp(js(settings,"active3d"),"Hall") ||
+            cJSON_GetArraySize(at(cJSON_GetArrayItem(at(settings,"rooms3d"),0),"objects"))!=1 ||
+            cJSON_GetArraySize(at(physical,"resolvedParameters"))!=1 ||
+            at(at(previous,"physics"),"rooms3d")) ++failures;
+        cJSON_Delete(physical); cJSON_Delete(previous);
+        for (int i=0;i<3;++i) {
+            Preview perspective={.story=private_story,.parent=i==2 ? 0 : 1};
+            append(&perspective.speaker,i==1 ? "Mara" : "Lee");
+            Json *messages=cJSON_CreateArray();
+            world_character_messages(&perspective,messages);
+            const bool seen=strstr(js(messages->child,"content"),"sealed ledger")!=nullptr;
+            if (seen!=(i==0)) ++failures;
+            cJSON_Delete(messages); release(&perspective.speaker);
+        }
+    }
+    cJSON_Delete(private_events); cJSON_Delete(private_story); cJSON_Delete(private_draft);
+    cJSON_DeleteItemFromObjectCaseSensitive(badge,"carriedBy");
+    cJSON_DeleteItemFromObjectCaseSensitive(badge,"worn");
+    Json *desk=cJSON_GetArrayItem(entities,0);
+    put(desk,"placement",cJSON_Parse("{\"target\":\"badge\",\"relation\":\"beside\"}"));
+    put(badge,"placement",cJSON_Parse("{\"target\":\"desk\",\"relation\":\"on\"}"));
+    if (!rejected(input)) ++failures;
+    cJSON_DeleteItemFromObjectCaseSensitive(desk,"placement");
+    cJSON_Delete(cJSON_DetachItemViaPointer(entities,badge));
+    cJSON_Delete(cJSON_DetachItemViaPointer(entities,visitor));
+    cJSON_DeleteItemFromObjectCaseSensitive(input,"knowledge");
+    cJSON_DeleteItemFromObjectCaseSensitive(input,"physical");
     if (!edited(input,"{\"op\":\"lock\",\"ref\":\"HALL\",\"field\":\"description\"}") ||
         edited(input,"{\"op\":\"set\",\"ref\":\"hall\",\"field\":\"description\",\"value\":\"Another hall.\"}") ||
         edited(input,"{\"op\":\"remove\",\"ref\":\"hall\"}") ||
@@ -88,7 +207,7 @@ int world_compiler_test(void)
 int world_compiler_scaling(void)
 {
     const int sizes[]={100,1000,10000,100000};
-    puts("entities,compile_ms,validate_ms,index_lookup_us,linear_lookup_us");
+    puts("entities,compile_ms,validate_ms,index_lookup_us,linear_lookup_us,description_edit_ms");
     for (size_t sample=0;sample<sizeof sizes/sizeof *sizes;++sample) {
         const int n=sizes[sample];
         Json *input=cJSON_CreateObject(), *entries=cJSON_AddArrayToObject(input,"entities");
@@ -121,9 +240,14 @@ int world_compiler_scaling(void)
             if (entry!=last) abort();
         }
         clock_t linear=clock();
-        printf("%d,%.3f,%.3f,%.3f,%.3f\n",n,1000.0*(compiled-start)/CLOCKS_PER_SEC,
-               1000.0*(validated-compiled)/CLOCKS_PER_SEC,
-               10.0*(indexed-lookup)/CLOCKS_PER_SEC,10000.0*(linear-indexed)/CLOCKS_PER_SEC);
+        put(draft,"wir",input);
+        input=nullptr;
+        const clock_t edit=clock();
+        if (!wir_update_description(draft,key,"An updated room.",&error)) abort();
+        const clock_t edited=clock();
+        printf("%d,%.3f,%.3f,%.3f,%.3f,%.3f\n",n,1000.0*(compiled-start)/CLOCKS_PER_SEC,
+               1000.0*(validated-compiled)/CLOCKS_PER_SEC,10.0*(indexed-lookup)/CLOCKS_PER_SEC,
+               10000.0*(linear-indexed)/CLOCKS_PER_SEC,1000.0*(edited-edit)/CLOCKS_PER_SEC);
         world_index_close(&keys); cJSON_Delete(staged); cJSON_Delete(story);
         cJSON_Delete(draft); cJSON_Delete(input); release(&error);
     }

@@ -160,19 +160,37 @@ enum { PARTY_PLANNERS = 2, PARTY_SESSION_STEPS = 24 };
 
 typedef enum { DRAFT_IDLE, DRAFT_FILLING, DRAFT_PAUSED } DraftState;
 
+enum { BOOTSTRAP_WORKERS = 4 };
+
+typedef struct {
+    Inference *job;
+    Text output, thinking, error;
+    int task, count;
+    size_t source_offset, source_bytes;
+    uint64_t started;
+    bool cancelled;
+} DraftWorker;
+
 typedef struct {
     Json *menu, *running, *draft, *draft_journal;
+    Json *draft_tasks;
+    const Json *bound_story;
     Inference *job;
     Text control_story, output, thinking, error, premise, references, draft_direction, draft_issue;
     PartyRevision draft_base, observed, wave_base;
     PartyPlan plans[PARTY_PLANNERS];
+    DraftWorker draft_workers[BOOTSTRAP_WORKERS];
     int event_actors[PARTY_SESSION_STEPS], event_count, event_next;
     int selected, cursor, steps, party_size, room_count, draft_page, wave_size, next_commit, wave, committed, planned_head;
     DraftState draft_state;
     size_t draft_batches;
     int draft_failures, draft_batch_size;
+    int task_workers, task_requests, task_budget, task_batch;
+    int task_token_budget;
+    double task_reported_tokens;
     char draft_origin[17], draft_name[71], regenerate_ref[71];
     bool draft_stale, hierarchical_job;
+    bool task_run;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
 
@@ -300,6 +318,8 @@ bool physics_tune(Json *settings, const Json *op);
 void physics_describe(const Json *settings, Text *out);
 bool simulation_enabled(const Json *story);
 Json *simulation_state(const Json *story, int head);
+Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts, Text *error);
+void simulation_bootstrap_append(Json *story, int head, const Json *operation);
 void simulation_observations(const Json *story, int head, const char *character, Text *out, bool details);
 void simulation_attitude(const Json *story, int head, const char *character, Text *out);
 void simulation_command(App *a, const char *verb, const char *arg);

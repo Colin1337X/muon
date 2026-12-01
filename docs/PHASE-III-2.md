@@ -25,12 +25,37 @@ Use `/bootstrap list` and `/bootstrap open NAME` to switch saved drafts within a
 - Use `/bootstrap regenerate hall Describe the shutters.` to request a new description. The runtime preserves the reference, parent, relationships, and all other records. A locked description or cited fact blocks the request.
 - Use `/bootstrap patch {"op":"set","ref":"lee","field":"parent","value":"dock"}` to move a character. Patch groups are `entities`, `connections`, `sources`, and `facts`. A connection uses `from` and `to`. Adding an entity, source, or fact uses a `value` object. Use `/bootstrap undo` to reverse the latest edit since the last compacted snapshot.
 - Use `/bootstrap source-file survey "/path/to/survey.md"` in the local terminal, or choose **Add world draft source** in the browser library. The file must be text, Markdown, or JSON. Use `/bootstrap sources` or `/bootstrap sources survey` to inspect imported sources and their facts. Supply the quote and optional UTF-8 byte offset when adding a source fact.
+- Use `/bootstrap source-directory "/path/to/sources" 2` in the local terminal to import supported files down two directory levels. One validated edit applies the import. The browser upload reads a file selected on the browser device.
+
+## Schedule generation and source extraction
+
+1. Open a typed draft with named parent entities. Run `/bootstrap task add lower room 2` and `/bootstrap task add upper room 2` to build out separate buildings.
+2. Use `/bootstrap task add task-1-1 object 1 1` to place an object in the first room from task 1. The last argument identifies the prerequisite task.
+3. Set up to four workers with `/bootstrap task workers 4` and set the request ceiling with `/bootstrap task budget 100`. The gateway and model provider determine how many requests can execute concurrently. The default request ceiling is 72 per draft.
+4. Use `/bootstrap task run` to start or resume, `/bootstrap tasks` to inspect status, and `/bootstrap task pause` to stop scheduling after active requests finish. Restart restores progress and waits for an explicit run command. `/bootstrap task cancel ID` cancels an incomplete task and preserves its accepted batches.
+5. Use `/bootstrap task extract SOURCE` to queue extraction from an imported source. Chunks of up to 4,800 bytes prefer paragraph boundaries. The compiler checks that each model-proposed quote occurs in the chunk and stores its byte offset. The subject, predicate, and value are the model's interpretation of that quote. Review them before using the fact as authority.
+
+`/bootstrap presets` lists built-in and saved construction presets. `/bootstrap preset load "Large city"` loads worker, request, and batch settings. Use `save`, `duplicate`, `rename`, and `delete` for custom presets. `export NAME` shows versioned JSON, and `import NAME JSON` validates that format. Presets contain scheduling settings and no connection credentials. `/bootstrap task batch auto|N` sets batch sizing.
+
+Task inference uses the `world-compiler` gateway route. The gateway administrator can supply `NEUTRINO_COMPILER_ENDPOINT`, `NEUTRINO_COMPILER_MODEL`, and `NEUTRINO_COMPILER_KEY` in the server environment. A shared llama.cpp endpoint keeps the configured slot behavior.
+
+Use `/bootstrap task tokens N` to stop scheduling once the provider has reported at least N tokens, or `off` to disable this threshold. Requests already running may finish. The task panel reports the last elapsed time and TTFT when available. For KoboldCpp model IDs the compiler asks the chat template to disable thinking. `NEUTRINO_COMPILER_NO_THINK=0` overrides that choice.
+
+## Expand an accepted location
+
+Open an empty draft and use `/bootstrap expand nwc-ID room 2` to plan two rooms under an accepted building or floor. Run the task, review the new rooms, then accept them. The original location keeps its stable ID. The compiler verifies that any accepted parent or connection endpoint is visible in the current branch before staging changes. To connect a new room to an accepted room, include the accepted room in the WIR as a read-only external scope and use its stable ID in the connection.
 
 ## Representation and authority
 
-WIR version 1 requires an `entities` array. Each entity has a symbolic `ref`, `type`, `name` and `description`, with an optional `parent` and source `fact`. References are case-insensitive for ASCII characters. Hierarchy types can skip levels in the order world, region, settlement, district, building, floor and room. Characters and objects require a room parent. Strictly increasing ranks preclude containment cycles. Undirected traversal connections link rooms and are independent of hierarchy.
+WIR version 1 requires an `entities` array. Each entity has a symbolic `ref`, `type`, `name` and `description`, with an optional `parent` and source `fact`. References are case-insensitive for ASCII characters. Hierarchy types can skip levels in the order world, region, settlement, district, building, floor and room. Controllable characters, NPCs, and objects require a room parent. Strictly increasing ranks preclude containment cycles. Undirected traversal connections link rooms and are independent of hierarchy. Objects can reference a same-room `carriedBy` character, optionally with `worn: true`, or a same-room `placement` with a target object and an `in`, `on`, `under`, or `beside` relation.
 
 Optional `sources` carry a `ref`, `title` and inline `text` of up to 256 KiB per source. Optional `facts` carry a `ref`, `source` and verbatim `quote`. A quote must occur in its source. A referenced fact adds its citation to the accepted entity. Names and descriptions describe fictional state. The compiler verifies the quote's presence. Semantic entailment and conflicts between sources still require review.
+
+Use `knowledge` to grant a private belief, memory, or sourced quote to a character. Each record has a `ref`, a `recipient` character reference, and either a `text` or a `fact` reference. On acceptance, only the recipient's model context includes the record, and only on branches that include the acceptance. A character's optional `objective` initializes their autopilot profile.
+
+Use `physical` to seed local 3D layouts. Each record has a `ref`, a `room` reference, metre-based `min` and `max` vectors, and optional ordered `setup` operations such as `scene_place`, `scene_material`, or `scene_body`. The compiler validates operations on a copy of the branch's simulation state and only commits them on acceptance. Setting `resolve` to true allows the story's existing uncertainty policy to resolve supported placeholders. Numerical solvers start on demand through the simulation interface.
+
+Catalog types include `rule`, `organization`, `history`, `currency`, `market`, `price`, `environment`, and `relationship`. Optional typed `properties` carry data such as chronology, supported environmental units, currency links, affiliations, and relationship endpoints. A relationship score initializes the corresponding bond. Economy records are inspectable world data. Use `start` for the starting minute, automatic clock step, weather, and default location. It can also be edited with `/bootstrap patch {"op":"start","value":{...}}`.
 
 `src/world_compile.c` builds native hash indices and resolves symbolic references into normalized records. `src/world.c` validates world names, placement and connections against the active branch, then emits native events. Draft-local references survive draft renames. Accepted events receive serialized `nwc-*` IDs with stable initial parent and connection references. Character relocation continues to use the existing world state. Hierarchy and citation records are available through the compiler panel. They add no narrator-facing retrieval tools.
 
@@ -43,12 +68,12 @@ Checkpoint writes use the workspace's atomic save path. Typed drafts store a bas
 | Area | Current state |
 | --- | --- |
 | Representation and identity | WIR 1, draft-local references, stable event IDs for new compiler output, branch-aware retrieval. General identity migration and canonical rename remain open. |
-| Generation | Flat multi-batch generation and one hierarchical WIR proposal, with a single retry that includes validation feedback. Dependency-aware planning, parallel construction, task persistence, budgets and named presets remain open. |
-| Index and validation | Native exact reference, name and undirected-edge indices during validation. Inspect supports exact reference, name, type and immediate children with a 20-row limit. Persistent adjacency, alias and text search indices and model retrieval tools remain open. |
+| Generation | Flat batches, a hierarchical WIR proposal, and typed tasks with explicit prerequisites, independent workers, adaptive or fixed batch sizing, persisted progress, request and reported-token limits, and named presets. Automatic planning across all modules and strict preflight token quotas remain open. |
+| Index and validation | Native exact reference, name and undirected-edge indices, plus incremental validation for description edits. Structural changes revalidate the draft. Inspect and the narrator's `world_inspect` support paginated references, name, type, children, and text search. Persistent adjacency, alias and full-text indices remain open. |
 | Persistence and editing | Named checkpoints, typed patch replay and compaction, undo since compaction, validated rebase, entity and field locks, and selective description regeneration. Flat batches still use snapshot checkpoints. Structural model regeneration remains open. |
-| Sources | Bounded text, Markdown and JSON imports through the terminal and browser, exact quote and byte-offset validation, source precedence and fact locks. Semantic extraction, chunking, directory ingestion and contradiction resolution remain open. |
-| World features | Hierarchy, rooms, traversal, controllable parties and room objects. Organizations, economies, timelines, inventory generation, lazy expansion and detail levels remain open. |
-| Simulation and knowledge | Existing physics, uncertainty and character knowledge behavior remains available. Compiler-generated physical setup, BSPR integration, and generated private knowledge are open. |
+| Sources | Bounded text, Markdown and JSON imports, local directory selection, resumable chunk extraction, exact quote and byte-offset validation, source precedence, conflict review, and fact locks. Automatic contradiction resolution remains open. |
+| World features | Hierarchy, traversal, controllable parties and NPCs, starting inventories, world catalog and chronology, initialized bonds, and explicit branch-aware expansion of accepted locations. Inspect shows semantic detail levels. Automatic expansion policies, simulation detail transitions, and autonomous inventory and economy generation remain open. |
+| Simulation and knowledge | Validated room initialization, branch-local private knowledge, per-character objectives, and explicit resolution of supported uncertainty markers. Lazy solver lifecycle, automatic generation of setup and grants, and public knowledge scopes remain open. |
 | Resource handling | Index allocation failures return validation errors. End-to-end allocator recovery and resumable resource ceilings remain open. |
 
 ## Verification and reproduction

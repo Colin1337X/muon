@@ -51,6 +51,8 @@ const char *env(const char *name, const char *fallback);
 
 char *read_file(const char *path);
 char *read_text(const char *path, size_t limit);
+typedef bool (*WorkspaceFileVisitor)(const char *path, const char *name, void *context);
+bool workspace_visit_files(const char *path, unsigned depth, size_t limit, WorkspaceFileVisitor visit, void *context);
 bool write_file(const char *path, const char *data, bool replace);
 
 typedef struct {
@@ -125,7 +127,7 @@ enum { NEUTRINO_GATEWAY_MESSAGE_LIMIT = 512 };
 typedef struct {
     int slot, max_tokens, timeout_ms, reasoning_budget_tokens;
     const char *json_schema;
-    bool include_usage;
+    bool include_usage, disable_thinking;
 } RequestOptions;
 typedef struct {
     double tokens_per_second;
