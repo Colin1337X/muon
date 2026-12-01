@@ -155,7 +155,7 @@ static char *read_bytes(const char *path, size_t *size, size_t limit)
     *size = out.len;
     return out.data ? out.data : copy("");
 }
-static char *read_text(const char *path, size_t limit)
+char *read_text(const char *path, size_t limit)
 {
     size_t n;
     char *data = read_bytes(path, &n, limit);

@@ -171,7 +171,7 @@ typedef struct {
     DraftState draft_state;
     size_t draft_batches;
     int draft_failures, draft_batch_size;
-    char draft_origin[17], draft_name[71];
+    char draft_origin[17], draft_name[71], regenerate_ref[71];
     bool draft_stale, hierarchical_job;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
@@ -272,6 +272,7 @@ Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Tex
 Json *world_wir(const Json *story, int head);
 void world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
+bool phase_upload_source(App *a, const char *ref, const char *name, const char *data);
 bool phase_manual_allowed(App *a);
 bool phase_tick(App *a);
 Json *phase_status(const App *a);

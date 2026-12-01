@@ -26,6 +26,16 @@ static bool rejected(Json *input)
     return ok;
 }
 
+static bool edited(Json *input, const char *operation)
+{
+    Text error={0};
+    Json *op=cJSON_Parse(operation);
+    const bool success=wir_edit(input,op,&error);
+    cJSON_Delete(op);
+    release(&error);
+    return success;
+}
+
 int world_compiler_test(void)
 {
     int failures=0;
@@ -52,7 +62,23 @@ int world_compiler_test(void)
     set(hall,"ref","DESK");
     if (!rejected(input)) ++failures;
     set(hall,"ref","hall");
-    set(cJSON_GetArrayItem(at(input,"facts"),0),"quote","This is absent.");
+    if (!edited(input,"{\"op\":\"lock\",\"ref\":\"HALL\",\"field\":\"description\"}") ||
+        edited(input,"{\"op\":\"set\",\"ref\":\"hall\",\"field\":\"description\",\"value\":\"Another hall.\"}") ||
+        edited(input,"{\"op\":\"remove\",\"ref\":\"hall\"}") ||
+        !edited(input,"{\"op\":\"set\",\"ref\":\"hall\",\"field\":\"name\",\"value\":\"Reading Hall\"}") ||
+        !edited(input,"{\"op\":\"lock\",\"group\":\"facts\",\"ref\":\"layout\"}") ||
+        edited(input,"{\"op\":\"set\",\"group\":\"facts\",\"ref\":\"layout\",\"field\":\"quote\",\"value\":\"Another quote.\"}"))
+        ++failures;
+    Json *revision=wir_compile(input,&error);
+    const Json *renamed=wir_find(revision,"rooms","hall");
+    if (!renamed || strcmp(js(renamed,"name"),"Reading Hall") ||
+        !wir_locked(renamed,"description") || !at(at(renamed,"provenance"),"locks") ||
+        strcmp(js(cJSON_GetArrayItem(at(revision,"characters"),0),"room"),"Reading Hall"))
+        ++failures;
+    cJSON_Delete(revision);
+    if (!edited(input,"{\"op\":\"unlock\",\"group\":\"facts\",\"ref\":\"layout\"}") ||
+        !edited(input,"{\"op\":\"set\",\"group\":\"facts\",\"ref\":\"layout\",\"field\":\"quote\",\"value\":\"This is absent.\"}"))
+        ++failures;
     if (!rejected(input)) ++failures;
     cJSON_Delete(staged); cJSON_Delete(story); cJSON_Delete(draft); cJSON_Delete(input); release(&error);
     if (failures) fprintf(stderr,"World compiler failed %d assertions.\n",failures);

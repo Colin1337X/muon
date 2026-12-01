@@ -449,6 +449,9 @@ static Json *compiled_event(int head, const Json *entry, const char *type, const
     }
     const Json *source=at(entry,"provenance");
     if (source) put(event,"provenance",cJSON_Duplicate(source,true));
+    static const char *const metadata[]={"locks","objective","material"};
+    for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
+        if (at(entry,metadata[i])) put(event,metadata[i],cJSON_Duplicate(at(entry,metadata[i]),true));
     return event;
 }
 
@@ -561,7 +564,9 @@ Json *world_wir(const Json *story, int head)
         if (*js(event,"nwcFrom")) {
             set(entry,"from",js(event,"nwcFrom")); set(entry,"to",js(event,"nwcTo"));
         }
-        if (at(event,"provenance")) put(entry,"provenance",cJSON_Duplicate(at(event,"provenance"),true));
+        static const char *const metadata[]={"provenance","locks","objective","material"};
+        for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
+            if (at(event,metadata[i])) put(entry,metadata[i],cJSON_Duplicate(at(event,metadata[i]),true));
         if (!cJSON_AddItemToArray(entities,entry)) abort();
     }
     free(visible);

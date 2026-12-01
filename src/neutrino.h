@@ -50,6 +50,7 @@ void integer(Json *obj, const char *key, int value);
 const char *env(const char *name, const char *fallback);
 
 char *read_file(const char *path);
+char *read_text(const char *path, size_t limit);
 bool write_file(const char *path, const char *data, bool replace);
 
 typedef struct {

@@ -3594,6 +3594,10 @@ static int browser_action(App *a, const Json *input, Text *error)
         if (strlen(text) > EDIT_LIMIT) { append(error, "Input exceeds the 2 MiB limit."); return 413; }
         prompt_set(a, text);
         submit(a);
+    } else if (!strcmp(action,"bootstrap-source") &&
+               cJSON_IsString(at(input,"name")) && cJSON_IsString(at(input,"text"))) {
+        phase_upload_source(a,"",js(input,"name"),js(input,"text"));
+        save(a);
     } else if (!strcmp(action,"model-close")) {
         a->model_menu.open = false;
     } else if (!strcmp(action,"model-catalog") && a->model_menu.open && cJSON_IsNumber(at(input,"provider"))) {

@@ -18,6 +18,14 @@ Steps 2 and 3 can be replaced by this standalone command:
 
 Use `/bootstrap list` and `/bootstrap open NAME` to switch saved drafts within a story. `/bootstrap open @default` opens the original checkpoint slot. After restart, reopen a named draft by name. The app checks the base fingerprint before accepting. `/bootstrap rebase` reruns native validation against the current branch and updates the fingerprint only if the draft can still be applied.
 
+## Edit a draft and manage sources
+
+- Use `/bootstrap edit hall A public reading room with clockwork shutters.` to change the description.
+- Use `/bootstrap lock hall name` to protect the name, or omit the field to lock the entire entity. `/bootstrap unlock hall name` removes that lock. To lock a fact, use `/bootstrap patch {"op":"lock","group":"facts","ref":"layout"}`.
+- Use `/bootstrap regenerate hall Describe the shutters.` to request a new description. The runtime preserves the reference, parent, relationships, and all other records. A locked description or cited fact blocks the request.
+- Use `/bootstrap patch {"op":"set","ref":"lee","field":"parent","value":"dock"}` to move a character. Patch groups are `entities`, `connections`, `sources`, and `facts`. A connection uses `from` and `to`. Adding an entity, source, or fact uses a `value` object. Use `/bootstrap undo` to reverse the latest edit since the last compacted snapshot.
+- Use `/bootstrap source-file survey "/path/to/survey.md"` in the local terminal, or choose **Add world draft source** in the browser library. The file must be text, Markdown, or JSON. Use `/bootstrap sources` or `/bootstrap sources survey` to inspect imported sources and their facts. Supply the quote and optional UTF-8 byte offset when adding a source fact.
+
 ## Representation and authority
 
 WIR version 1 requires an `entities` array. Each entity has a symbolic `ref`, `type`, `name` and `description`, with an optional `parent` and source `fact`. References are case-insensitive for ASCII characters. Hierarchy types can skip levels in the order world, region, settlement, district, building, floor and room. Characters and objects require a room parent. Strictly increasing ranks preclude containment cycles. Undirected traversal connections link rooms and are independent of hierarchy.
@@ -28,7 +36,7 @@ Optional `sources` carry a `ref`, `title` and inline `text` of up to 256 KiB per
 
 Flat batches keep exact-count, pause and resume behavior. Batch size grows on short successful replies and falls after long replies or a retry. A retry receives the validator's diagnostic when available. Context contains recent names and up to four explicit matches per type from `[[exact name]]` references in extension or resume guidance. For example, use `/bootstrap extend Connect the new annex to [[Reading Hall]]`.
 
-Checkpoint writes use the workspace's atomic save path. The checkpoint holds the validated snapshot, settings and an operation journal. Accepting a draft moves the journal into the corresponding bootstrap run. Restart loads the last complete snapshot. Journals record operation summaries and do not replay independently of the snapshot.
+Checkpoint writes use the workspace's atomic save path. Typed drafts store a base WIR snapshot and validated edit operations. Restart replays the operations and recovers the valid prefix of an invalid patch sequence. After 64 edits the next edit compacts the draft into a fresh snapshot. The workspace still serializes the whole document during a save. Flat generation retains snapshot checkpoints. The accepted run retains operation summaries, source files, and facts.
 
 ## Capability status
 
@@ -37,8 +45,8 @@ Checkpoint writes use the workspace's atomic save path. The checkpoint holds the
 | Representation and identity | WIR 1, draft-local references, stable event IDs for new compiler output, branch-aware retrieval. General identity migration and canonical rename remain open. |
 | Generation | Flat multi-batch generation and one hierarchical WIR proposal, with a single retry that includes validation feedback. Dependency-aware planning, parallel construction, task persistence, budgets and named presets remain open. |
 | Index and validation | Native exact reference, name and undirected-edge indices during validation. Inspect supports exact reference, name, type and immediate children with a 20-row limit. Persistent adjacency, alias and text search indices and model retrieval tools remain open. |
-| Persistence and editing | Named checkpoints, replay-free recovery, operation summaries, validated rebase, and draft rename. Incremental on-disk journal replay, compaction, fact locking and selective regeneration remain open. |
-| Sources | Inline structured text sources, exact quote validation and entity citations. File and document extraction, chunking, contradiction resolution and model-driven source ingestion remain open. |
+| Persistence and editing | Named checkpoints, typed patch replay and compaction, undo since compaction, validated rebase, entity and field locks, and selective description regeneration. Flat batches still use snapshot checkpoints. Structural model regeneration remains open. |
+| Sources | Bounded text, Markdown and JSON imports through the terminal and browser, exact quote and byte-offset validation, source precedence and fact locks. Semantic extraction, chunking, directory ingestion and contradiction resolution remain open. |
 | World features | Hierarchy, rooms, traversal, controllable parties and room objects. Organizations, economies, timelines, inventory generation, lazy expansion and detail levels remain open. |
 | Simulation and knowledge | Existing physics, uncertainty and character knowledge behavior remains available. Compiler-generated physical setup, BSPR integration, and generated private knowledge are open. |
 | Resource handling | Index allocation failures return validation errors. End-to-end allocator recovery and resumable resource ceilings remain open. |

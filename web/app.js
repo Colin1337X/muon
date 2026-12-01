@@ -574,13 +574,25 @@ const upload = byId("upload");
 document.querySelectorAll("[data-upload]").forEach(node => {
     node.onclick = () => {
         uploadKind = node.dataset.upload;
-        upload.accept = uploadKind === "import" ? ".json,.jsonl,.png" : ".json";
+        upload.accept = uploadKind === "import" ? ".json,.jsonl,.png" :
+            uploadKind === "bootstrap-source" ? ".txt,.md,.markdown,.json" : ".json";
         upload.value = "";
         upload.click();
     };
 });
 upload.onchange = async () => {
-    if (upload.files[0] && await mutate(uploadKind, upload.files[0])) drawer("library", false);
+    const file = upload.files[0];
+    if (!file) return;
+    if (uploadKind !== "bootstrap-source") {
+        if (await mutate(uploadKind, file)) drawer("library", false);
+        return;
+    }
+    try {
+        if (!file.size || file.size > 256 * 1024) throw new Error("Choose a source file of up to 256 KiB.");
+        const text = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
+        if (text.includes("\0")) throw new Error("Choose a UTF-8 text file.");
+        if (await mutate("action", {action: "bootstrap-source", name: file.name, text})) drawer("library", false);
+    } catch (error) { alertText(error); }
 };
 byId("login-form").addEventListener("submit", async event => {
     event.preventDefault();
