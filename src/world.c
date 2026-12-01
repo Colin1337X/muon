@@ -366,6 +366,22 @@ void world_context(const Json *story, int head, Text *out)
         format(out,"%s said here: %s\n",*actor ? actor : "Player",js(event,"text"));
     }
     cJSON_Delete(state);
+    const Json *knowledge=at(story,"characterKnowledge"), *grant;
+    if (!knowledge || !knowledge->child) return;
+    int count=0;
+    bool *visible=nullptr;
+    cJSON_ArrayForEach(grant,knowledge) {
+        const char *scope=js(grant,"visibility");
+        const bool narrator=!strcmp(scope,"narrator");
+        if (!narrator && strcmp(scope,"public")) continue;
+        if (!visible) visible=path_ids(story,head,&count);
+        const int anchor=number(grant,"anchor");
+        if (anchor<0 || anchor>count || !visible[anchor]) continue;
+        if (out->len+strlen(js(grant,"fact"))>22000) break;
+        format(out,"%s (%s): %s\n",narrator ? "Narrator-only background to keep out of character dialogue" :
+            "Public world knowledge",js(grant,"kind"),js(grant,"fact"));
+    }
+    free(visible);
 }
 
 const char *world_room(const Json *story, int head, Text *out)
@@ -624,7 +640,7 @@ void world_append_events(Json *story, int head, Json *staged)
         if (!strcmp(js(event,"type"),"knowledge_seed")) {
             const Json *recipient=world_index_find(&refs,js(event,"recipientRef"),nullptr);
             cJSON_DeleteItemFromObjectCaseSensitive(event,"type");
-            set(event,"recipientId",js(recipient,"nwcId"));
+            if (recipient) set(event,"recipientId",js(recipient,"nwcId"));
             integer(event,"anchor",head);
             if (!cJSON_AddItemToArray(array(story,"characterKnowledge"),event)) abort();
             continue;
@@ -690,6 +706,20 @@ Json *world_wir(const Json *story, int head)
     return document;
 }
 
+void world_wir_detail(const Json *story, int head, Json *document, const char *ref)
+{
+    Json *entry=wir_find(document,"entities",ref);
+    const Json *log=at(story,"simLog");
+    if (strcmp(js(entry,"type"),"room") || !log || !log->child) return;
+    Json *state=simulation_state(story,head);
+    const Json *settings=at(state,"physics"), *layout=named(at(settings,"rooms3d"),js(entry,"name"));
+    if (layout) {
+        const bool field_loaded=at(layout,"flowFrame") && equal_name(js(settings,"active3d"),js(layout,"name"));
+        integer(entry,"detailLevel",field_loaded ? 5 : 4);
+    }
+    cJSON_Delete(state);
+}
+
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target)
 {
     if (strcmp(relation,"in") && strcmp(relation,"on") && strcmp(relation,"under") && strcmp(relation,"beside"))
@@ -747,6 +777,7 @@ bool world_inspect(const Json *story, int head, const Json *args, Text *out)
         const char *query=js(args,"query");
         if (!cJSON_IsString(at(args,"query")) || strlen(query)>120) return false;
         Json *accepted=world_wir(story,head);
+        if (!offset) world_wir_detail(story,head,accepted,query);
         wir_inspect_page(accepted,query,(size_t)offset,out);
         cJSON_Delete(accepted);
         return true;
@@ -934,14 +965,18 @@ void world_character_messages(const Preview *p, Json *messages)
     const Json *grants = at(p->story, "characterKnowledge");
     const Json *node = path->child, *grant;
     cJSON_ArrayForEach(grant, grants) {
-        if (!equal_name(js(grant, "recipient"), speaker)) continue;
+        const char *scope=js(grant,"visibility");
+        if (strcmp(scope,"public") && ((*scope && strcmp(scope,"private")) ||
+            !equal_name(js(grant,"recipient"),speaker))) continue;
         const int anchor = number(grant, "anchor");
         /* Grants can be appended from a rewind, so each record checks its own source. */
         for (node = path->child; node && number(node, "id") < anchor; node = node->next) {}
         if (anchor < 0 || (anchor && number(node, "id") != anchor)) continue;
         const char *fact = js(grant, "fact");
         if (rules.len + strlen(fact) > 8192) break;
-        format(&rules, "\nShared with you: %s", fact);
+        if (!strcmp(scope,"public")) format(&rules,"\nPublic knowledge (%s): %s",js(grant,"kind"),fact);
+        else if (*scope) format(&rules,"\nYour private knowledge (%s): %s",js(grant,"kind"),fact);
+        else format(&rules,"\nShared with you: %s",fact);
     }
     character_message(messages, "system", str(&rules));
     release(&rules);
@@ -1294,7 +1329,8 @@ void world_command(App *a, const char *verb, char *argument)
         return;
     }
     if (!*js(state,"room")) {
-        app_status(a,"Create a starting room with /room first.");
+        if (strcmp(verb,"go") || !phase_expand_on_approach(a,name))
+            app_status(a,"Create a starting room with /room first.");
         cJSON_Delete(state);
         return;
     }
@@ -1314,6 +1350,7 @@ void world_command(App *a, const char *verb, char *argument)
         else add_event(a, verb, name, text, room, actor);
     } else if (!strcmp(verb, "go")) {
         Json *target = named(rooms, name);
+        if (!target && phase_expand_on_approach(a,name)) { cJSON_Delete(state); return; }
         if (!target || !linked(state, room, js(target, "name"))) app_status(a, "Choose an exit shown by /world.");
         else add_event(a, "move", js(target, "name"), "", room, actor);
     } else if (!strcmp(verb, "take") || !strcmp(verb, "drop")) {

@@ -176,7 +176,7 @@ typedef struct {
     Json *draft_tasks;
     const Json *bound_story;
     Inference *job;
-    Text control_story, output, thinking, error, premise, references, draft_direction, draft_issue;
+    Text control_story, output, thinking, error, premise, references, draft_direction, draft_issue, plan_direction;
     PartyRevision draft_base, observed, wave_base;
     PartyPlan plans[PARTY_PLANNERS];
     DraftWorker draft_workers[BOOTSTRAP_WORKERS];
@@ -188,8 +188,8 @@ typedef struct {
     int task_workers, task_requests, task_budget, task_batch;
     int task_token_budget;
     double task_reported_tokens;
-    char draft_origin[17], draft_name[71], regenerate_ref[71];
-    bool draft_stale, hierarchical_job;
+    char draft_origin[17], draft_name[71], regenerate_ref[71], planning_ref[71];
+    bool draft_stale, hierarchical_job, planning_job;
     bool task_run;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
@@ -288,9 +288,11 @@ void world_actor_context(const Json *story, int head, const char *name, Text *ou
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
 Json *world_wir(const Json *story, int head);
+void world_wir_detail(const Json *story, int head, Json *document, const char *ref);
 void world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_upload_source(App *a, const char *ref, const char *name, const char *data);
+bool phase_expand_on_approach(App *a, const char *name);
 bool phase_manual_allowed(App *a);
 bool phase_tick(App *a);
 Json *phase_status(const App *a);

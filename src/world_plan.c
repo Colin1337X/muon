@@ -1,0 +1,100 @@
+#include "world_compile.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int exact_count(const Json *value)
+{
+    if (!cJSON_IsNumber(value) || !(value->valuedouble>=1 && value->valuedouble<=INT_MAX) ||
+        value->valuedouble!=(double)value->valueint) return 0;
+    return value->valueint;
+}
+
+static const Json *deferred_parent(const Json *tasks, const Json *dependencies, const char *ref)
+{
+    const Json *dependency;
+    cJSON_ArrayForEach(dependency,dependencies) {
+        const int id=exact_count(dependency);
+        char prefix[24];
+        snprintf(prefix,sizeof prefix,"task-%d-",id);
+        const size_t length=strlen(prefix);
+        if (strncmp(ref,prefix,length) || ref[length]<'1' || ref[length]>'9') continue;
+        char *end;
+        errno=0;
+        const long ordinal=strtol(ref+length,&end,10);
+        const Json *parent=cJSON_GetArrayItem(tasks,id-1);
+        if (!errno && !*end && ordinal>0 && ordinal<=number(parent,"count")) return parent;
+    }
+    return nullptr;
+}
+
+Json *wir_task_plan(const Json *document, const Json *proposal, Text *error)
+{
+    const Json *entries=at(proposal,"tasks");
+    if (!cJSON_IsObject(proposal) || !proposal->child || proposal->child->next ||
+        !cJSON_IsArray(entries) || !entries->child) {
+        append(error,"A plan needs a non-empty tasks array."); return nullptr;
+    }
+    const int total=cJSON_GetArraySize(entries);
+    unsigned char *seen=calloc((size_t)total+1,1);
+    if (!seen) { append(error,"Could not allocate the dependency index."); return nullptr; }
+    Json *tasks=cJSON_CreateArray();
+    const Json *entry;
+    int id=0;
+    cJSON_ArrayForEach(entry,entries) {
+        ++id;
+        const char *parent=js(entry,"parent"), *type=js(entry,"type");
+        const int count=exact_count(at(entry,"count"));
+        const Json *after=at(entry,"after"), *field;
+        if (!cJSON_IsObject(entry) || !*parent || !*type || !count || (after && !cJSON_IsArray(after)) ||
+            cJSON_GetArraySize(entry)!=(after ? 4 : 3)) {
+            format(error,"Task %d needs parent, type, count, and an optional after array.",id); goto invalid;
+        }
+        cJSON_ArrayForEach(field,entry) {
+            const char *key=field->string;
+            if (strcmp(key,"parent") && strcmp(key,"type") && strcmp(key,"count") && strcmp(key,"after")) {
+                format(error,"Unknown task property in task %d.",id); goto invalid;
+            }
+        }
+        cJSON_ArrayForEach(field,after) {
+            const int dependency=exact_count(field);
+            if (!dependency || dependency>=id || seen[dependency]) {
+                format(error,"Task %d has an invalid or repeated prerequisite.",id); goto invalid;
+            }
+            seen[dependency]=1;
+        }
+        const Json *scope=wir_find(document,"entities",parent);
+        if (!scope) scope=deferred_parent(tasks,after,parent);
+        if (!scope || !wir_child_type(js(scope,"type"),type)) {
+            format(error,"Task %d cannot place %.*s under %.*s. Use an exact draft reference and a compatible child type.",
+                id,32,type,70,parent);
+            goto invalid;
+        }
+        cJSON_ArrayForEach(field,after) seen[field->valueint]=0;
+        if (!cJSON_AddItemToArray(tasks,cJSON_Duplicate(entry,true))) abort();
+    }
+    free(seen);
+    return tasks;
+invalid:
+    free(seen); cJSON_Delete(tasks);
+    return nullptr;
+}
+
+static bool dependency_done(const Json *tasks, const Json *reference)
+{
+    const int id=exact_count(reference);
+    const Json *dependency=id ? cJSON_GetArrayItem(tasks,id-1) : nullptr;
+    return dependency && number(dependency,"count")>0 && number(dependency,"completed")>=number(dependency,"count");
+}
+
+bool wir_task_dependencies_done(const Json *tasks, const Json *task)
+{
+    const Json *after=at(task,"after"), *dependency;
+    if (!after || (cJSON_IsNumber(after) && !after->valuedouble)) return true;
+    if (!cJSON_IsArray(after)) return dependency_done(tasks,after);
+    cJSON_ArrayForEach(dependency,after) if (!dependency_done(tasks,dependency)) return false;
+    return true;
+}

@@ -532,6 +532,7 @@ static void bootstrap_menu(App *a)
                 option(a,"Undo last draft edit","/bootstrap undo",false);
                 option(a,"Inspect reference sources","/bootstrap sources",false);
                 option(a,"Add generation task","/bootstrap task add ",true);
+                if (!p->draft_tasks) option(a,"Propose a scoped task plan","/bootstrap task plan-model ",true);
                 option(a,"Plan source fact extraction","/bootstrap task extract ",true);
                 if (p->draft_tasks) option(a,"Run or resume generation tasks","/bootstrap task run",false);
                 if (!a->browser && !a->ssh_session) {
@@ -690,6 +691,31 @@ static void restore_draft(App *a)
     p->draft_state=target_met(p) ? DRAFT_IDLE : DRAFT_PAUSED;
 }
 
+static void checkpoint_flat_draft(Json *checkpoint, const Json *draft)
+{
+    Json *saved=at(checkpoint,"draft");
+    const char *const append_only[]={"rooms","characters"};
+    if (!cJSON_IsObject(saved)) {
+        put(checkpoint,"draft",cJSON_Duplicate(draft,true));
+        return;
+    }
+    for (size_t i=0;i<sizeof append_only/sizeof *append_only;++i) {
+        const char *key=append_only[i];
+        const Json *entries=at(draft,key);
+        Json *persisted=at(saved,key);
+        const int count=cJSON_GetArraySize(persisted);
+        if (!cJSON_IsArray(persisted) || count>cJSON_GetArraySize(entries)) {
+            put(saved,key,cJSON_Duplicate(entries,true));
+            continue;
+        }
+        const Json *entry=cJSON_GetArrayItem(entries,count);
+        for (;entry;entry=entry->next)
+            if (!cJSON_AddItemToArray(persisted,cJSON_Duplicate(entry,true))) abort();
+    }
+    /* Link normalization can remove an earlier edge on a rebase. */
+    put(saved,"links",cJSON_Duplicate(at(draft,"links"),true));
+}
+
 static void checkpoint_edit(App *a, const Json *edit)
 {
     const PhaseMenu *p=&a->phase;
@@ -735,11 +761,8 @@ static void checkpoint_edit(App *a, const Json *edit)
                 if (!patches) patches=cJSON_AddArrayToObject(checkpoint,"patches");
                 if (!cJSON_AddItemToArray(patches,cJSON_Duplicate(edit,true))) abort();
             }
-        } else if (p->draft) {
-            Json *draft=cJSON_Duplicate(p->draft,true);
-            if (!draft) abort();
-            put(checkpoint,"draft",draft);
-        } else {
+        } else if (p->draft) checkpoint_flat_draft(checkpoint,p->draft);
+        else {
             cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"draft");
             cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"wirBase");
             cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"patches");
@@ -911,7 +934,9 @@ static void reset_draft(PhaseMenu *p)
     p->draft_origin[0]='\0';
     p->draft_stale=false;
     p->hierarchical_job=false;
+    p->planning_job=false;
     p->regenerate_ref[0]='\0';
+    p->planning_ref[0]='\0';
     p->task_run=false;
     p->task_requests=0;
     p->task_reported_tokens=0;
@@ -925,6 +950,7 @@ static void reset_draft(PhaseMenu *p)
     }
     clear(&p->draft_direction);
     clear(&p->draft_issue);
+    clear(&p->plan_direction);
 }
 
 static void journal_draft(PhaseMenu *p, const char *operation)
@@ -1067,10 +1093,9 @@ static void import_source_directory(App *a, const char *argument)
     cJSON_Delete(batch);
 }
 
-static void inspect_sources(App *a, const char *ref)
+static int inspect_source_records(App *a, const Json *document, const char *ref, int anchor)
 {
-    const Json *document=at(a->phase.draft,"wir"), *entry;
-    app_info(a,"World draft sources");
+    const Json *entry;
     int matches=0;
     cJSON_ArrayForEach(entry,at(document,"sources")) {
         const char *key=js(entry,"ref");
@@ -1082,6 +1107,7 @@ static void inspect_sources(App *a, const char *ref)
             if (same_name(key,js(fact,"source"))) ++facts;
         format(&a->info,"%s · %s · %zu bytes · priority %d · %d facts\n",
             key,js(entry,"title"),strlen(js(entry,"text")),number(entry,"precedence"),facts);
+        if (anchor) format(&a->info,"  Accepted at story revision %d\n",anchor);
         if (*ref) {
             int listed=0;
             cJSON_ArrayForEach(fact,at(document,"facts")) {
@@ -1096,7 +1122,7 @@ static void inspect_sources(App *a, const char *ref)
                     if (other==fact || !*js(other,"value") || !same_name(subject,js(other,"subject")) ||
                         !same_name(predicate,js(other,"predicate")) || same_name(value,js(other,"value"))) continue;
                     const Json *other_source=wir_find(document,"sources",js(other,"source"));
-                    format(&a->info,"    Conflicts with %s · %s (priority %d)\n",
+                    format(&a->info,"    Different value in %s · %s (priority %d)\n",
                         js(other,"ref"),js(other,"value"),number(other_source,"precedence"));
                     break;
                 }
@@ -1104,7 +1130,28 @@ static void inspect_sources(App *a, const char *ref)
             if (listed>20) append(&a->info,"Showing the first 20 facts.\n");
         }
     }
-    if (!matches) append(&a->info,"No matching draft sources.\n");
+    return matches;
+}
+
+static void inspect_sources(App *a, const char *ref)
+{
+    const Json *document=at(a->phase.draft,"wir");
+    app_info(a,document ? "World draft sources" : "Accepted world sources");
+    int matches=0;
+    if (document) matches=inspect_source_records(a,document,ref,0);
+    else {
+        Json *path=story_path(a->story,number(a->story,"head"));
+        const Json *run;
+        cJSON_ArrayForEach(run,at(a->story,"bootstrapRuns")) {
+            if (!at(run,"sources")) continue;
+            const int anchor=number(run,"anchor");
+            const Json *node;
+            cJSON_ArrayForEach(node,path) if (number(node,"id")==anchor) break;
+            if (node) matches+=inspect_source_records(a,run,ref,anchor);
+        }
+        cJSON_Delete(path);
+    }
+    if (!matches) append(&a->info,"No matching sources on this branch.\n");
 }
 
 static void regenerate_entity(App *a, const char *ref, const char *direction)
@@ -1175,13 +1222,17 @@ static void show_generation_tasks(App *a)
     int id=0;
     cJSON_ArrayForEach(task,p->draft_tasks) {
         ++id;
-        const int after=number(task,"after");
+        const Json *after=at(task,"after");
         const char *state=cJSON_IsTrue(at(task,"cancelled")) ? "cancelled" :
             task_complete(task) ? "complete" : task_inflight(p,id) ? "generating" :
-            *js(task,"error") ? "failed" : after && !task_complete(generation_task(p,after)) ? "blocked" : "ready";
+            *js(task,"error") ? "failed" : !wir_task_dependencies_done(p->draft_tasks,task) ? "blocked" : "ready";
         format(&a->info,"%d · %s under %s · %d / %d · %s",id,js(task,"type"),js(task,"parent"),
             number(task,"completed"),number(task,"count"),state);
-        if (after) format(&a->info," · after %d",after);
+        if (cJSON_IsArray(after) && after->child) {
+            const Json *dependency;
+            append(&a->info," · after");
+            cJSON_ArrayForEach(dependency,after) format(&a->info," %d",dependency->valueint);
+        } else if (cJSON_IsNumber(after) && after->valueint) format(&a->info," · after %d",after->valueint);
         if (at(task,"lastElapsedMs"))
             format(&a->info," · last %.0f ms",at(task,"lastElapsedMs")->valuedouble);
         if (at(task,"lastTtftMs"))
@@ -1192,6 +1243,74 @@ static void show_generation_tasks(App *a)
     if (!id) append(&a->info,"Add a task with /bootstrap task add PARENT TYPE COUNT [AFTER].\n");
 }
 
+static bool install_task_plan(App *a, const Json *proposal, const char *scope)
+{
+    PhaseMenu *p=&a->phase;
+    const Json *document=at(p->draft,"wir"), *entry;
+    if (scope) cJSON_ArrayForEach(entry,at(proposal,"tasks")) {
+        const char *parent=js(entry,"parent");
+        if (!same_name(parent,scope) && wir_find(document,"entities",parent)) {
+            app_status(a,"The proposed task plan used a parent outside the requested scope."); return false;
+        }
+    }
+    Text error={0};
+    Json *tasks=wir_task_plan(document,proposal,&error);
+    if (tasks) {
+        cJSON_Delete(p->draft_tasks);
+        p->draft_tasks=tasks;
+        checkpoint_draft(a);
+        app_status(a,"Review the task plan before starting generation.");
+    } else app_status(a,str(&error));
+    release(&error);
+    return tasks!=nullptr;
+}
+
+static void start_task_plan(App *a, const Json *parent)
+{
+    PhaseMenu *p=&a->phase;
+    Json *messages=cJSON_CreateArray();
+    message(messages,"system","Plan scoped generation for a fictional world. Return one JSON object with a tasks array, "
+        "ordered so prerequisites come first. Each task has parent (symbolic reference), type (child type), "
+        "count (positive integer), and optional after (array of earlier task numbers starting at 1). "
+        "Use only the supplied scope as an existing parent, or a generated parent of the form task-A-B where A "
+        "is a declared prerequisite task and B is the proposed entry number produced by A. "
+        "Follow location hierarchy: world, region, settlement, district, building, floor, room. "
+        "Character, npc and object require a room. Catalog types: organization, history, currency, market, price, "
+        "environment, relationship and rule. A price belongs under a market. Do not start executing the tasks. "
+        "Use the bare scope reference for parent. Omit the scope type and name from the reference. Task numbers start at one.");
+    Text details={0};
+    format(&details,"Premise: %s\nScope reference: %s\nScope type: %s\nScope name: %s\nDescription: %s\nRequirements: %s",
+        str(&p->premise),js(parent,"ref"),js(parent,"type"),js(parent,"name"),js(parent,"description"),str(&p->plan_direction));
+    if (wir_child_type(js(parent,"type"),"room"))
+        format(&details,"\nExample of one room with a dependent NPC: "
+            "{\"tasks\":[{\"parent\":\"%s\",\"type\":\"room\",\"count\":1},"
+            "{\"parent\":\"task-1-1\",\"type\":\"npc\",\"count\":1,\"after\":[1]}]}",js(parent,"ref"));
+    if (p->draft_failures) format(&details,"\nValidation feedback: %s",str(&p->draft_issue));
+    message(messages,"user",str(&details));
+    clear(&p->output); clear(&p->thinking); clear(&p->error);
+    p->cancelled=false;
+    p->job=app_inference(a,"world-compiler",messages);
+    p->planning_job=p->job!=nullptr;
+    app_status(a,p->job ? "Planning world generation tasks." : "Inference gateway unavailable.");
+    release(&details); cJSON_Delete(messages);
+}
+
+static void propose_task_plan(App *a, const Json *document, const char *argument)
+{
+    char ref[71];
+    if (!value(&argument,ref,sizeof ref) || !*argument || strlen(argument)>2000) {
+        app_status(a,"Use /bootstrap task plan-model PARENT DIRECTION."); return;
+    }
+    const Json *parent=wir_find(document,"entities",ref);
+    if (!parent) { app_status(a,"Choose an entity reference from this draft."); return; }
+    PhaseMenu *p=&a->phase;
+    snprintf(p->planning_ref,sizeof p->planning_ref,"%s",js(parent,"ref"));
+    clear(&p->plan_direction);
+    append(&p->plan_direction,argument);
+    p->draft_failures=0;
+    start_task_plan(a,parent);
+}
+
 static void configure_generation_task(App *a, const char *command)
 {
     PhaseMenu *p=&a->phase;
@@ -1199,7 +1318,16 @@ static void configure_generation_task(App *a, const char *command)
     if (!document || p->draft_stale || !same_revision(p->draft_base,party_revision(a->story))) {
         app_status(a,"Open or rebase a typed world draft first."); return;
     }
-    if (!strcmp(command,"run")) {
+    if (!strncmp(command,"plan ",5) || !strncmp(command,"plan-model ",11)) {
+        if (p->draft_tasks) { app_status(a,"Open a fresh typed draft before creating a new plan."); return; }
+        if (!strncmp(command,"plan-model ",11)) propose_task_plan(a,document,command+11);
+        else {
+            Json *plan=cJSON_ParseWithOpts(command+5,nullptr,true);
+            install_task_plan(a,plan,nullptr);
+            cJSON_Delete(plan);
+        }
+        return;
+    } else if (!strcmp(command,"run")) {
         if (!p->draft_tasks || tasks_complete(p)) { app_status(a,"No incomplete generation tasks."); return; }
         if (p->task_requests>=p->task_budget) { app_status(a,"Raise the task request budget to resume."); return; }
         if (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget) {
@@ -1327,6 +1455,49 @@ static void expand_accepted_location(App *a, const char *argument)
         configure_generation_task(a,command);
     } else cJSON_Delete(input);
     cJSON_Delete(accepted);
+}
+
+bool phase_expand_on_approach(App *a, const char *name)
+{
+    if (strcmp(js(a->story,"bootstrapExpansion"),"on-approach") || !*name) return false;
+    synchronize(a);
+    const int head=number(a->story,"head");
+    Json *accepted=world_wir(a->story,head);
+    const Json *scopes=at(accepted,"entities"), *entry, *scope=nullptr;
+    const char *child=nullptr;
+    cJSON_ArrayForEach(entry,scopes) {
+        if (!same_name(name,js(entry,"name"))) continue;
+        const char *type=js(entry,"type"), *candidate=nullptr;
+        if (!strcmp(type,"world")) candidate="region";
+        else if (!strcmp(type,"region")) candidate="settlement";
+        else if (!strcmp(type,"settlement") || !strcmp(type,"district")) candidate="building";
+        else if (!strcmp(type,"building") || !strcmp(type,"floor")) candidate="room";
+        if (!candidate) continue;
+        if (scope) { scope=nullptr; break; }
+        scope=entry;
+        child=candidate;
+    }
+    if (!scope) { cJSON_Delete(accepted); return false; }
+    const char *ref=js(scope,"ref");
+    cJSON_ArrayForEach(entry,scopes) {
+        if (!same_name(ref,js(entry,"parent"))) continue;
+        const char *type=js(entry,"type");
+        if (!strcmp(type,"region") || !strcmp(type,"settlement") || !strcmp(type,"district") ||
+            !strcmp(type,"building") || !strcmp(type,"floor") || !strcmp(type,"room")) {
+            cJSON_Delete(accepted); return false;
+        }
+    }
+    PhaseMenu *p=&a->phase;
+    if (p->draft || p->job || draft_workers_active(p) || p->wave_size || a->session.open || a->preview.open) {
+        app_status(a,"Open an empty draft before expanding this location.");
+    } else {
+        char argument[112];
+        snprintf(argument,sizeof argument,"%s %s 1",ref,child);
+        expand_accepted_location(a,argument);
+        if (p->draft_tasks) configure_generation_task(a,"run");
+    }
+    cJSON_Delete(accepted);
+    return true;
 }
 
 static void list_drafts(App *a)
@@ -1527,6 +1698,7 @@ static void bootstrap_command(App *a, const char *arg)
             offset=(size_t)(page-1)*20;
         }
         app_info(a,document ? "Draft world hierarchy" : "Accepted world index");
+        if (accepted && !offset) world_wir_detail(a->story,number(a->story,"head"),accepted,query);
         wir_inspect_page(document ? document : accepted,query,offset,&a->info);
         cJSON_Delete(accepted);
         return;
@@ -1582,8 +1754,17 @@ static void bootstrap_command(App *a, const char *arg)
         configure_generation_task(a,arg+5);
     } else if (!strncmp(arg,"preset ",7)) {
         construction_preset_command(a,arg+7);
+        if (!strncmp(arg+7,"export ",7)) return;
     } else if (!strncmp(arg,"expand ",7)) {
         expand_accepted_location(a,arg+7);
+    } else if (!strncmp(arg,"expansion ",10)) {
+        const char *policy=arg+10;
+        if (strcmp(policy,"manual") && strcmp(policy,"on-approach")) {
+            app_status(a,"Choose manual or on-approach."); return;
+        }
+        set(a->story,"bootstrapExpansion",policy);
+        a->ws.dirty=true;
+        app_status(a,"Expansion policy saved.");
     } else if (!strcmp(arg,"rebase") && p->draft) {
         Text error={0};
         Json *events=world_bootstrap_events(a->story,number(a->story,"head"),p->draft,&error);
@@ -1947,6 +2128,28 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
     p->hierarchical_job=false;
     Json *result=rejected ? nullptr : proposal(&p->output);
     release(&p->output); release(&p->thinking); release(&p->error);
+    if (p->planning_job) {
+        p->planning_job=false;
+        if (!rejected) {
+            if (!install_task_plan(a,result,p->planning_ref) && !p->draft_failures) {
+                p->draft_failures=1;
+                clear(&p->draft_issue);
+                append(&p->draft_issue,str(&a->status));
+                start_task_plan(a,wir_find(at(p->draft,"wir"),"entities",p->planning_ref));
+            }
+        }
+        else if (!p->cancelled) app_status(a,obsolete ? "The story changed after this draft." :
+            "The provider did not complete the task plan.");
+        cJSON_Delete(result);
+        if (!p->planning_job) {
+            p->planning_ref[0]='\0';
+            clear(&p->plan_direction);
+            clear(&p->draft_issue);
+            p->draft_failures=0;
+        }
+        refresh_bootstrap(a);
+        return true;
+    }
     if (*p->regenerate_ref) {
         if (!rejected && cJSON_IsObject(result) && result->child && !result->child->next &&
             cJSON_IsString(at(result,"description"))) {
@@ -2305,9 +2508,8 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
             ++id;
             if (p->task_requests>=p->task_budget ||
                 (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget)) break;
-            const int after=number(task,"after");
             if (task_complete(task) || *js(task,"error") ||
-                (after && !task_complete(generation_task(p,after))) || task_scope_active(p,js(task,"parent"))) continue;
+                !wir_task_dependencies_done(p->draft_tasks,task) || task_scope_active(p,js(task,"parent"))) continue;
             int slot=0;
             while (slot<p->task_workers && p->draft_workers[slot].job) ++slot;
             if (slot>=p->task_workers) break;
@@ -2406,4 +2608,5 @@ void phase_close(App *a)
     release(&p->error); release(&p->premise); release(&p->references);
     release(&p->draft_direction);
     release(&p->draft_issue);
+    release(&p->plan_direction);
 }

@@ -27,5 +27,7 @@ bool wir_child_type(const char *parent, const char *child);
 size_t wir_source_chunk(const char *data);
 Json *wir_source_file_edit(const char *ref, const char *name, const char *data, Text *error);
 Json *wir_source_directory_edit(const Json *document, const char *path, unsigned depth, Text *error);
+Json *wir_task_plan(const Json *document, const Json *proposal, Text *error);
+bool wir_task_dependencies_done(const Json *tasks, const Json *task);
 void wir_inspect(const Json *input, const char *query, Text *out);
 void wir_inspect_page(const Json *input, const char *query, size_t offset, Text *out);

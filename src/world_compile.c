@@ -155,7 +155,8 @@ static bool editable(const char *group, const char *field)
     if (!strcmp(group,"sources"))
         return !strcmp(field,"title") || !strcmp(field,"text") || !strcmp(field,"precedence");
     if (!strcmp(group,"knowledge"))
-        return !strcmp(field,"recipient") || !strcmp(field,"fact") || !strcmp(field,"text") || !strcmp(field,"kind");
+        return !strcmp(field,"recipient") || !strcmp(field,"fact") || !strcmp(field,"text") ||
+            !strcmp(field,"kind") || !strcmp(field,"visibility");
     if (!strcmp(group,"physical")) return !strcmp(field,"room") || !strcmp(field,"min") ||
         !strcmp(field,"max") || !strcmp(field,"setup") || !strcmp(field,"resolve");
     static const char *const fields[]={"name","description","parent","fact","objective","material",
@@ -562,21 +563,30 @@ Json *wir_compile(const Json *input, Text *error)
     }
     cJSON_ArrayForEach(entry,knowledge) {
         const char *ref=js(entry,"ref"), *kind=js(entry,"kind");
+        const char *visibility=js(entry,"visibility");
+        const bool private=!*visibility || !strcmp(visibility,"private");
         const Json *recipient=world_index_find(&refs,js(entry,"recipient"),nullptr);
         const Json *fact=world_index_find(&evidence,js(entry,"fact"),nullptr);
         const char *text=fact ? js(fact,"quote") : js(entry,"text");
-        if (!symbolic(ref) || !recipient ||
-            (strcmp(js(recipient,"type"),"character") && strcmp(js(recipient,"type"),"npc")) ||
+        if (!symbolic(ref) || (at(entry,"visibility") && !cJSON_IsString(at(entry,"visibility"))) ||
+            (at(entry,"kind") && !cJSON_IsString(at(entry,"kind"))) ||
+            (!private && strcmp(visibility,"public") && strcmp(visibility,"narrator")) ||
+            (private ? !recipient || (strcmp(js(recipient,"type"),"character") && strcmp(js(recipient,"type"),"npc")) :
+                at(entry,"recipient")!=nullptr) ||
             (at(entry,"fact") && (!fact || at(entry,"text"))) || !display_text(text) || strlen(text)>1200 ||
-            (*kind && strcmp(kind,"belief") && strcmp(kind,"memory") && strcmp(kind,"hearsay")) ||
+            (*kind && strcmp(kind,"belief") && strcmp(kind,"memory") && strcmp(kind,"hearsay") &&
+                strcmp(kind,"observed") && strcmp(kind,"fact") && strcmp(kind,"assumption")) ||
             !locks_valid(entry,"knowledge") || !world_index_add(&grants,ref,nullptr,entry)) {
-            format(error,"Invalid private knowledge record: %s.",ref); goto invalid;
+            format(error,"Invalid knowledge record: %s.",ref); goto invalid;
         }
         Json *list=at(compiled,"knowledge");
         if (!list) list=cJSON_AddArrayToObject(compiled,"knowledge");
         Json *grant=cJSON_CreateObject();
-        set(grant,"ref",ref); set(grant,"recipient",js(recipient,"name"));
-        set(grant,"recipientRef",js(recipient,"ref")); set(grant,"fact",text);
+        set(grant,"ref",ref); set(grant,"visibility",private ? "private" : visibility);
+        if (private) {
+            set(grant,"recipient",js(recipient,"name")); set(grant,"recipientRef",js(recipient,"ref"));
+        }
+        set(grant,"fact",text);
         set(grant,"kind",*kind ? kind : fact ? "hearsay" : "belief");
         set(grant,"source",fact ? "world compiler source" : "world compiler draft");
         if (fact) {
@@ -644,8 +654,17 @@ void wir_inspect_page(const Json *input, const char *query, size_t offset, Text 
                 const Json *source=at(entry,"provenance");
                 if (*js(entry,"description")) format(out,"  %s\n",js(entry,"description"));
                 const int rank=entity_rank(js(entry,"type"));
-                if (rank>=0 && rank<=WIR_NPC)
-                    format(out,"  Detail level %d\n",rank<2 ? 0 : rank<4 ? 1 : rank<6 ? 2 : 3);
+                if (rank>=0 && rank<=WIR_NPC) {
+                    int detail=rank<2 ? 0 : rank<4 ? 1 : rank<6 ? 2 : 3;
+                    if (rank==WIR_ROOM) {
+                        const Json *layout;
+                        cJSON_ArrayForEach(layout,at(input,"physical"))
+                            if (!compare_name(ref,js(layout,"room"))) { detail=4; break; }
+                        const int stored=number(entry,"detailLevel");
+                        if (!at(input,"version") && (stored==4 || stored==5)) detail=stored;
+                    }
+                    format(out,"  Detail level %d\n",detail);
+                }
                 if (cJSON_IsTrue(at(entry,"external"))) append(out,"  Accepted scope\n");
                 if (wir_locked(entry,nullptr)) append(out,"  Locked properties\n");
                 if (*js(entry,"objective")) format(out,"  Objective: %s\n",js(entry,"objective"));

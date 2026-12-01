@@ -82,9 +82,34 @@ static bool source_directory_example(void)
     return success;
 }
 
+static bool task_plan_example(void)
+{
+    Text error={0};
+    Json *base=cJSON_Parse(fixture);
+    Json *proposal=cJSON_Parse("{\"tasks\":["
+        "{\"parent\":\"library\",\"type\":\"room\",\"count\":2},"
+        "{\"parent\":\"hall\",\"type\":\"object\",\"count\":1},"
+        "{\"parent\":\"task-1-2\",\"type\":\"npc\",\"count\":1,\"after\":[1,2]}]}");
+    Json *plan=wir_task_plan(base,proposal,&error);
+    const Json *dependent=cJSON_GetArrayItem(plan,2);
+    bool ok=dependent && !wir_task_dependencies_done(plan,dependent);
+    if (ok) {
+        integer(cJSON_GetArrayItem(plan,0),"completed",2);
+        ok=!wir_task_dependencies_done(plan,dependent);
+        integer(cJSON_GetArrayItem(plan,1),"completed",1);
+        ok=ok && wir_task_dependencies_done(plan,dependent);
+    }
+    put(cJSON_GetArrayItem(at(proposal,"tasks"),0),"after",cJSON_Parse("[3]"));
+    Json *invalid=wir_task_plan(base,proposal,&error);
+    ok=ok && !invalid && error.len;
+    if (!ok) fprintf(stderr,"World task plan fixture: %s\n",str(&error));
+    cJSON_Delete(invalid); cJSON_Delete(plan); cJSON_Delete(proposal); cJSON_Delete(base); release(&error);
+    return ok;
+}
+
 int world_compiler_test(void)
 {
-    int failures=!catalog_example()+!source_directory_example();
+    int failures=!catalog_example()+!source_directory_example()+!task_plan_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");
@@ -130,7 +155,9 @@ int world_compiler_test(void)
     set(hall,"ref","DESK");
     if (!rejected(input)) ++failures;
     set(hall,"ref","hall");
-    put(input,"knowledge",cJSON_Parse("[{\"ref\":\"secret\",\"recipient\":\"lee\",\"text\":\"The sealed ledger opens at dusk.\"}]"));
+    put(input,"knowledge",cJSON_Parse("[{\"ref\":\"secret\",\"recipient\":\"lee\",\"text\":\"The sealed ledger opens at dusk.\"},"
+        "{\"ref\":\"notice\",\"visibility\":\"public\",\"kind\":\"fact\",\"text\":\"The harbor closes today.\"},"
+        "{\"ref\":\"background\",\"visibility\":\"narrator\",\"kind\":\"fact\",\"text\":\"The storm turns west.\"}]"));
     put(input,"physical",cJSON_Parse("[{\"ref\":\"hall-layout\",\"room\":\"hall\",\"min\":[0,0,0],\"max\":[8,6,4],"
         "\"resolve\":true,\"setup\":[{\"neutrino_tool\":\"scene_place\",\"name\":\"Desk\",\"kind\":\"object\",\"min\":[1,2,0],\"max\":[3,3,1]},"
         "{\"neutrino_tool\":\"scene_body\",\"name\":\"Desk\",\"mass_kg\":\"EBTI\"}]}]"));
@@ -141,7 +168,7 @@ int world_compiler_test(void)
     Json *private_draft=wir_compile(input,&error);
     Json *private_story=cJSON_Parse("{\"head\":1,\"simUncertainty\":\"nominal\",\"nodes\":[{\"id\":1,\"parent\":0}]}");
     Json *private_events=world_bootstrap_events(private_story,1,private_draft,&error);
-    if (!private_draft || cJSON_GetArraySize(private_events)!=13 ||
+    if (!private_draft || cJSON_GetArraySize(private_events)!=15 ||
         cJSON_GetArraySize(at(private_draft,"characters"))!=1 || cJSON_GetArraySize(at(private_draft,"npcs"))!=1) {
         fprintf(stderr,"Private knowledge and physical initialization fixture: %s\n",str(&error));
         ++failures;
@@ -159,13 +186,24 @@ int world_compiler_test(void)
             cJSON_GetArraySize(at(physical,"resolvedParameters"))!=1 ||
             at(at(previous,"physics"),"rooms3d")) ++failures;
         cJSON_Delete(physical); cJSON_Delete(previous);
+        Json *accepted=world_wir(private_story,1);
+        world_wir_detail(private_story,1,accepted,"nwc-1");
+        if (number(wir_find(accepted,"entities","nwc-1"),"detailLevel")!=4) ++failures;
+        cJSON_Delete(accepted);
+        Text narrator={0};
+        world_context(private_story,1,&narrator);
+        if (strstr(str(&narrator),"sealed ledger") || !strstr(str(&narrator),"harbor closes") ||
+            !strstr(str(&narrator),"storm turns west")) ++failures;
+        release(&narrator);
         for (int i=0;i<3;++i) {
             Preview perspective={.story=private_story,.parent=i==2 ? 0 : 1};
             append(&perspective.speaker,i==1 ? "Mara" : "Lee");
             Json *messages=cJSON_CreateArray();
             world_character_messages(&perspective,messages);
-            const bool seen=strstr(js(messages->child,"content"),"sealed ledger")!=nullptr;
-            if (seen!=(i==0)) ++failures;
+            const char *content=js(messages->child,"content");
+            const bool seen=strstr(content,"sealed ledger")!=nullptr;
+            const bool public_notice=strstr(content,"harbor closes")!=nullptr;
+            if (seen!=(i==0) || public_notice!=(i<2) || strstr(content,"storm turns west")) ++failures;
             cJSON_Delete(messages); release(&perspective.speaker);
         }
     }
