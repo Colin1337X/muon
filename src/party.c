@@ -2803,6 +2803,14 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
         size_t total=0;
         bool ready=true;
         format(&details,"\nRequired properties schema: %s",str(&schema));
+        if (!strcmp(type,"currency"))
+            append(&details,"\nName a fictional currency and supply its denomination or abbreviation as unit.");
+        else if (!strcmp(type,"market"))
+            append(&details,"\nName the trading venue or shop. Describe the venue, its sellers and the goods it offers.");
+        else if (!strcmp(type,"price"))
+            append(&details,"\nDescribe a price listing for the bound stock item in the bound currency.");
+        else if (!strcmp(type,"environment"))
+            append(&details,"\nDescribe the local conditions. Use Kelvin for temperature, a fraction for humidity and lux for light.");
         const Json *bindings=at(task,"bindings"), *binding;
         cJSON_ArrayForEach(binding,bindings)
             format(&details,"\nPlanner-bound property %s: %s",binding->string,binding->valuestring);
