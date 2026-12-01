@@ -61,6 +61,11 @@ struct Gateway {
 static void configure_provider(Client *c, Gateway *gateway, const Json *settings);
 static void finish_model_catalog(Client *c);
 
+static bool compiler_no_think(const char *model)
+{
+    return !strcmp(env("NEUTRINO_COMPILER_NO_THINK",strncmp(model,"koboldcpp/",10) ? "" : "1"),"1");
+}
+
 static bool route_for(const Provider *provider, const char *name, Route *route)
 {
     const char *base = provider->endpoint;
@@ -80,6 +85,7 @@ static bool route_for(const Provider *provider, const char *name, Route *route)
     if (!strcmp(name, "narrator-bootstrap") ||
         (!strncmp(name, "narrator-bootstrap/", 19) && !strcmp(name + 19, route->model))) {
         route->options.max_tokens = 3072;
+        route->options.disable_thinking = compiler_no_think(route->model);
         if (slots) route->options.reasoning_budget_tokens = 256;
         return *route->model != 0;
     }
@@ -87,8 +93,7 @@ static bool route_for(const Provider *provider, const char *name, Route *route)
         const char *endpoint=env("NEUTRINO_COMPILER_ENDPOINT","");
         route->model=env("NEUTRINO_COMPILER_MODEL",route->model);
         route->options.max_tokens=!strcmp(name,"world-compiler-source") ? 1600 : 3072;
-        route->options.disable_thinking=!strcmp(env("NEUTRINO_COMPILER_NO_THINK",
-            strncmp(route->model,"koboldcpp/",10) ? "" : "1"),"1");
+        route->options.disable_thinking=compiler_no_think(route->model);
         if (*endpoint && strcmp(endpoint,base)) {
             route->endpoint=endpoint;
             route->key=env("NEUTRINO_COMPILER_KEY","");

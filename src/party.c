@@ -392,12 +392,13 @@ static bool plan_actor(App *a, const Json *next)
         "drop (carried item), say (spoken words). Use only visible local information and existing names. "
         "Output shape: {\"action\":\"wait\",\"target\":\"\"}. For a move, the target is exactly the name listed under Exits. ",
         js(settings,"objective"),guidance[preset]);
-    if (!strcmp(js(a->story,"bootstrapExpansion"),"on-approach") && !p->draft)
+    const bool can_approach=!strcmp(js(a->story,"bootstrapExpansion"),"on-approach") && !p->draft;
+    if (can_approach)
         append(&visible,"Use action approach only for an exact undeveloped location already known to this character or "
             "named in the objective. It requests a reviewable local expansion without moving the character. ");
     append(&visible,"Return only the object, without commentary.");
     message(messages,"user",str(&visible));
-    Inference *job=app_inference(a,"narrator",messages);
+    Inference *job=app_inference(a,can_approach ? "narrator-bootstrap" : "narrator",messages);
     if (job) {
         p->plans[p->wave_size++]=(PartyPlan){.job=job,.actor=id,.profile_revision=number(settings,"revision")};
         p->selected=id;
