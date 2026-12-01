@@ -769,6 +769,59 @@ static bool sensory_branch_state(void)
     return ok;
 }
 
+static bool multi_room_observations(void)
+{
+    App a={.roleplay=true,.story=cJSON_Parse("{\"nodes\":[],\"simEnabled\":true}")};
+    char relay[]="Relay | Relay-local fixture description.";
+    char quarters[]="Quarters | Quarters-local fixture description.";
+    char mara[]="Mara | Monitor.";
+    char nova[]="Nova | Operator.";
+    world_command(&a,"room",relay);
+    world_command(&a,"room",quarters);
+    world_command(&a,"npc",mara);
+    world_command(&a,"npc",nova);
+    int root=story_push(&a.ws,a.story,0,"assistant","The station opens.");
+    Json *move=cJSON_Parse("{\"action\":\"npc\",\"name\":\"Nova\",\"room\":\"Quarters\"}");
+    bool ok=world_edit(a.story,root,move);
+    cJSON_Delete(move);
+    simulation_command(&a,"sim",
+        "{\"actions\":[{\"neutrino_tool\":\"scene_room\",\"name\":\"Quarters\",\"min\":[0,0,0],\"max\":[6,6,4]},"
+        "{\"neutrino_tool\":\"scene_room\",\"name\":\"Relay\",\"min\":[0,0,0],\"max\":[10,6,4]}]}");
+    simulation_command(&a,"sim",
+        "{\"neutrino_tool\":\"scene_sensor\",\"room\":\"Quarters\",\"name\":\"Nova\",\"listener\":[4,2,2]}");
+    simulation_command(&a,"sim",
+        "{\"neutrino_tool\":\"scene_sensor\",\"room\":\"Relay\",\"name\":\"Mara\",\"listener\":[4,2,2]}");
+    simulation_command(&a,"sim",
+        "{\"neutrino_tool\":\"scene_sensor\",\"room\":\"Quarters\",\"name\":\"Mara\",\"listener\":[4,2,2]}");
+    Preview p={.story=a.story,.parent=root};
+    const char *emission="{\"neutrino_tool\":\"scene_emit\",\"room\":\"Quarters\","
+        "\"source\":[2,2,2],\"sound\":true,\"max_bounces\":0}";
+    ok &= simulation_tool_reply(&p,emission)==SIM_REGENERATE && cJSON_GetArraySize(p.tool_pending)==1 &&
+        strstr(str(&p.tool_results),"Sensory measurements in Quarters") &&
+        strstr(str(&p.tool_results),"Nova: Sound detected") && !strstr(str(&p.tool_results),"Mara:");
+    int captured=story_push(&a.ws,a.story,root,"assistant","Nova hears a sound in the quarters.");
+    simulation_commit(&a,&p,captured);
+    const int sibling=story_push(&a.ws,a.story,root,"assistant","The shift ends quietly.");
+    Json *state=simulation_state(a.story,captured);
+    ok &= !strcmp(js(at(state,"physics"),"active3d"),"Relay");
+    cJSON_Delete(state);
+    for (int i=0;i<3;++i) {
+        Preview pov={.story=a.story,.parent=i==2 ? sibling : captured};
+        Json *messages=cJSON_CreateArray();
+        append(&pov.speaker,i==1 ? "Mara" : "Nova");
+        world_character_messages(&pov,messages);
+        const char *observations=js(messages->child,"content");
+        ok &= (strstr(observations,"You observed in Quarters: Heard a sound.")!=nullptr)==(i==0);
+        ok &= strstr(observations,i==1 ? "Your current room: Relay." : "Your current room: Quarters.") &&
+            !strstr(observations,"local fixture description");
+        cJSON_Delete(messages);
+        release(&pov.speaker);
+    }
+    free_protocol(&p);
+    release(&a.info); release(&a.simulation_trace);
+    return ok;
+}
+
 static double benchmark_seconds(void)
 {
 #ifdef _WIN32
@@ -2618,6 +2671,7 @@ int main(int argc, char **argv)
         failures++;
     }
     if (!sensory_branch_state()) { fputs("Sensory observations escaped their transaction or branch.\n", stderr); failures++; }
+    if (!multi_room_observations()) { fputs("Scoped observations or actor context crossed rooms.\n", stderr); failures++; }
     if (!attached_rigid_plan()) { fputs("Attached rigid plan test failed.\n", stderr); failures++; }
     if (!solid_cfd()) { fputs("Voxel CFD boundary test failed.\n", stderr); failures++; }
     if (!geometry_aware_flow_frames()) { fputs("CFD raster or geometry-aware frame retention failed.\n", stderr); failures++; }

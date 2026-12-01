@@ -187,6 +187,23 @@ const Json *physics_sensors(const Json *settings)
     return at(active_room(settings), "sensors");
 }
 
+Json *physics_room_view(const Json *settings, const char *name)
+{
+    if (!*name || !scene_object(at(settings,"rooms3d"),name)) return nullptr;
+    Json *view=cJSON_CreateObject();
+    if (!view) return nullptr;
+    const Json *field;
+    cJSON_ArrayForEach(field,settings) {
+        if (!strcmp(field->string,"active3d") || !strcmp(field->string,"layoutIdle")) continue;
+        if (!cJSON_AddItemReferenceToObject(view,field->string,(Json *)field)) goto invalid;
+    }
+    if (!cJSON_AddStringToObject(view,"active3d",name)) goto invalid;
+    return view;
+invalid:
+    cJSON_Delete(view);
+    return nullptr;
+}
+
 static bool scene_name(const char *name)
 {
     if (!*name || strlen(name) > 64) return false;
@@ -277,6 +294,10 @@ static bool edit_scene(Json *settings, const Json *op)
         return true;
     }
     Json *room = active_room(settings), *objects = at(room, "objects");
+    if (!strcmp(tool,"scene_sensor") && at(op,"room")) {
+        if (!cJSON_IsString(at(op,"room")) || !*js(op,"room")) return false;
+        room=scene_object(at(settings,"rooms3d"),js(op,"room"));
+    }
     Box bounds, shape;
     if (!strcmp(tool, "scene_room")) {
         const char *name = js(op,"name");

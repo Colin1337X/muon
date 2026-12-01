@@ -462,15 +462,25 @@ const char *world_character_room(const Json *story, int head, const char *name, 
 
 Json *world_local_cast(const Json *story, int head)
 {
-    Json *state = world_state(story, head), *cast = cJSON_CreateObject();
-    const char *here = js(state, "room");
+    return world_cast_in_room(story,head,nullptr);
+}
+
+Json *world_cast_in_room(const Json *story, int head, const char *room)
+{
+    Json *state = world_state(story, head);
+    if (room && !named(at(state,"rooms"),room)) {
+        cJSON_Delete(state);
+        return nullptr;
+    }
+    Json *cast = cJSON_CreateObject();
+    const char *here = room ? room : js(state,"room");
     const char *const groups[] = {"npc", "party"};
     for (size_t group = 0; *here && group < sizeof groups / sizeof *groups; ++group) {
         const Json *member;
         cJSON_ArrayForEach(member, at(state, groups[group])) {
             const char *name = js(member, "name");
-            const char *room = group ? actor_room(state, name) : js(member, "room");
-            if (equal_name(room, here)) set(cast, name, name);
+            const char *location = group ? actor_room(state, name) : js(member, "room");
+            if (equal_name(location, here)) set(cast, name, name);
         }
     }
     cJSON_Delete(state);
@@ -1348,6 +1358,12 @@ void world_character_messages(const Preview *p, Json *messages)
         if (!strcmp(scope,"public")) format(&rules,"\nPublic knowledge (%s): %s",js(grant,"kind"),fact);
         else if (*scope) format(&rules,"\nYour private knowledge (%s): %s",js(grant,"kind"),fact);
         else format(&rules,"\nShared with you: %s",fact);
+    }
+    if (!p->autopilot_planning) {
+        Text local={0};
+        world_character_room(p->story,p->parent,speaker,&local);
+        if (local.len) format(&rules,"\nYour current room: %s.",str(&local));
+        release(&local);
     }
     character_message(messages, "system", str(&rules));
     release(&rules);

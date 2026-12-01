@@ -20,6 +20,7 @@ typedef struct {
 } PhysicsCost;
 PhysicsCost physics_cost(const Json *op, const Json *settings);
 const Json *physics_sensors(const Json *settings);
+Json *physics_room_view(const Json *settings, const char *name);
 bool physics_emitter(const Json *settings, const Json *args, double source[3]);
 extern const char flow_frame_event[];
 Json *physics_prepare_flow_step(const Json *settings, const Json *op, Text *out);

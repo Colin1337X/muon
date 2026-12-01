@@ -293,7 +293,6 @@ Inference *memory_start_recall(const App *app, const Json *story, const Json *me
 void world_command(App *app, const char *verb, char *argument);
 void world_character_messages(const Preview *p, Json *messages);
 Json *world_party(const Json *story, int head);
-void world_actor_context(const Json *story, int head, const char *name, Text *out);
 void world_actor_reference(const Json *story, int head, const char *name, Text *ref);
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
@@ -310,7 +309,9 @@ bool phase_tick(App *a);
 Json *phase_status(const App *a);
 void phase_close(App *a);
 Json *world_local_cast(const Json *story, int head);
+Json *world_cast_in_room(const Json *story, int head, const char *room);
 void world_context(const Json *story, int head, Text *out);
+void world_actor_context(const Json *story, int head, const char *name, Text *out);
 const char *world_room(const Json *story, int head, Text *out);
 bool world_address(const Json *story, const char *line, Text *speaker, const char **message);
 const char *world_character_room(const Json *story, int head, const char *name, Text *out);

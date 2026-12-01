@@ -165,6 +165,7 @@ static bool apply_world_rename(Json *state, const Json *op)
         replace_labels(layouts,"name",old,name);
         replace_label(physics,"active3d",old,name);
         replace_labels(at(state,"cast"),"location",old,name);
+        replace_labels(at(state,"observations"),"room",old,name);
         replace_labels(params,"room",old,name);
     } else if (!strcmp(kind,"character") || !strcmp(kind,"npc")) {
         replace_labels(at(state,"cast"),"actor",old,name);
@@ -489,6 +490,7 @@ void simulation_observations(const Json *story, int head, const char *character,
         if (details) format(out, "#%d · story minute %.0f · %s (%d reflections, %.6g %s)\n",
             number(row, "anchor"), clock_value(row, "minute"), description, bounces,
             clock_value(row, "delay"), sound ? "ms" : "ns");
+        else if (*js(row,"room")) format(out,"\nYou observed in %s: %s",js(row,"room"),description);
         else format(out, "\nYou observed: %s", description);
     }
     cJSON_Delete(state);
@@ -819,7 +821,9 @@ static const struct { unsigned families; const char *help; } schemas[] = {
     {SCHEMA_SOUND | SCHEMA_LIGHT, "scene_sensor attaches a receiver for name (a character in the room), listener [x,y,z], "
      "optional min_level_db and min_power. off:true removes the sensor. "
      "When a real sound or flash occurs, use scene_emit with source or source_entity, sound:true and/or light:true, "
-     "optional max_bounces and wall_reflectivity for light. The simulator checks all present receivers and records "
+     "optional max_bounces and wall_reflectivity for light. Both tools accept room (the exact name of an existing "
+     "story room with a named 3D layout) to scope the event without changing the active room. "
+     "The simulator checks all present receivers and records "
      "only positive detections on acceptance. Narrate only the senses each character detected and leave the source unidentified. "
      "Use scene_acoustic or scene_light for measurements that should leave knowledge unchanged.\n"},
     {SCHEMA_FLOW, "For voxel CFD, add solid_geometry:true with method:cfd to scene_medium. "
@@ -1411,7 +1415,8 @@ static void trace_supplied_selection(Preview *p, const Json *expanded, const cha
 static bool stage_scenario_edit(Json **scratch, Json *story, int head, Json *state, const Json *op, Text *trace);
 
 static bool detect_signal(const Json *op, const Json *sensor, const char *recipient, bool sound,
-                          Json *detections, const Json *state, PlanBudget *budget, PhysicsCache *cache,
+                          Json *detections, const Json *state, const Json *physics, const char *room,
+                          PlanBudget *budget, PhysicsCache *cache,
                           Text *summary, Text *trace)
 {
     const char *tool = sound ? "scene_acoustic" : "scene_light";
@@ -1420,11 +1425,12 @@ static bool detect_signal(const Json *op, const Json *sensor, const char *recipi
     put(args, "listener", cJSON_Duplicate(at(sensor, "listener"), true));
     const char *threshold = sound ? "min_level_db" : "min_power";
     put(args, threshold, cJSON_Duplicate(at(sensor, threshold), false));
-    const bool admitted = budget_action(budget, args, state, summary);
+    const PhysicsCost cost=physics_cost(args,physics);
+    const bool admitted=reserve_budget(budget,&cost,0,summary);
     PhysicsReading reading;
     Text detail = {0};
     Text *previous = parallel_trace_to(trace);
-    bool valid = admitted && physics_run_cached(tool, args, at(state, "physics"), &detail, &reading, cache) &&
+    bool valid = admitted && physics_run_cached(tool, args, physics, &detail, &reading, cache) &&
         !reading.unavailable && !reading.recursive_limited;
     parallel_trace_to(previous);
     bool fits = reserve_budget(budget, &(PhysicsCost){0}, detail.len, summary);
@@ -1457,6 +1463,7 @@ static bool detect_signal(const Json *op, const Json *sensor, const char *recipi
     }
     Json *row = cJSON_CreateObject();
     set(row, "recipient", recipient);
+    if (room) set(row,"room",room);
     set(row, "sense", sound ? "sound" : "light");
     integer(row, "bounces", bounces);
     put(row, "delay", cJSON_CreateNumber(delay));
@@ -1476,19 +1483,30 @@ static Json *resolve_emission(const Json *op, const Json *story, int head, const
         const char *key = member->string;
         if (!key || at(op, key) != member ||
             (strcmp(key, "neutrino_tool") && strcmp(key, "source") && strcmp(key, "source_entity") &&
-             strcmp(key, "sound") && strcmp(key, "light") && strcmp(key, "max_bounces") &&
+             strcmp(key, "sound") && strcmp(key, "light") && strcmp(key, "max_bounces") && strcmp(key,"room") &&
              strcmp(key, "wall_reflectivity") && strcmp(key, "backend"))) return nullptr;
     }
-    const Json *sound = at(op, "sound"), *light = at(op, "light"), *physics = at(state, "physics");
+    const Json *sound=at(op,"sound"), *light=at(op,"light"), *physics=at(state,"physics"), *scope=at(op,"room");
+    const char *room=scope ? js(op,"room") : nullptr;
     const char *backend = js(op, "backend");
     double source[3], depth, wall;
     if ((sound && !cJSON_IsBool(sound)) || (light && !cJSON_IsBool(light)) ||
         (!cJSON_IsTrue(sound) && !cJSON_IsTrue(light)) ||
-        !physics_emitter(physics, op, source) ||
+        (scope && !text_field(room,64)) ||
         !physics_optional(op, "max_bounces", 0, 4, 3, &depth) || floor(depth) != depth ||
         !physics_optional(op, "wall_reflectivity", 0, 1, 0.5, &wall) ||
         (at(op, "backend") && strcmp(backend, "auto") && strcmp(backend, "cpu") &&
          strcmp(backend, "gpu") && strcmp(backend, "vulkan") && strcmp(backend, "rt"))) return nullptr;
+
+    Json *view=room ? physics_room_view(physics,room) : nullptr;
+    if (room && !view) { append(summary,"No 3D layout for the requested room."); return nullptr; }
+    if (view) physics=view;
+    Json *cast=world_cast_in_room(story,head,room);
+    if (!cast || !physics_emitter(physics,op,source)) {
+        cJSON_Delete(cast); cJSON_Delete(view);
+        append(summary,"The source must be in a valid layout for the requested story room.");
+        return nullptr;
+    }
 
     Json *args = cJSON_CreateObject();
     if (at(op, "source_entity")) set(args, "source_entity", js(op, "source_entity"));
@@ -1496,20 +1514,21 @@ static Json *resolve_emission(const Json *op, const Json *story, int head, const
     if (*backend) set(args, "backend", backend);
     integer(args, "max_bounces", (int)depth);
     put(args, "wall_reflectivity", cJSON_CreateNumber(wall));
-    Json *cast = world_local_cast(story, head), *detections = cJSON_CreateArray(), *signal = nullptr;
+    Json *detections=cJSON_CreateArray(), *signal=nullptr;
     const Json *sensor;
     PhysicsCache cache = {0};
     bool valid = true;
-    append(summary, "Sensory measurements:");
+    if (room) format(summary,"Sensory measurements in %s:",room);
+    else append(summary,"Sensory measurements:");
     int receivers = 0;
     cJSON_ArrayForEach(sensor, physics_sensors(physics)) {
         const Json *receiver = at(cast, js(sensor, "name"));
         if (!cJSON_IsString(receiver)) continue;
         ++receivers;
         const char *recipient = receiver->valuestring;
-        if ((cJSON_IsTrue(sound) && !detect_signal(args, sensor, recipient, true, detections, state, budget,
+        if ((cJSON_IsTrue(sound) && !detect_signal(args, sensor, recipient, true, detections, state, physics, room, budget,
                                                   &cache, summary, trace)) ||
-            (cJSON_IsTrue(light) && !detect_signal(args, sensor, recipient, false, detections, state, budget,
+            (cJSON_IsTrue(light) && !detect_signal(args, sensor, recipient, false, detections, state, physics, room, budget,
                                                   &cache, summary, trace))) {
             valid = false;
             break;
@@ -1524,6 +1543,7 @@ static Json *resolve_emission(const Json *op, const Json *story, int head, const
     physics_cache_release(&cache);
     cJSON_Delete(args);
     cJSON_Delete(cast);
+    cJSON_Delete(view);
     return signal;
 }
 
@@ -1543,10 +1563,11 @@ static const Json *prepare_edit(const Json *op, const Json *story, int head, con
     }
     if (!strcmp(tool, "scene_emit")) return *owned = resolve_emission(op, story, head, state, budget, summary, trace);
     if (!strcmp(tool, "scene_sensor") && !cJSON_IsTrue(at(op, "off"))) {
-        Json *cast = world_local_cast(story, head);
+        const char *room=at(op,"room") ? js(op,"room") : nullptr;
+        Json *cast=world_cast_in_room(story,head,room);
         const bool valid = at(cast, js(op, "name")) != nullptr;
         cJSON_Delete(cast);
-        if (!valid) append(summary, "Place the named character in the current room before attaching a sensor.");
+        if (!valid) append(summary,"Place the named character in the sensor's room before attaching it.");
         if (!valid) return nullptr;
     }
     return op;
