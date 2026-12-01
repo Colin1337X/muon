@@ -180,6 +180,58 @@ static bool incremental_batch_example(void)
     return ok;
 }
 
+static bool canonical_rename_example(void)
+{
+    Json *input=cJSON_Parse("{\"version\":1,\"entities\":["
+        "{\"ref\":\"coast\",\"type\":\"region\",\"name\":\"Coast\",\"description\":\"A coast.\"},"
+        "{\"ref\":\"archive\",\"type\":\"building\",\"parent\":\"coast\",\"name\":\"Archive\","
+        "\"description\":\"A library.\",\"aliases\":[\"Library\"],\"fact\":\"record\"},"
+        "{\"ref\":\"hall\",\"type\":\"room\",\"parent\":\"archive\",\"name\":\"Hall\",\"description\":\"A hall.\"},"
+        "{\"ref\":\"loft\",\"type\":\"floor\",\"parent\":\"archive\",\"name\":\"Loft\","
+        "\"description\":\"Upper floor.\",\"locks\":{\"name\":true}}],"
+        "\"sources\":[{\"ref\":\"survey\",\"title\":\"Survey\",\"text\":\"The Archive holds maps.\"}],"
+        "\"facts\":[{\"ref\":\"record\",\"source\":\"survey\",\"quote\":\"The Archive holds maps.\"}]}");
+    Json *story=cJSON_Parse("{\"head\":2,\"nodes\":[{\"id\":1,\"parent\":0},"
+        "{\"id\":2,\"parent\":1},{\"id\":3,\"parent\":1},{\"id\":4,\"parent\":2}]}");
+    Text error={0}, found={0};
+    Json *compiled=wir_compile(input,&error), *events=world_bootstrap_events(story,1,compiled,&error);
+    bool ok=compiled && events;
+    if (ok) {
+        world_append_events(story,1,events);
+        const Json *source;
+        cJSON_ArrayForEach(source,at(at(story,"world"),"events")) if (!strcmp(js(source,"wirRef"),"archive")) break;
+        const char *id=js(source,"nwcId");
+        static const char *const invalid_names[]={"Hall","Archive"};
+        for (size_t i=0;i<sizeof invalid_names/sizeof *invalid_names;++i) {
+            Json *invalid=world_rename_event(story,1,id,invalid_names[i],&error);
+            ok=ok && !invalid && error.len;
+            cJSON_Delete(invalid); clear(&error);
+        }
+        for (int head=2;head<=4;head+=2) {
+            Json *renames=cJSON_CreateArray();
+            Json *event=world_rename_event(story,head,id,head==2 ? "City Archive" : "Royal Archive",&error);
+            if (event && cJSON_AddItemToArray(renames,event)) world_append_events(story,head,renames);
+            else { cJSON_Delete(event); ok=false; }
+            cJSON_Delete(renames);
+        }
+        Json *branch=world_wir(story,4), *sibling=world_wir(story,3);
+        WirCatalog *catalog=wir_catalog_open(branch);
+        const Json *entry=wir_catalog_entity(catalog,id);
+        wir_catalog_query(catalog,"alias Library",0,&found);
+        ok=ok && !strcmp(js(entry,"name"),"Royal Archive") && strstr(str(&found),"Royal Archive") &&
+            !strcmp(js(wir_find(sibling,"entities",id),"name"),"Archive") &&
+            !strcmp(js(at(entry,"provenance"),"ref"),"survey") &&
+            !strcmp(js(wir_catalog_child(catalog,id,0),"parent"),id);
+        Json *locked=world_rename_event(story,4,js(wir_catalog_child(catalog,id,1),"ref"),"Unlocked",&error);
+        ok=ok && !locked && strstr(str(&error),"locked");
+        cJSON_Delete(locked); wir_catalog_close(catalog); cJSON_Delete(branch); cJSON_Delete(sibling);
+    }
+    if (!ok) fprintf(stderr,"Canonical branch rename fixture: %s\n",str(&error));
+    cJSON_Delete(events); cJSON_Delete(compiled); cJSON_Delete(story); cJSON_Delete(input);
+    release(&found); release(&error);
+    return ok;
+}
+
 static bool draft_disk_recovery(void)
 {
     const char *path=NEUTRINO_WIR_TEST_SOURCE "/journal-test.workspace";
@@ -229,7 +281,7 @@ static bool draft_disk_recovery(void)
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
-        !indexed_branch_example()+!incremental_batch_example();
+        !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

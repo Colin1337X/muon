@@ -168,6 +168,7 @@ typedef struct {
     Text output, thinking, error;
     int task, count;
     size_t source_offset, source_bytes;
+    int output_reserved;
     uint64_t started;
     bool cancelled;
 } DraftWorker;
@@ -189,8 +190,8 @@ typedef struct {
     size_t draft_batches;
     int draft_failures, draft_batch_size;
     int task_workers, task_requests, task_budget, task_batch;
-    int task_token_budget;
-    double task_reported_tokens;
+    int task_token_budget, task_output_budget;
+    double task_reported_tokens, task_output_used;
     char draft_origin[17], draft_name[71], regenerate_ref[71], planning_ref[71];
     char approach_target[71];
     int approach_actor;
@@ -269,7 +270,7 @@ const char *ui_story_name(const App *app);
 const char *ui_model(const App *app);
 const char *ui_endpoint(const App *app);
 Inference *app_inference(const App *app, const char *role, const Json *messages);
-Inference *app_world_entries(const App *app, const Json *messages, int count);
+Inference *app_world_task(const App *app, const Json *messages, int count, int output);
 void app_info(App *app, const char *title);
 void app_status(App *app, const char *message);
 
@@ -294,6 +295,7 @@ void world_actor_context(const Json *story, int head, const char *name, Text *ou
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
 Json *world_wir(const Json *story, int head);
+Json *world_rename_event(const Json *story, int head, const char *ref, const char *name, Text *error);
 void world_wir_detail(const Json *story, int head, Json *document, const char *ref);
 void world_entity_detail(const Json *story, int head, Json *entry);
 void world_append_events(Json *story, int head, Json *staged);
@@ -329,6 +331,7 @@ bool simulation_enabled(const Json *story);
 Json *simulation_state(const Json *story, int head);
 Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts, Text *error);
 void simulation_bootstrap_append(Json *story, int head, const Json *operation);
+void simulation_follow_room(Json *story, int head);
 void simulation_observations(const Json *story, int head, const char *character, Text *out, bool details);
 void simulation_attitude(const Json *story, int head, const char *character, Text *out);
 void simulation_command(App *a, const char *verb, const char *arg);

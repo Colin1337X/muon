@@ -24,6 +24,8 @@ Pass an ID or a filter to `/bootstrap inspect`, such as `children nwc-5`, `neigh
 
 The compiler builds its native indices on demand. It reuses the accepted index for the active branch and rebuilds it from canonical events after changes or restart. Moves, item transfers, deletion, recreation, and link removal are reflected on their own branch. Older rooms and events receive deterministic references on inspection. The narrator's `world_inspect` can query the same accepted records. Private knowledge stays in its own prompt pipeline.
 
+Use `/bootstrap rename-accepted nwc-ID NEW NAME` to rename accepted hierarchy or catalog entries by stable ID. The rename adds a branch revision and keeps the original ID, children, explicit aliases, and provenance. Rewinding restores the earlier name. Rooms, characters, NPCs, and objects have runtime state keyed by name and require additional migration support.
+
 ## Edit a draft and manage sources
 
 - Use `/bootstrap edit hall A public reading room with clockwork shutters.` to change the description.
@@ -50,6 +52,8 @@ Task inference uses the `world-compiler` gateway route. The gateway administrato
 
 Use `/bootstrap task tokens N` to stop scheduling once the provider has reported at least N tokens, or `off` to disable this threshold. Requests already running may finish. The task panel reports the last elapsed time and TTFT when available. For KoboldCpp model IDs the compiler asks the chat template to disable thinking. `NEUTRINO_COMPILER_NO_THINK=0` overrides that choice.
 
+Use `/bootstrap task output N` to cap aggregate output tokens for new typed task requests. Run budgeted tasks on the workspace host with a matching gateway. Before dispatch the compiler reserves tokens from the remaining balance and saves that reservation. The gateway sends the reserved amount as the provider's completion limit. The compiler reconciles positive usage reports and keeps the full charge after interruption or when usage is missing. A provider that reports exceeding the cap has its batch rejected. `output off` disables reservations. Input tokens still use the reported-token threshold.
+
 For typed entity batches on KoboldCpp, the gateway also sends a schema with the exact requested array length. Native validation still checks the result before staging it. Set `NEUTRINO_COMPILER_SCHEMA=0` on the gateway if the provider does not support the schema option.
 
 ## Expand an accepted location
@@ -67,6 +71,8 @@ Optional `sources` carry a `ref`, `title` and inline `text` of up to 256 KiB per
 Use `knowledge` to grant a belief, memory, observation, assumption, or sourced quote. Each record has a `ref` and either a `text` or `fact` reference. Private records require a `recipient` character reference and reach only that character's prompt. `visibility: "public"` reaches all characters and the narrator, while `visibility: "narrator"` stays in the narrator prompt. All three scopes respect branch ancestry. A character's optional `objective` initializes their autopilot profile.
 
 Use `physical` to seed local 3D layouts. Each record has a `ref`, a `room` reference, metre-based `min` and `max` vectors, and optional ordered `setup` operations such as `scene_place`, `scene_material`, or `scene_body`. The compiler validates operations on a copy of the branch's simulation state and only commits them on acceptance. Setting `resolve` to true allows the story's existing uncertainty policy to resolve supported placeholders. Numerical solvers start on demand through the simulation interface.
+
+Use `/sim layout follow` to activate the saved layout named for the current room when the active perspective or its location changes. Rooms without a layout leave 3D solvers idle. Inactive rooms retain objects and saved fields, including CFD checkpoints, and no solver runs just because a room becomes active. Use `/sim layout manual` to choose layouts explicitly again. The policy follows one active perspective.
 
 Catalog types include `rule`, `organization`, `history`, `currency`, `market`, `price`, `environment`, and `relationship`. Optional typed `properties` carry data such as chronology, supported environmental units, currency links, affiliations, and relationship endpoints. A relationship score initializes the corresponding bond. Economy records are inspectable world data. Use `start` for the starting minute, automatic clock step, weather, and default location. It can also be edited with `/bootstrap patch {"op":"start","value":{...}}`.
 
@@ -86,12 +92,12 @@ Use workspace export for a self-contained copy of the current draft and story. F
 
 | Area | Current state |
 | --- | --- |
-| Representation and identity | WIR 1, draft-local references, stable event IDs, deterministic references for legacy state, and branch-aware retrieval. Canonical rename remains open. |
-| Generation | Flat batches, a hierarchical WIR proposal, and typed tasks with explicit prerequisites, independent workers, adaptive or fixed batch sizing, persisted progress, request and reported-token limits, and named presets. Automatic planning across all modules and strict preflight token quotas remain open. |
+| Representation and identity | WIR 1, draft-local references, stable event IDs, deterministic references for legacy state, branch-aware retrieval, and canonical hierarchy/catalog renaming. Runtime name migrations remain open. |
+| Generation | Flat batches, a hierarchical WIR proposal, and typed tasks with explicit prerequisites, independent workers, adaptive or fixed batch sizing, persisted progress, request limits, persisted output reservations, reported-token limits, and named presets. Automatic planning across all modules and exact input-token preflight remain open. |
 | Index and validation | Branch-local ID, field, adjacency, alias, and word indices with paginated retrieval. Description edits and simple generated rooms, characters, NPCs and objects validate incrementally; richer patches and final acceptance use full validation. Indices rebuild from durable authoritative records after restart. |
 | Persistence and editing | Named checkpoints, independent append records for standalone edits and accepted batches, torn-record recovery, typed compaction, undo since compaction, validated rebase, locks, and scoped regeneration with preview. Regional regeneration can move entries with stable IDs. Task scheduling metadata and hosted synchronization still use snapshots. Model-driven replacement and cross-region restructuring remain open. |
 | Sources | Bounded text, Markdown and JSON imports, local directory selection, resumable chunk extraction, exact quote and byte-offset validation, source precedence, conflict review, and fact locks. Automatic contradiction resolution remains open. |
-| World features | Hierarchy, traversal, controllable parties and NPCs, starting inventories, world catalog and chronology, initialized bonds, and branch-aware expansion with an opt-in player or autopilot approach trigger. Inspect shows semantic and physical detail levels. Solver promotion and demotion, and autonomous inventory and economy generation remain open. |
+| World features | Hierarchy, traversal, controllable parties and NPCs, starting inventories, world catalog and chronology, initialized bonds, and branch-aware expansion with an opt-in player or autopilot approach trigger. Inspect shows semantic and physical detail levels. Saved layouts can follow the active room. Automatic geometry generation, simultaneous active regions, and autonomous inventory and economy generation remain open. |
 | Simulation and knowledge | Validated room initialization, branch-local private, public, and narrator knowledge, per-character objectives, and explicit resolution of supported uncertainty markers. Lazy solver lifecycle and automatic generation of setup and grants remain open. |
 | Resource handling | Index allocation failures return validation errors. End-to-end allocator recovery and resumable resource ceilings remain open. |
 

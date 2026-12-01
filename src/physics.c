@@ -177,6 +177,7 @@ static Json *scene_object(const Json *objects, const char *name)
 
 static Json *active_room(const Json *settings)
 {
+    if (cJSON_IsTrue(at(settings,"layoutIdle"))) return nullptr;
     const char *name = js(settings,"active3d");
     return *name ? scene_object(at(settings,"rooms3d"),name) : at(settings,"room3d");
 }
@@ -272,6 +273,7 @@ static bool edit_scene(Json *settings, const Json *op)
         if (!cJSON_IsString(at(op,"name")) ||
             (*name ? !scene_object(at(settings,"rooms3d"),name) : !at(settings,"room3d"))) return false;
         set(settings,"active3d",name);
+        cJSON_DeleteItemFromObjectCaseSensitive(settings,"layoutIdle");
         return true;
     }
     Json *room = active_room(settings), *objects = at(room, "objects");
@@ -282,6 +284,9 @@ static bool edit_scene(Json *settings, const Json *op)
         if (at(op,"name")) {
             if (!scene_name(name)) return false;
             room = scene_object(layouts,name);
+            objects = at(room,"objects");
+        } else if (cJSON_IsTrue(at(settings,"layoutIdle"))) {
+            room = at(settings,"room3d");
             objects = at(room,"objects");
         }
         if (!read_box(op, &bounds) || !positive_box(&bounds)) return false;
@@ -304,6 +309,7 @@ static bool edit_scene(Json *settings, const Json *op)
             put(room, "objects", cJSON_CreateArray());
         }
         if (*name) set(settings,"active3d",name);
+        cJSON_DeleteItemFromObjectCaseSensitive(settings,"layoutIdle");
         put(room, "min", cJSON_Duplicate(at(op, "min"), true));
         put(room, "max", cJSON_Duplicate(at(op, "max"), true));
         return true;
@@ -1639,8 +1645,9 @@ static bool scene_query(const char *tool, const Json *args, const Json *settings
         double offset;
         if (!physics_optional(args,"offset",0,INT_MAX,0,&offset) || floor(offset) != offset) return false;
         const Json *rooms = at(settings,"rooms3d"), *entry;
-        format(out,"Active 3D layout: %s. %d named layouts.",*js(settings,"active3d") ? js(settings,"active3d") :
-               at(settings,"room3d") ? "default" : "none",cJSON_GetArraySize(rooms));
+        const char *name=js(settings,"active3d");
+        format(out,"Active 3D layout: %s. %d named layouts.",
+               active_room(settings) ? (*name ? name : "default") : "none",cJSON_GetArraySize(rooms));
         int index = 0;
         cJSON_ArrayForEach(entry,rooms) {
             if (index++ < offset) continue;
@@ -1656,7 +1663,8 @@ static bool scene_query(const char *tool, const Json *args, const Json *settings
     Box bounds;
     if (!read_box(room, &bounds)) {
         if (strcmp(tool, "scene_inspect")) return false;
-        append(out, "No 3D room has been defined.");
+        append(out,cJSON_IsTrue(at(settings,"layoutIdle")) ?
+            "No 3D layout is active for the current room." : "No 3D room has been defined.");
         return true;
     }
     if (!strcmp(tool, "scene_inspect")) {

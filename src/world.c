@@ -719,19 +719,41 @@ static int projection_bucket(const char *verb)
     return -1;
 }
 
-static void project_event(Json *entities, WorldIndex *index, const Json *event, int ordinal)
+static bool metadata_entity(const char *type)
+{
+    return *type && strcmp(type,"room") && strcmp(type,"character") && strcmp(type,"npc") &&
+        strcmp(type,"object") && strcmp(type,"link");
+}
+
+static bool geographic_scope(const char *type)
+{
+    static const char *const kinds[]={"world","region","settlement","district","building","floor","room"};
+    for (size_t i=0;i<sizeof kinds/sizeof *kinds;++i) if (!strcmp(type,kinds[i])) return true;
+    return false;
+}
+
+static void project_event(Json *entities, WorldIndex *index, WorldIndex *metadata,
+                          const Json *event, int ordinal)
 {
     const char *verb=js(event,"type"), *name=js(event,"name"), *room=js(event,"room");
     char ref[32];
     snprintf(ref,sizeof ref,"nwc-%d",ordinal);
+    if (!strcmp(verb,"entity_rename")) {
+        Json *entry=(Json *)world_index_find(metadata,js(event,"target"),nullptr);
+        if (entry && !wir_locked(entry,"name") && valid_name(name)) set(entry,"name",name);
+        return;
+    }
     if (!strcmp(verb,"link") || !strcmp(verb,"unlink")) {
         project_link(entities,&index[PROJ_LINK],event,name,room,ref,!strcmp(verb,"unlink"));
         return;
     }
     const int bucket=projection_bucket(verb);
     if (bucket<0) {
-        if (*js(event,"wirType") && *js(event,"nwcId"))
-            projection_entry(entities,event,js(event,"wirType"),ref);
+        if (*js(event,"wirType") && *js(event,"nwcId")) {
+            Json *entry=projection_entry(entities,event,js(event,"wirType"),ref);
+            if (metadata->entries && metadata_entity(js(entry,"type")))
+                world_index_add(metadata,js(entry,"ref"),nullptr,entry);
+        }
         return;
     }
     static const char *const types[]={"room","character","npc","object"};
@@ -780,17 +802,26 @@ Json *world_wir(const Json *story, int head)
     const Json *world=at(story,"world"), *events=at(world,"events"), *event;
     const Json *rooms=at(world,"rooms"), *links=at(world,"links");
     Json *document=cJSON_CreateObject(), *entities=cJSON_AddArrayToObject(document,"entities");
-    WorldIndex indices[PROJ_BUCKETS]={0};
+    WorldIndex indices[PROJ_BUCKETS]={0}, metadata={0};
+    size_t metadata_count=0;
+    bool contains_renames=false;
     size_t counts[PROJ_BUCKETS]={(size_t)cJSON_GetArraySize(rooms),0,0,0,(size_t)cJSON_GetArraySize(links)};
     cJSON_ArrayForEach(event,events) {
         const char *type=js(event,"type");
         const int bucket=projection_bucket(type);
         if (bucket>=0) ++counts[bucket];
         else if (!strcmp(type,"link") || !strcmp(type,"unlink")) ++counts[PROJ_LINK];
+        else if (!strcmp(type,"entity_rename")) contains_renames=true;
+        else if (*js(event,"nwcId") && metadata_entity(js(event,"wirType"))) ++metadata_count;
+    }
+    if (contains_renames && !world_index_open(&metadata,metadata_count)) {
+        put(document,"indexError",cJSON_CreateTrue());
+        return document;
     }
     for (size_t i=0;i<PROJ_BUCKETS;++i)
         if (!world_index_open(&indices[i],counts[i])) {
             for (size_t j=0;j<=i;++j) world_index_close(&indices[j]);
+            world_index_close(&metadata);
             put(document,"indexError",cJSON_CreateTrue());
             return document;
         }
@@ -812,7 +843,7 @@ Json *world_wir(const Json *story, int head)
     cJSON_ArrayForEach(event,events) {
         ++ordinal;
         const int anchor=number(event,"at");
-        if (anchor>=0 && anchor<=count && visible[anchor]) project_event(entities,indices,event,ordinal);
+        if (anchor>=0 && anchor<=count && visible[anchor]) project_event(entities,indices,&metadata,event,ordinal);
     }
     free(visible);
     for (Json *entry=entities->child; entry;) {
@@ -838,7 +869,43 @@ Json *world_wir(const Json *story, int head)
         entry=next;
     }
     for (size_t i=0;i<PROJ_BUCKETS;++i) world_index_close(&indices[i]);
+    world_index_close(&metadata);
     return document;
+}
+
+Json *world_rename_event(const Json *story, int head, const char *ref, const char *name, Text *error)
+{
+    if (!valid_name(name)) { append(error,"Enter a valid world name of up to 70 bytes."); return nullptr; }
+    Json *document=world_wir(story,head), *event=nullptr;
+    const Json *entry=wir_find(document,"entities",ref);
+    const char *type=js(entry,"type");
+    if (cJSON_IsTrue(at(document,"indexError"))) append(error,"The accepted world index could not be allocated.");
+    else if (!entry) append(error,"No accepted entity with that ID on this branch.");
+    else if (!metadata_entity(type)) append(error,"Renaming this runtime entity requires migration of its name-based state.");
+    else if (wir_locked(entry,"name")) append(error,"The accepted entity name is locked.");
+    else if (!strcmp(name,js(entry,"name"))) append(error,"The accepted entity already has that name.");
+    else {
+        const Json *other;
+        const bool scope=geographic_scope(type);
+        cJSON_ArrayForEach(other,at(document,"entities")) {
+            if (entry!=other && equal_name(name,js(other,"name")) &&
+                (!strcmp(type,js(other,"type")) || (scope && geographic_scope(js(other,"type"))))) break;
+        }
+        if (other) append(error,"That name already identifies another entity in this catalog.");
+        else {
+            event=cJSON_CreateObject();
+            if (!event || !cJSON_AddStringToObject(event,"type","entity_rename") ||
+                !cJSON_AddStringToObject(event,"name",name) ||
+                !cJSON_AddStringToObject(event,"target",js(entry,"ref")) ||
+                !cJSON_AddStringToObject(event,"previousName",js(entry,"name"))) {
+                cJSON_Delete(event);
+                event=nullptr;
+                append(error,"Could not allocate the world rename event.");
+            }
+        }
+    }
+    cJSON_Delete(document);
+    return event;
 }
 
 void world_wir_detail(const Json *story, int head, Json *document, const char *ref)
@@ -1326,10 +1393,12 @@ done:
 static bool add_event(App *a, const char *type, const char *name,
                       const char *text, const char *room, const char *actor)
 {
-    if (!save_event(a->story,number(a->story,"head"),type,name,text,room,actor)) {
+    const int head=number(a->story,"head");
+    if (!save_event(a->story,head,type,name,text,room,actor)) {
         app_status(a,"World activity limit reached.");
         return false;
     }
+    if (!strcmp(type,"move") || !strcmp(type,"room")) simulation_follow_room(a->story,head);
     a->ws.dirty = true;
     app_status(a, "World action saved");
     return true;

@@ -17,6 +17,7 @@ static const double largest_exact_minute = 9007199254740991.0;
 static const char *const meters[] = {"hunger", "thirst", "bladder", "bowels", "mood"};
 static const double hourly[] = {4, 7, 9, 3};
 static const char observation_event[] = "_sensor_result";
+static const char layout_idle_event[] = "_layout_idle";
 
 enum {
     BUDGET_WORK, BUDGET_STEPS, BUDGET_SECONDS, BUDGET_RAYS, BUDGET_CELLS, BUDGET_NODES,
@@ -123,6 +124,12 @@ static bool apply_stat(Json *state, const Json *op)
     const char *metric = js(op, "metric"), *part = js(op, "part"), *kind = js(op, "kind");
     int value;
     if (!strcmp(tool,parameter_event)) return parameter_apply_event(state,op);
+    if (!strcmp(tool,layout_idle_event)) {
+        Json *physics=at(state,"physics");
+        set(physics,"active3d","");
+        put(physics,"layoutIdle",cJSON_CreateTrue());
+        return true;
+    }
     if (!strcmp(tool, observation_event)) {
         const Json *detections = at(op, "detections"), *detection;
         if (!cJSON_IsArray(detections)) return false;
@@ -419,10 +426,21 @@ void simulation_attitude(const Json *story, int head, const char *character, Tex
     parameter_attitude(state,character,out);
     cJSON_Delete(state);
 }
+static bool apply_tool(Json *story, int head, Json *state, const Json *op);
+
 static Json *preview_state(const Preview *p)
 {
-    Json *state = simulation_state(p->story, p->parent), *pending;
-    cJSON_ArrayForEach(pending, p->tool_pending) apply_stat(state, pending);
+    Json *state = simulation_state(p->story, p->parent), *pending, *scratch=nullptr;
+    const bool follow=cJSON_IsTrue(at(p->story,"simLayoutFollow"));
+    cJSON_ArrayForEach(pending,p->tool_pending) {
+        const char *tool=js(pending,"neutrino_tool");
+        if (follow && (!strcmp(tool,"world") || !strcmp(tool,"character"))) {
+            if (!scratch) scratch=cJSON_Duplicate(p->story,true);
+            if (!scratch) { cJSON_Delete(state); return nullptr; }
+            apply_tool(scratch,p->parent,state,pending);
+        } else apply_stat(state,pending);
+    }
+    cJSON_Delete(scratch);
     return state;
 }
 static Json *preview_world(const Preview *p)
@@ -520,6 +538,35 @@ void simulation_bootstrap_append(Json *story, int head, const Json *operation)
 {
     log_stat(story,head,operation);
     if (!strcmp(js(operation,"neutrino_tool"),parameter_event)) put(story,"simHasParameters",cJSON_CreateTrue());
+}
+
+static void follow_layout(Json *story, int head, Json *state)
+{
+    if (!cJSON_IsTrue(at(story,"simLayoutFollow"))) return;
+    const Json *settings=at(state,"physics"), *layouts=at(settings,"rooms3d");
+    if (!layouts && !at(settings,"room3d")) return;
+    Text name={0};
+    world_room(story,head,&name);
+    const Json *layout;
+    cJSON_ArrayForEach(layout,layouts)
+        if (!strcmp(js(layout,"name"),str(&name))) break;
+    const bool idle=cJSON_IsTrue(at(settings,"layoutIdle"));
+    if ((layout && (idle || strcmp(js(layout,"name"),js(settings,"active3d")))) || (!layout && !idle)) {
+        Json *operation=cJSON_CreateObject();
+        set(operation,"neutrino_tool",layout ? "scene_select" : layout_idle_event);
+        if (layout) set(operation,"name",js(layout,"name"));
+        if (apply_stat(state,operation)) log_stat(story,head,operation);
+        cJSON_Delete(operation);
+    }
+    release(&name);
+}
+
+void simulation_follow_room(Json *story, int head)
+{
+    if (!cJSON_IsTrue(at(story,"simLayoutFollow"))) return;
+    Json *state=simulation_state(story,head);
+    follow_layout(story,head,state);
+    cJSON_Delete(state);
 }
 
 static void clock_text(const Json *state, Text *out)
@@ -919,8 +966,12 @@ static bool apply_tool(Json *story, int head, Json *state, const Json *op)
 {
     const char *tool = js(op, "neutrino_tool");
     if (!strcmp(tool, "inventory")) return world_inventory_tool(story, head, op);
-    if (!strcmp(tool,"world")) return world_edit(story,head,op);
-    if (!strcmp(tool,"character")) return world_character_tool(story,head,op);
+    const bool world=!strcmp(tool,"world");
+    if (world || !strcmp(tool,"character")) {
+        const bool saved=world ? world_edit(story,head,op) : world_character_tool(story,head,op);
+        if (saved) follow_layout(story,head,state);
+        return saved;
+    }
     if (!strcmp(tool, observation_event)) {
         Json *accepted = cJSON_Duplicate(op, true);
         integer(accepted, "anchor", head);
@@ -1859,9 +1910,13 @@ SimulationReply simulation_tool_reply(Preview *p, const char *body)
 }
 void simulation_commit(App *a, Preview *p, int id)
 {
-    if (!simulation_enabled(p->story)) return;
+    if (!simulation_enabled(p->story)) {
+        simulation_follow_room(p->story,id);
+        return;
+    }
     Json *state = simulation_state(p->story, p->parent), *tool;
     cJSON_ArrayForEach(tool, p->tool_pending) apply_tool(p->story, id, state, tool);
+    follow_layout(p->story,id,state);
     const double step = clock_value(state,"step");
     if (step) {
         Json *tick = cJSON_CreateObject();
@@ -2004,6 +2059,7 @@ void simulation_command(App *a, const char *verb, const char *arg)
                    checkpoint_interval(a->story));
             append(&a->info, "/sim budget [KEY VALUE|reset] · view or edit resource ceilings\n");
             append(&a->info, "/sim workers [auto|1–16] · set physics scheduling for this process\n");
+            append(&a->info, "/sim layout [follow|manual] · choose layout activation policy\n");
         }
         else {
             Json *state = simulation_state(a->story, head);
@@ -2020,6 +2076,20 @@ void simulation_command(App *a, const char *verb, const char *arg)
         return;
     }
     if (preview_busy(&a->preview)) { app_status(a, "Finish the narrator reply before changing scene state."); return; }
+    if (!stats && !clock && (!strcmp(arg,"layout") || !strncmp(arg,"layout ",7))) {
+        const char *mode=arg[6] ? arg+7 : "";
+        if (!*mode) {
+            app_status(a,cJSON_IsTrue(at(a->story,"simLayoutFollow")) ? "3D layouts follow the active room." :
+                "3D layout selection is manual.");
+        } else if (!strcmp(mode,"follow") || !strcmp(mode,"manual")) {
+            const bool follow=!strcmp(mode,"follow");
+            put(a->story,"simLayoutFollow",cJSON_CreateBool(follow));
+            simulation_follow_room(a->story,head);
+            a->ws.dirty=true;
+            app_status(a,follow ? "3D layouts now follow the active room." : "3D layout selection is manual.");
+        } else app_status(a,"Use /sim layout follow or /sim layout manual.");
+        return;
+    }
     if (!stats && !clock && (!strcmp(arg,"uncertainty") || !strncmp(arg,"uncertainty ",12))) {
         const char *option = arg[11] ? arg+12 : "";
         if (!*option || !strcmp(option,"status")) {

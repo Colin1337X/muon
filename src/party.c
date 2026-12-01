@@ -179,6 +179,7 @@ static void reset_task_settings(PhaseMenu *p)
     p->task_budget=72;
     p->task_batch=0;
     p->task_token_budget=0;
+    p->task_output_budget=0;
 }
 
 static void synchronize(App *a)
@@ -533,6 +534,8 @@ static void bootstrap_menu(App *a)
         if (!exact_targets(p)) option(a,"Generate a hierarchy","/bootstrap generate hierarchy",false);
         option(a,"Load WIR JSON","/bootstrap wir ",true);
         if (!p->draft) option(a,"Expand an accepted location","/bootstrap expand ",true);
+        if (at(at(a->story,"world"),"events"))
+            option(a,"Rename an accepted catalog entity","/bootstrap rename-accepted ",true);
     }
     if (p->draft) {
         const int links=draft_count(p->draft,"links");
@@ -575,6 +578,7 @@ static void bootstrap_menu(App *a)
                 option(a,"Undo last draft edit","/bootstrap undo",false);
                 option(a,"Inspect reference sources","/bootstrap sources",false);
                 option(a,"Add generation task","/bootstrap task add ",true);
+                option(a,"Set task output token budget","/bootstrap task output ",true);
                 if (!p->draft_tasks) option(a,"Propose a scoped task plan","/bootstrap task plan-model ",true);
                 option(a,"Plan source fact extraction","/bootstrap task extract ",true);
                 if (p->draft_tasks) option(a,"Run or resume generation tasks","/bootstrap task run",false);
@@ -727,6 +731,11 @@ static void restore_draft(App *a)
     if (number(checkpoint,"taskTokenBudget")>0) p->task_token_budget=number(checkpoint,"taskTokenBudget");
     const Json *tokens=at(checkpoint,"taskReportedTokens");
     if (cJSON_IsNumber(tokens) && tokens->valuedouble>0) p->task_reported_tokens=tokens->valuedouble;
+    if (number(checkpoint,"taskOutputBudget")>0) p->task_output_budget=number(checkpoint,"taskOutputBudget");
+    const Json *spent=at(checkpoint,"taskOutputUsed");
+    if (cJSON_IsNumber(spent) && spent->valuedouble>=0 && spent->valuedouble<=9007199254740991.0 &&
+        (double)(uint64_t)spent->valuedouble==spent->valuedouble)
+        p->task_output_used=spent->valuedouble;
     memcpy(p->draft_origin,origin,sizeof p->draft_origin);
     char current[17];
     draft_fingerprint(a->story,current);
@@ -819,6 +828,8 @@ static void checkpoint_edit(App *a, const Json *edit)
         integer(checkpoint,"taskBatch",p->task_batch);
         integer(checkpoint,"taskTokenBudget",p->task_token_budget);
         put(checkpoint,"taskReportedTokens",cJSON_CreateNumber(p->task_reported_tokens));
+        integer(checkpoint,"taskOutputBudget",p->task_output_budget);
+        put(checkpoint,"taskOutputUsed",cJSON_CreateNumber(p->task_output_used));
         if (p->draft_tasks) put(checkpoint,"tasks",cJSON_Duplicate(p->draft_tasks,true));
         else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"tasks");
         if (p->approach_review) put(checkpoint,"approachReview",cJSON_CreateTrue());
@@ -1041,6 +1052,7 @@ static void reset_draft(PhaseMenu *p)
     p->approach_review=false;
     p->task_requests=0;
     p->task_reported_tokens=0;
+    p->task_output_used=0;
     cJSON_Delete(p->draft_tasks); p->draft_tasks=nullptr;
     for (int i=0;i<BOOTSTRAP_WORKERS;++i) {
         DraftWorker *worker=&p->draft_workers[i];
@@ -1484,6 +1496,8 @@ static void show_generation_tasks(App *a)
         p->task_workers,p->task_requests,p->task_budget);
     if (p->task_token_budget)
         format(&a->info,"%.0f / %d reported tokens\n",p->task_reported_tokens,p->task_token_budget);
+    if (p->task_output_budget)
+        format(&a->info,"%.0f / %d output tokens charged or reserved\n",p->task_output_used,p->task_output_budget);
     const Json *task;
     int id=0;
     cJSON_ArrayForEach(task,p->draft_tasks) {
@@ -1599,6 +1613,12 @@ static void configure_generation_task(App *a, const char *command)
         if (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget) {
             app_status(a,"Raise the reported token budget to resume."); return;
         }
+        if (p->task_output_budget>0 &&
+            (a->session.linked || p->task_output_used>=p->task_output_budget)) {
+            app_status(a,a->session.linked ? "Run this budgeted draft on its workspace host." :
+                "Raise the task output token budget to resume.");
+            return;
+        }
         Json *task;
         cJSON_ArrayForEach(task,p->draft_tasks) {
             cJSON_DeleteItemFromObjectCaseSensitive(task,"error");
@@ -1632,13 +1652,17 @@ static void configure_generation_task(App *a, const char *command)
         integer(entry,"count",count);
         if (!cJSON_AddItemToArray(p->draft_tasks,entry)) abort();
         app_status(a,"Source extraction task added.");
-    } else if (!strncmp(command,"tokens ",7)) {
-        const char *setting=command+7;
+    } else if (!strncmp(command,"tokens ",7) || !strncmp(command,"output ",7)) {
+        const bool output=command[0]=='o';
+        const char *setting=spaces(command+7);
         const int budget=bounded_number(setting,INT_MAX);
         if (!budget && strcmp(setting,"off")) {
-            app_status(a,"Choose a positive reported token budget or off."); return;
+            app_status(a,"Choose a positive token budget or off."); return;
         }
-        p->task_token_budget=budget;
+        if (output && budget && a->session.linked) {
+            app_status(a,"Configure the output token budget on the workspace host."); return;
+        }
+        *(output ? &p->task_output_budget : &p->task_token_budget)=budget;
         app_status(a,"Generation task settings saved.");
     } else if (!strncmp(command,"batch ",6)) {
         const char *setting=command+6;
@@ -1948,6 +1972,33 @@ static void construction_preset_command(App *a, const char *argument)
     app_status(a,"World construction presets updated.");
 }
 
+static bool store_accepted_story(App *a, Json *story, bool was_dirty)
+{
+    if (story==a->story) return true;
+    Json *original=a->story->child;
+    a->story->child=story->child;
+    story->child=original;
+    Json *old_revision=nullptr;
+    if (a->session.serving) {
+        old_revision=cJSON_DetachItemFromObjectCaseSensitive(a->ws.root,"neutrinoSyncRevision");
+        workspace_sync_mark(a->ws.root);
+    }
+    const bool saved=workspace_save(&a->ws);
+    if (!saved) {
+        story->child=a->story->child;
+        a->story->child=original;
+        if (a->session.serving) {
+            cJSON_DeleteItemFromObjectCaseSensitive(a->ws.root,"neutrinoSyncRevision");
+            if (old_revision) put(a->ws.root,"neutrinoSyncRevision",old_revision);
+            old_revision=nullptr;
+        }
+        a->ws.dirty=was_dirty;
+    }
+    cJSON_Delete(old_revision);
+    cJSON_Delete(story);
+    return saved;
+}
+
 static bool accept_world(App *a, Json *staged, int head)
 {
     PhaseMenu *p=&a->phase;
@@ -1957,6 +2008,7 @@ static bool accept_world(App *a, Json *staged, int head)
     const bool was_dirty=a->ws.dirty;
     const int anchor=story_push(&a->ws,story,head,"assistant","The configured world is ready.");
     world_append_events(story,anchor,staged);
+    simulation_follow_room(story,anchor);
     Json *runs=at(story,"bootstrapRuns");
     if (!cJSON_IsArray(runs)) put(story,"bootstrapRuns",runs=cJSON_CreateArray());
     Json *record=cJSON_CreateObject();
@@ -1973,34 +2025,49 @@ static bool accept_world(App *a, Json *staged, int head)
     if (!cJSON_AddItemToArray(runs,record)) abort();
     if (*p->draft_name) cJSON_DeleteItemFromObjectCaseSensitive(at(story,"bootstrapDrafts"),p->draft_name);
     else cJSON_DeleteItemFromObjectCaseSensitive(story,"bootstrapDraft");
-    if (durable) {
-        Json *original=a->story->child;
-        a->story->child=story->child;
-        story->child=original;
-        Json *old_revision=nullptr;
-        if (a->session.serving) {
-            old_revision=cJSON_DetachItemFromObjectCaseSensitive(a->ws.root,"neutrinoSyncRevision");
-            workspace_sync_mark(a->ws.root);
-        }
-        if (!workspace_save(&a->ws)) {
-            story->child=a->story->child;
-            a->story->child=original;
-            if (a->session.serving) {
-                cJSON_DeleteItemFromObjectCaseSensitive(a->ws.root,"neutrinoSyncRevision");
-                if (old_revision) put(a->ws.root,"neutrinoSyncRevision",old_revision);
-            }
-            a->ws.dirty=was_dirty;
-            cJSON_Delete(story);
-            app_status(a,"Could not save the accepted world. The draft is still available.");
-            return false;
-        }
-        cJSON_Delete(old_revision);
-        cJSON_Delete(story);
+    if (!store_accepted_story(a,story,was_dirty)) {
+        app_status(a,"Could not save the accepted world. The draft is still available.");
+        return false;
     }
     invalidate_accepted_catalog(p);
     reset_draft(p);
     app_status(a,a->session.linked ? "World draft accepted locally. Host sync is pending." : "World draft accepted.");
     return true;
+}
+
+static void rename_accepted_entity(App *a, const char *args)
+{
+    char ref[71];
+    if (!value(&args,ref,sizeof ref) || !*args) {
+        app_status(a,"Use /bootstrap rename-accepted ID NEW NAME."); return;
+    }
+    const int head=number(a->story,"head");
+    Text error={0};
+    Json *event=world_rename_event(a->story,head,ref,args,&error);
+    if (!event) {
+        app_status(a,str(&error)); release(&error); return;
+    }
+    release(&error);
+    Json *events=cJSON_CreateArray();
+    const bool durable=a->ws.path && !a->session.linked;
+    Json *story=durable ? cJSON_Duplicate(a->story,true) : a->story;
+    if (!events || !story || !cJSON_AddItemToArray(events,event)) {
+        cJSON_Delete(event); cJSON_Delete(events);
+        if (durable) cJSON_Delete(story);
+        app_status(a,"Could not allocate the world rename transaction.");
+        return;
+    }
+    Text notice={0};
+    format(&notice,"World entry renamed from %s to %s.",js(event,"previousName"),args);
+    const bool was_dirty=a->ws.dirty;
+    const int anchor=story_push(&a->ws,story,head,"assistant",str(&notice));
+    world_append_events(story,anchor,events);
+    cJSON_Delete(events); release(&notice);
+    if (!store_accepted_story(a,story,was_dirty)) {
+        app_status(a,"Could not save the world rename."); return;
+    }
+    invalidate_accepted_catalog(&a->phase);
+    app_status(a,a->session.linked ? "World entity renamed locally. Host sync is pending." : "World entity renamed.");
 }
 
 static void bootstrap_command(App *a, const char *arg)
@@ -2072,6 +2139,8 @@ static void bootstrap_command(App *a, const char *arg)
     } else if (p->job || p->draft_state==DRAFT_FILLING || p->task_run || draft_workers_active(p) ||
                p->wave_size || a->preview.open || preview_busy(&a->preview)) {
         app_status(a,"Finish the current inference before editing this draft."); return;
+    } else if (!strncmp(arg,"rename-accepted ",16)) {
+        rename_accepted_entity(a,arg+16);
     } else if (!strncmp(arg,"open ",5) || !strncmp(arg,"new ",4)) {
         const bool create=arg[0]=='n';
         const char *name=spaces(arg+(create ? 4 : 5));
@@ -2287,6 +2356,7 @@ bool phase_command(App *a, const char *verb, const char *arg)
             Json *op=cJSON_CreateObject();
             set(op,"action","switch"); set(op,"name",member ? js(member,"name") : "@default");
             if (!preview_busy(&a->preview) && world_character_tool(a->story,head,op)) {
+                simulation_follow_room(a->story,head);
                 a->ws.dirty=true;
                 app_status(a,member && autonomous(a,number(member,"id")) ?
                     "Perspective switched · character is autonomous." : "Perspective switched.");
@@ -2692,15 +2762,43 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
     const bool ready=source ? source_task_prompt(worker,task,document,messages) :
         entity_task_prompt(a,worker,task,document,messages);
     if (!ready) { cJSON_Delete(messages); return false; }
-    worker->job=source ? app_inference(a,"world-compiler-source",messages) :
-        app_world_entries(a,messages,worker->count);
+    const int attempts=number(task,"attempts");
+    int reserved=0;
+    if (p->task_output_budget>0) {
+        const int route_limit=source ? NEUTRINO_WORLD_SOURCE_OUTPUT : NEUTRINO_WORLD_ENTITY_OUTPUT;
+        const double remaining=p->task_output_budget-p->task_output_used;
+        if (remaining<1 || a->session.linked) { cJSON_Delete(messages); return false; }
+        reserved=remaining<route_limit ? (int)remaining : route_limit;
+        p->task_output_used+=reserved;
+    }
+    ++p->task_requests;
+    integer(task,"attempts",attempts+1);
+    if (reserved && a->ws.path) {
+        checkpoint_draft(a);
+        if (a->session.serving) workspace_sync_mark(a->ws.root);
+        if (!workspace_save(&a->ws)) {
+            p->task_output_used-=reserved;
+            --p->task_requests;
+            integer(task,"attempts",attempts);
+            set(task,"error","Could not save the output token reservation.");
+            p->task_run=false;
+            cJSON_Delete(messages);
+            return false;
+        }
+    }
+    worker->job=app_world_task(a,messages,source ? 0 : worker->count,reserved);
     cJSON_Delete(messages);
-    if (!worker->job) { set(task,"error","Inference gateway unavailable."); return false; }
+    if (!worker->job) {
+        p->task_output_used-=reserved;
+        --p->task_requests;
+        integer(task,"attempts",attempts);
+        set(task,"error","Inference gateway unavailable.");
+        return false;
+    }
     worker->task=id;
     worker->started=monotonic_ms();
     worker->cancelled=false;
-    ++p->task_requests;
-    integer(task,"attempts",number(task,"attempts")+1);
+    worker->output_reserved=reserved;
     return true;
 }
 
@@ -2853,7 +2951,15 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
             integer(task,"lastPromptTokens",metrics.prompt_tokens);
             integer(task,"lastCompletionTokens",metrics.completion_tokens);
             p->task_reported_tokens+=(double)metrics.prompt_tokens+metrics.completion_tokens;
-            if (!commit_generation_task(a,next)) checkpoint_needed=true;
+            const bool over_output=next->output_reserved && metrics.completion_tokens>next->output_reserved;
+            if (next->output_reserved && metrics.completion_tokens>0)
+                p->task_output_used+=(double)metrics.completion_tokens-next->output_reserved;
+            if (over_output) {
+                set(task,"error","The provider exceeded the requested output cap.");
+                p->task_run=false;
+                app_status(a,"Provider exceeded the output token cap. Its batch was rejected.");
+                checkpoint_needed=true;
+            } else if (!commit_generation_task(a,next)) checkpoint_needed=true;
         }
         else if (!available) p->task_run=false;
         release(&next->output); release(&next->thinking); release(&next->error);
@@ -2864,8 +2970,9 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
         int id=0;
         cJSON_ArrayForEach(task,p->draft_tasks) {
             ++id;
-            if (p->task_requests>=p->task_budget ||
-                (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget)) break;
+            if (!p->task_run || p->task_requests>=p->task_budget ||
+                (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget) ||
+                (p->task_output_budget && p->task_output_used>=p->task_output_budget)) break;
             if (task_complete(task) || *js(task,"error") ||
                 !wir_task_dependencies_done(p->draft_tasks,task) || task_scope_active(p,js(task,"parent"))) continue;
             int slot=0;
@@ -2881,6 +2988,8 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
                 p->task_requests>=p->task_budget ? "Task request budget reached. Raise it to resume." :
                 (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget) ?
                 "Reported token budget reached. Raise it to resume." :
+                (p->task_output_budget && p->task_output_used>=p->task_output_budget) ?
+                "Output token budget reached. Raise it to resume." :
                 "Generation tasks paused. Review the failed or blocked tasks.");
             changed=true;
         }

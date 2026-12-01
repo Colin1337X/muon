@@ -429,6 +429,7 @@ static bool replay_draft_change(Workspace *ws, const Json *record)
     Json *tasks=at(checkpoint,"tasks"), *updated=nullptr;
     const int id=number(edit,"task");
     const Json *batches=at(record,"batches"), *usage=at(record,"taskReportedTokens");
+    const Json *output=at(record,"taskOutputUsed");
     if (id) {
         const Json *before=id>0 ? cJSON_GetArrayItem(tasks,id-1) : nullptr;
         const Json *next=at(record,"taskUpdate");
@@ -441,7 +442,10 @@ static bool replay_draft_change(Workspace *ws, const Json *record)
             strcmp(js(before,"type"),js(next,"type")) || strcmp(js(before,"parent"),js(next,"parent")) ||
             prior_batches<1 || prior_batches==INT_MAX || !cJSON_IsNumber(batches) ||
             batches->valuedouble!=prior_batches+1 || !cJSON_IsNumber(usage) ||
-            !(usage->valuedouble>=(prior_usage ? prior_usage->valuedouble : 0))) return false;
+            !(usage->valuedouble>=(prior_usage ? prior_usage->valuedouble : 0)) ||
+            (output && (!cJSON_IsNumber(output) || !(output->valuedouble>=0) ||
+             output->valuedouble>9007199254740991.0 ||
+             (double)(uint64_t)output->valuedouble!=output->valuedouble))) return false;
         updated=cJSON_Duplicate(next,true);
         if (!updated) return false;
     } else if (at(record,"taskUpdate")) return false;
@@ -458,6 +462,7 @@ static bool replay_draft_change(Workspace *ws, const Json *record)
         if (!cJSON_ReplaceItemInArray(tasks,id-1,updated)) abort();
         integer(checkpoint,"batches",batches->valueint);
         put(checkpoint,"taskReportedTokens",cJSON_CreateNumber(usage->valuedouble));
+        if (output) put(checkpoint,"taskOutputUsed",cJSON_Duplicate(output,false));
     }
     return true;
 }
@@ -562,6 +567,8 @@ bool workspace_append_draft(Workspace *ws, const Json *story, const char *name,
         Json *task=cJSON_GetArrayItem(at(checkpoint,"tasks"),id-1);
         integer(record,"batches",number(checkpoint,"batches"));
         put(record,"taskReportedTokens",cJSON_Duplicate(at(checkpoint,"taskReportedTokens"),true));
+        if (at(checkpoint,"taskOutputUsed"))
+            put(record,"taskOutputUsed",cJSON_Duplicate(at(checkpoint,"taskOutputUsed"),false));
         attached=attached && task && cJSON_AddItemReferenceToObject(record,"taskUpdate",task);
     }
     char *json=attached ? cJSON_PrintUnformatted(record) : nullptr;

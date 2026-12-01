@@ -93,7 +93,8 @@ static bool route_for(const Provider *provider, const char *name, Route *route)
     if (!strcmp(name, "world-compiler") || !strcmp(name,"world-compiler-source")) {
         const char *endpoint=env("NEUTRINO_COMPILER_ENDPOINT","");
         route->model=env("NEUTRINO_COMPILER_MODEL",route->model);
-        route->options.max_tokens=!strcmp(name,"world-compiler-source") ? 1600 : 3072;
+        route->options.max_tokens=!strcmp(name,"world-compiler-source") ?
+            NEUTRINO_WORLD_SOURCE_OUTPUT : NEUTRINO_WORLD_ENTITY_OUTPUT;
         route->options.disable_thinking=compiler_no_think(route->model);
         if (*endpoint && strcmp(endpoint,base)) {
             route->endpoint=endpoint;
@@ -356,9 +357,16 @@ static void parse_request(Client *c, const char *token, Gateway *gateway)
         !route_for(&gateway->provider,js(body, "model"), &c->route)) {
         http_error(c, 400, "Invalid Messages Or Unconfigured Model");
     } else {
+        const char *role=js(body,"model");
+        const bool world_entities=!strcmp(role,"world-compiler");
+        const Json *output=at(body,"neutrino_world_output");
+        if ((world_entities || !strcmp(role,"world-compiler-source")) && cJSON_IsNumber(output) &&
+            output->valueint>=1 && output->valueint<c->route.options.max_tokens &&
+            output->valuedouble==output->valueint)
+            c->route.options.max_tokens=output->valueint;
         const Json *entries=at(body,"neutrino_world_entries");
         if (cJSON_IsNumber(entries) && entries->valueint>=1 && entries->valueint<=NEUTRINO_WORLD_BATCH_LIMIT &&
-            entries->valuedouble==entries->valueint && !strcmp(js(body,"model"),"world-compiler") &&
+            entries->valuedouble==entries->valueint && world_entities &&
             !strncmp(c->route.model,"koboldcpp/",10) && strcmp(env("NEUTRINO_COMPILER_SCHEMA","1"),"0")) {
             const int count=entries->valueint;
             snprintf(c->compiler_schema,sizeof c->compiler_schema,

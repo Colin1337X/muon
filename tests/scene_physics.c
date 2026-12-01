@@ -472,6 +472,46 @@ static bool plan_cfd_reuse(void)
     return ok;
 }
 
+static bool followed_layout(void)
+{
+    App a={.roleplay=true,.story=cJSON_Parse("{\"nodes\":[],\"simEnabled\":true,\"simCheckpointInterval\":1}")};
+    Json *hall=cJSON_Parse("{\"action\":\"room\",\"name\":\"Hall\",\"description\":\"Reading hall.\"}");
+    Json *garden=cJSON_Parse("{\"action\":\"room\",\"name\":\"Garden\",\"description\":\"Open garden.\"}");
+    bool ok=world_edit(a.story,0,hall) && world_edit(a.story,0,garden);
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_room\",\"name\":\"Hall\",\"min\":[0,0,0],\"max\":[6,6,6]}");
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_medium\",\"method\":\"cfd\",\"resolution\":6,"
+        "\"seconds\":0.5,\"wind\":[1,0,0],\"center\":[2.5,2.5,2.5]}");
+    simulation_command(&a,"sim","layout follow");
+    const int root=story_push(&a.ws,a.story,0,"assistant","At Hall.");
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_flow_step\",\"seconds\":0.25}");
+    Json *old=simulation_state(a.story,root);
+    const Json *layout=cJSON_GetArrayItem(at(at(old,"physics"),"rooms3d"),0), *frame=at(layout,"flowFrame");
+    ok=ok && !strcmp(js(at(old,"physics"),"active3d"),"Hall") && frame;
+
+    set(garden,"action","relocate");
+    const int outside=story_push(&a.ws,a.story,root,"assistant","Walk into Garden.");
+    ok=world_edit(a.story,outside,garden) && ok;
+    simulation_follow_room(a.story,outside);
+    Json *idle=simulation_state(a.story,outside);
+    const Json *idle_physics=at(idle,"physics");
+    ok=ok && cJSON_IsTrue(at(idle_physics,"layoutIdle")) && !*js(idle_physics,"active3d") &&
+        cJSON_Compare(frame,at(cJSON_GetArrayItem(at(idle_physics,"rooms3d"),0),"flowFrame"),true);
+
+    set(hall,"action","relocate");
+    const int inside=story_push(&a.ws,a.story,outside,"assistant","Return to Hall.");
+    ok=world_edit(a.story,inside,hall) && ok;
+    simulation_follow_room(a.story,inside);
+    Json *resumed=simulation_state(a.story,inside), *rewound=simulation_state(a.story,root);
+    ok=ok && !cJSON_IsTrue(at(at(resumed,"physics"),"layoutIdle")) &&
+        !strcmp(js(at(resumed,"physics"),"active3d"),"Hall") &&
+        cJSON_Compare(frame,at(cJSON_GetArrayItem(at(at(resumed,"physics"),"rooms3d"),0),"flowFrame"),true) &&
+        cJSON_Compare(old,rewound,true);
+    cJSON_Delete(resumed); cJSON_Delete(rewound); cJSON_Delete(idle); cJSON_Delete(old);
+    cJSON_Delete(hall); cJSON_Delete(garden); cJSON_Delete(a.story);
+    release(&a.status); release(&a.info); release(&a.simulation_trace);
+    return ok;
+}
+
 static bool persisted_cfd(void)
 {
     App a = {.roleplay = true, .story = cJSON_Parse("{\"nodes\":[],\"simEnabled\":true,\"simCheckpointInterval\":1}")};
@@ -2572,6 +2612,7 @@ int main(int argc, char **argv)
     if (!character_knowledge_isolation()) { fputs("Character knowledge leaked across recipients or branches.\n", stderr); failures++; }
     if (!plan_cfd_reuse()) { fputs("Plan CFD field reuse or invalidation failed.\n", stderr); failures++; }
     if (!persisted_cfd()) { fputs("Saved CFD continuation or branch isolation failed.\n", stderr); failures++; }
+    if (!followed_layout()) { fputs("Followed layout selection or saved field retention failed.\n", stderr); failures++; }
     if (!recursive_relay(argc > 1 && !strcmp(argv[1], "--rt") ? "rt" : "cpu")) {
         fputs("Recursive relay propagation failed.\n", stderr);
         failures++;
