@@ -35,14 +35,28 @@ bool wir_append_generated_children(Json *draft, const Json *edits, const WirCata
 size_t wir_source_chunk(const char *data);
 Json *wir_source_file_edit(const char *ref, const char *name, const char *data, Text *error);
 Json *wir_source_directory_edit(const Json *document, const char *path, unsigned depth, Text *error);
+Json *wir_source_plan_edit(const Json *document, const Json *proposal, Text *error);
 Json *wir_task_plan(const Json *document, const Json *proposal, Text *error);
 bool wir_task_scope(const char *parent, const char *type, int count);
 const char *wir_setup_task_group(const char *type);
 const char *wir_setup_task_schema(const char *type);
 Json *wir_setup_task_value(const Json *document, const char *type, const char *parent,
                            const char *ref, const Json *entry);
-Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, bool setup,
-                        int *room_task, Text *error);
+enum {
+    WIR_PLAN_LAYOUT=1, WIR_PLAN_KNOWLEDGE=2, WIR_PLAN_OBJECTIVES=4, WIR_PLAN_ECONOMY=8,
+    WIR_PLAN_ENVIRONMENT=16, WIR_PLAN_ORGANIZATIONS=32, WIR_PLAN_HISTORY=64, WIR_PLAN_RELATIONSHIPS=128,
+    WIR_PLAN_SETUP=WIR_PLAN_LAYOUT|WIR_PLAN_KNOWLEDGE,
+    WIR_PLAN_ALL=WIR_PLAN_SETUP|WIR_PLAN_OBJECTIVES|WIR_PLAN_ECONOMY|WIR_PLAN_ENVIRONMENT|
+        WIR_PLAN_ORGANIZATIONS|WIR_PLAN_HISTORY|WIR_PLAN_RELATIONSHIPS
+};
+typedef struct {
+    int rooms, party, currency, stock, market, price, relationship;
+} WirPlanIds;
+bool wir_plan_modules(const char *names, unsigned *modules);
+void wir_plan_module_names(unsigned modules, Text *out);
+Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, unsigned modules,
+                        WirPlanIds *ids, Text *error);
+Json *wir_economy_plan(const Json *room, WirPlanIds *ids, Text *error);
 bool wir_task_dependencies_done(const Json *tasks, const Json *task);
 void wir_inspect(const Json *input, const char *query, Text *out);
 void wir_inspect_page(const Json *input, const char *query, size_t offset, Text *out);

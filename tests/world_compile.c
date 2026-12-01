@@ -239,10 +239,11 @@ static bool top_down_example(void)
         "{\"ref\":\"world\",\"type\":\"world\",\"name\":\"Orison\",\"description\":\"A planet.\"},"
         "{\"ref\":\"task-6-1\",\"type\":\"room\",\"name\":\"Hall\",\"description\":\"A hall.\"},"
         "{\"ref\":\"task-6-2\",\"type\":\"room\",\"name\":\"Quay\",\"description\":\"A quay.\"}]}");
-    int room_task=0;
-    Json *proposal=wir_top_down_plan(wir_find(document,"entities","world"),3,2,2,false,&room_task,&error);
+    WirPlanIds ids={0};
+    const Json *world=wir_find(document,"entities","world");
+    Json *proposal=wir_top_down_plan(world,3,2,2,0,&ids,&error);
     Json *plan=wir_task_plan(document,proposal,&error);
-    bool ok=plan && cJSON_GetArraySize(plan)==8 && room_task==6 &&
+    bool ok=plan && cJSON_GetArraySize(plan)==8 && ids.rooms==6 &&
         number(cJSON_GetArrayItem(plan,1),"count")==3 &&
         !strcmp(js(cJSON_GetArrayItem(plan,2),"parent"),"task-2-1") &&
         !strcmp(js(cJSON_GetArrayItem(plan,6),"parent"),"task-6-1") &&
@@ -251,15 +252,77 @@ static bool top_down_example(void)
     ok=ok && wir_edit(document,edit,&error);
     Json *compiled=wir_compile(document,&error);
     ok=ok && compiled && cJSON_GetArraySize(at(compiled,"links"))==1;
-    Json *setup=wir_top_down_plan(wir_find(document,"entities","world"),3,2,2,true,&room_task,&error);
+    Json *setup=wir_top_down_plan(world,3,2,2,WIR_PLAN_SETUP,&ids,&error);
     Json *extra=wir_task_plan(document,setup,&error);
     const Json *layout=cJSON_GetArrayItem(extra,8), *grant=cJSON_GetArrayItem(extra,10);
     ok=ok && cJSON_GetArraySize(extra)==11 && cJSON_GetArraySize(at(layout,"after"))==2 &&
         !strcmp(js(grant,"parent"),"task-7-2") && !wir_task_dependencies_done(extra,layout);
     cJSON_Delete(extra); cJSON_Delete(setup);
+    unsigned modules=0;
+    ok=ok && !wir_plan_modules("layout,", &modules) && !wir_plan_modules("layout,layout",&modules) &&
+        wir_plan_modules("objectives,economy,organizations,history,environment,relationships",&modules);
+    Json *combined=wir_top_down_plan(world,3,2,2,modules,&ids,&error);
+    Json *expanded=wir_task_plan(document,combined,&error);
+    const Json *price=cJSON_GetArrayItem(expanded,ids.price-1);
+    const Json *bond=cJSON_GetArrayItem(expanded,ids.relationship-1);
+    ok=ok && cJSON_GetArraySize(expanded)==19 && cJSON_GetArraySize(at(price,"after"))==2 &&
+        cJSON_GetArraySize(at(bond,"after"))==2 && !wir_task_dependencies_done(expanded,price);
+    cJSON_Delete(expanded); cJSON_Delete(combined);
     if (!ok) fprintf(stderr,"Top-down hierarchy fixture: %s\n",str(&error));
     cJSON_Delete(compiled); cJSON_Delete(edit); cJSON_Delete(plan);
     cJSON_Delete(proposal); cJSON_Delete(document); release(&error);
+    return ok;
+}
+
+static bool source_plan_example(void)
+{
+    Json *document=cJSON_Parse("{\"version\":1,\"sourcePolicy\":\"ranked\",\"entities\":["
+        "{\"ref\":\"archive\",\"type\":\"building\",\"name\":\"Archive\",\"description\":\"A repository.\"}],"
+        "\"sources\":[{\"ref\":\"survey\",\"title\":\"Official survey\",\"precedence\":10,"
+        "\"text\":\"The Hall faces east. The Stacks adjoin it. Lee catalogs charts.\"},"
+        "{\"ref\":\"ledger\",\"title\":\"Private ledger\",\"text\":\"The blue cabinet has a false back.\"},"
+        "{\"ref\":\"rumor\",\"title\":\"Rumor\",\"text\":\"The Hall faces west.\"}],"
+        "\"facts\":[{\"ref\":\"hall-east\",\"source\":\"survey\",\"quote\":\"The Hall faces east.\","
+        "\"subject\":\"Hall\",\"predicate\":\"orientation\",\"value\":\"east\"},"
+        "{\"ref\":\"hall-west\",\"source\":\"rumor\",\"quote\":\"The Hall faces west.\","
+        "\"subject\":\"Hall\",\"predicate\":\"orientation\",\"value\":\"west\"},"
+        "{\"ref\":\"stacks-fact\",\"source\":\"survey\",\"quote\":\"The Stacks adjoin it.\",\"subject\":\"Stacks\"},"
+        "{\"ref\":\"lee-fact\",\"source\":\"survey\",\"quote\":\"Lee catalogs charts.\",\"subject\":\"Lee\"},"
+        "{\"ref\":\"secret-fact\",\"source\":\"ledger\",\"quote\":\"The blue cabinet has a false back.\"}]}");
+    Json *plan=cJSON_Parse("{\"entries\":[{\"ref\":\"hall\",\"type\":\"room\",\"parent\":\"archive\",\"fact\":\"hall-west\"},"
+        "{\"ref\":\"stacks\",\"type\":\"room\",\"parent\":\"archive\",\"fact\":\"stacks-fact\"},"
+        "{\"ref\":\"lee\",\"type\":\"character\",\"parent\":\"hall\",\"fact\":\"lee-fact\"},"
+        "{\"ref\":\"secret\",\"type\":\"private-knowledge\",\"parent\":\"lee\",\"fact\":\"secret-fact\"}],"
+        "\"connections\":[{\"from\":\"hall\",\"to\":\"stacks\"}]}");
+    Text error={0};
+    Json *trial=cJSON_Duplicate(document,true), *edit=wir_source_plan_edit(trial,plan,&error);
+    bool ok=edit && wir_edit(trial,edit,&error) && rejected(trial);
+    cJSON_Delete(edit); cJSON_Delete(trial);
+    set(at(plan,"entries")->child,"fact","hall-east");
+    edit=wir_source_plan_edit(document,plan,&error);
+    ok=ok && edit && wir_edit(document,edit,&error);
+    const Json *entry=wir_find(document,"entities","hall");
+    ok=ok && wir_locked(entry,"description") && wir_locked(entry,"fact") &&
+        !strcmp(js(entry,"description"),"The Hall faces east.");
+    Json *draft=wir_compile(document,&error), *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1}]}");
+    Json *events=draft ? world_bootstrap_events(story,1,draft,&error) : nullptr;
+    ok=ok && events && cJSON_GetArraySize(at(draft,"links"))==1;
+    if (events) {
+        world_append_events(story,1,events);
+        Text narrator={0};
+        world_context(story,1,&narrator);
+        Preview lee={.story=story,.parent=1};
+        append(&lee.speaker,"Lee");
+        Json *messages=cJSON_CreateArray();
+        world_character_messages(&lee,messages);
+        const Json *grants=at(story,"characterKnowledge");
+        ok=ok && grants && !strcmp(js(grants->child,"sourceRef"),"ledger") &&
+            !strstr(str(&narrator),"false back") && strstr(js(messages->child,"content"),"false back");
+        cJSON_Delete(messages); release(&lee.speaker); release(&narrator);
+    }
+    if (!ok) fprintf(stderr,"Source-backed plan fixture: %s\n",str(&error));
+    cJSON_Delete(events); cJSON_Delete(story); cJSON_Delete(draft); cJSON_Delete(edit);
+    cJSON_Delete(plan); cJSON_Delete(document); release(&error);
     return ok;
 }
 
@@ -582,7 +645,7 @@ int world_compiler_test(void)
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
-        !generated_setup_example();
+        !generated_setup_example()+!source_plan_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

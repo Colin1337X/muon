@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CHARACTER_STEPS = 8, DRAFT_PAGE_SIZE = 8 };
+enum { CHARACTER_STEPS = 8, DRAFT_PAGE_SIZE = 8, TASK_PAGE_SIZE = 20 };
 
 static bool same_name(const char *a, const char *b)
 {
@@ -198,6 +198,7 @@ static void reset_task_settings(PhaseMenu *p)
     p->task_input_budget=0;
     p->task_output_budget=0;
     p->task_time_budget=0;
+    p->task_modules=0;
 }
 
 static void synchronize(App *a)
@@ -525,6 +526,9 @@ static void bootstrap_menu(App *a)
     else format(&a->info,"Rooms: %d (automatic target)\n",rooms);
     if (p->party_size) format(&a->info,"Controllable characters: %d / %d\n",actors,p->party_size);
     else format(&a->info,"Controllable characters: %d (automatic target)\n",actors);
+    append(&a->info,"Top-down modules: ");
+    wir_plan_module_names(p->task_modules,&a->info);
+    append(&a->info,"\n");
     const bool stale=p->draft_stale || (*p->draft_origin && !same_revision(p->draft_base,party_revision(a->story)));
     const char *progress=stale ? "Story changed · start a new draft" :
         p->draft_state==DRAFT_PAUSED ? (p->job ? "Pausing after this batch" : "Paused") :
@@ -551,11 +555,13 @@ static void bootstrap_menu(App *a)
         option(a,"Set reference notes","/bootstrap reference ",true);
         option(a,"Set room count (auto or a number)","/bootstrap rooms ",true);
         option(a,"Set party size (auto or a number)","/bootstrap party ",true);
+        option(a,"Set optional top-down modules","/bootstrap modules ",true);
         option(a,"Generate a draft","/bootstrap generate",false);
         if (!exact_targets(p)) option(a,"Generate a hierarchy","/bootstrap generate hierarchy",false);
         if (!p->draft) {
             option(a,"Plan a top-down world","/bootstrap generate top-down ",true);
             option(a,"Plan a world with 3D setup and private knowledge","/bootstrap generate top-down-setup ",true);
+            option(a,"Plan a world with selected generation modules","/bootstrap generate top-down-modules ",true);
         }
         option(a,"Load WIR JSON","/bootstrap wir ",true);
         if (!p->draft) option(a,"Expand an accepted location","/bootstrap expand ",true);
@@ -603,6 +609,7 @@ static void bootstrap_menu(App *a)
                 option(a,"Apply typed draft edit","/bootstrap patch ",true);
                 option(a,"Undo last draft edit","/bootstrap undo",false);
                 option(a,"Inspect reference sources","/bootstrap sources",false);
+                option(a,"Build from reviewed source facts","/bootstrap source-plan ",true);
                 option(a,"Add generation task","/bootstrap task add ",true);
                 if (!p->draft_tasks) option(a,"Plan a room economy","/bootstrap task economy ",true);
                 if (!p->draft_tasks)
@@ -769,6 +776,8 @@ static void restore_draft(App *a)
     if (cJSON_IsNumber(input) && input->valuedouble>=0 && input->valuedouble<=9007199254740991.0)
         p->task_input_used=input->valuedouble;
     if (number(checkpoint,"taskTimeBudget")>0) p->task_time_budget=number(checkpoint,"taskTimeBudget");
+    const int modules=number(checkpoint,"taskModules");
+    if (modules>=0 && modules<=WIR_PLAN_ALL) p->task_modules=(unsigned)modules;
     const Json *elapsed=at(checkpoint,"taskTimeUsedMs");
     if (cJSON_IsNumber(elapsed) && elapsed->valuedouble>=0 && elapsed->valuedouble<=9007199254740991.0)
         p->task_time_used=(uint64_t)elapsed->valuedouble;
@@ -873,6 +882,7 @@ static void checkpoint_edit(App *a, const Json *edit)
         integer(checkpoint,"taskInputBudget",p->task_input_budget);
         put(checkpoint,"taskInputUsed",cJSON_CreateNumber(p->task_input_used));
         integer(checkpoint,"taskTimeBudget",p->task_time_budget);
+        integer(checkpoint,"taskModules",(int)p->task_modules);
         put(checkpoint,"taskTimeUsedMs",cJSON_CreateNumber((double)task_elapsed(p)));
         if (p->draft_tasks) put(checkpoint,"tasks",cJSON_Duplicate(p->draft_tasks,true));
         else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"tasks");
@@ -1093,6 +1103,7 @@ static void reset_draft(PhaseMenu *p)
     cJSON_Delete(p->regeneration_scope); p->regeneration_scope=nullptr;
     p->planning_ref[0]='\0';
     p->task_run=false;
+    p->task_page=0;
     p->task_time_used=p->task_clock_start=0;
     p->approach_review=false;
     p->task_requests=0;
@@ -1580,9 +1591,14 @@ static void show_generation_tasks(App *a)
         format(&a->info,"%.0f / %d input tokens charged or estimated\n",p->task_input_used,p->task_input_budget);
     if (p->task_time_budget)
         format(&a->info,"%.2f / %d seconds of active generation\n",(double)task_elapsed(p)/1000,p->task_time_budget);
-    const Json *task;
-    int id=0;
-    cJSON_ArrayForEach(task,p->draft_tasks) {
+    const int total=cJSON_GetArraySize(p->draft_tasks);
+    const int last_page=total ? (total-1)/TASK_PAGE_SIZE : 0;
+    const int page=p->task_page<last_page ? p->task_page : last_page;
+    if (last_page) format(&a->info,"Page %d of %d · %d tasks\n",page+1,last_page+1,total);
+    const int first=page*TASK_PAGE_SIZE;
+    int id=first;
+    for (const Json *task=cJSON_GetArrayItem(p->draft_tasks,first);
+            task && id-first<TASK_PAGE_SIZE; task=task->next) {
         ++id;
         const Json *after=at(task,"after");
         const char *state=cJSON_IsTrue(at(task,"cancelled")) ? "cancelled" :
@@ -1602,10 +1618,30 @@ static void show_generation_tasks(App *a)
         if (*js(task,"error")) format(&a->info," · %s",js(task,"error"));
         append(&a->info,"\n");
     }
-    if (!id) append(&a->info,"Add a task with /bootstrap task add PARENT TYPE COUNT [AFTER].\n");
+    if (!total) append(&a->info,"Add a task with /bootstrap task add PARENT TYPE COUNT [AFTER].\n");
+    if (last_page) append(&a->info,"Use /bootstrap tasks PAGE to browse the task graph.\n");
 }
 
-static bool install_task_plan(App *a, const Json *proposal, const char *scope)
+static bool task_binding(Json *tasks, int task, const char *field, int dependency, int ordinal)
+{
+    Json *entry=cJSON_GetArrayItem(tasks,task-1), *bindings=at(entry,"bindings");
+    if (!bindings) bindings=cJSON_AddObjectToObject(entry,"bindings");
+    char ref[32];
+    snprintf(ref,sizeof ref,"task-%d-%d",dependency,ordinal);
+    return bindings && cJSON_AddStringToObject(bindings,field,ref);
+}
+
+static bool bind_native_plan(Json *tasks, const WirPlanIds *ids)
+{
+    return (!ids->rooms || cJSON_AddTrueToObject(cJSON_GetArrayItem(tasks,ids->rooms-1),"chainRooms")) &&
+        (!ids->price || (task_binding(tasks,ids->market,"currency",ids->currency,1) &&
+            task_binding(tasks,ids->price,"currency",ids->currency,1) &&
+            task_binding(tasks,ids->price,"item",ids->stock,1))) &&
+        (!ids->relationship || (task_binding(tasks,ids->relationship,"from",ids->party,1) &&
+            task_binding(tasks,ids->relationship,"to",ids->party,2)));
+}
+
+static bool install_task_plan(App *a, const Json *proposal, const char *scope, const WirPlanIds *ids)
 {
     PhaseMenu *p=&a->phase;
     const Json *document=at(p->draft,"wir"), *entry;
@@ -1617,6 +1653,10 @@ static bool install_task_plan(App *a, const Json *proposal, const char *scope)
     }
     Text error={0};
     Json *tasks=wir_task_plan(document,proposal,&error);
+    if (tasks && ids && !bind_native_plan(tasks,ids)) {
+        cJSON_Delete(tasks); tasks=nullptr;
+        append(&error,"Could not bind generated world references.");
+    }
     if (tasks) {
         cJSON_Delete(p->draft_tasks);
         p->draft_tasks=tasks;
@@ -1689,22 +1729,26 @@ static void configure_generation_task(App *a, const char *command)
         if (!value(&args,ref,sizeof ref) || p->draft_tasks) {
             app_status(a,"Choose a draft root before adding other generation tasks."); return;
         }
-        for (size_t i=0;i<sizeof counts/sizeof *counts && *args && strcmp(args,"setup");++i) {
+        for (size_t i=0;i<sizeof counts/sizeof *counts && isdigit((unsigned char)*args);++i) {
             if (!value(&args,numeric,sizeof numeric) || !(counts[i]=bounded_number(numeric,INT_MAX))) {
-                app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] [setup] with positive counts."); return;
+                app_status(a,"Use positive region, room and character counts."); return;
             }
         }
-        const bool setup=!strcmp(args,"setup");
-        if (*args && !setup) { app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] [setup]."); return; }
-        int room_task=0;
+        const bool named_modules=!strncmp(args,"modules ",8);
+        const char *names=named_modules ? spaces(args+8) : args;
+        unsigned modules=0;
+        if ((named_modules && !*names) || (!named_modules && *args && strcmp(args,"setup")) ||
+            !wir_plan_modules(names,&modules)) {
+            app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] [setup | modules LIST].");
+            return;
+        }
+        if (!*args) modules=p->task_modules;
+        WirPlanIds ids={0};
         Text error={0};
         Json *plan=wir_top_down_plan(wir_find(document,"entities",ref),
-            counts[0],counts[1],counts[2],setup,&room_task,&error);
+            counts[0],counts[1],counts[2],modules,&ids,&error);
         if (!plan) app_status(a,str(&error));
-        else if (install_task_plan(a,plan,nullptr) && room_task) {
-            put(generation_task(p,room_task),"chainRooms",cJSON_CreateTrue());
-            checkpoint_draft(a);
-        }
+        else install_task_plan(a,plan,nullptr,&ids);
         cJSON_Delete(plan); release(&error);
         return;
     } else if (!strncmp(command,"economy ",8)) {
@@ -1714,25 +1758,19 @@ static void configure_generation_task(App *a, const char *command)
             app_status(a,"Choose a draft room before adding other generation tasks.");
             return;
         }
-        Json *plan=cJSON_Parse("{\"tasks\":[{\"type\":\"currency\",\"count\":1},"
-            "{\"type\":\"object\",\"count\":1},{\"type\":\"market\",\"count\":1,\"after\":[1]},"
-            "{\"type\":\"price\",\"count\":1,\"parent\":\"task-3-1\",\"after\":[2,3]}]}");
-        if (!plan) { app_status(a,"Could not allocate the economy task plan."); return; }
-        Json *tasks=at(plan,"tasks");
-        for (int i=0;i<3;++i) set(cJSON_GetArrayItem(tasks,i),"parent",js(room,"ref"));
-        if (install_task_plan(a,plan,nullptr)) {
-            put(generation_task(p,3),"bindings",cJSON_Parse("{\"currency\":\"task-1-1\"}"));
-            put(generation_task(p,4),"bindings",cJSON_Parse("{\"currency\":\"task-1-1\",\"item\":\"task-2-1\"}"));
-            checkpoint_draft(a);
-        }
-        cJSON_Delete(plan);
+        WirPlanIds ids={0};
+        Text error={0};
+        Json *plan=wir_economy_plan(room,&ids,&error);
+        if (plan) install_task_plan(a,plan,nullptr,&ids);
+        else app_status(a,str(&error));
+        cJSON_Delete(plan); release(&error);
         return;
     } else if (!strncmp(command,"plan ",5) || !strncmp(command,"plan-model ",11)) {
         if (p->draft_tasks) { app_status(a,"Open a fresh typed draft before creating a new plan."); return; }
         if (!strncmp(command,"plan-model ",11)) propose_task_plan(a,document,command+11);
         else {
             Json *plan=cJSON_ParseWithOpts(command+5,nullptr,true);
-            install_task_plan(a,plan,nullptr);
+            install_task_plan(a,plan,nullptr,nullptr);
             cJSON_Delete(plan);
         }
         return;
@@ -1984,16 +2022,17 @@ static bool open_draft(App *a, const char *name, bool create)
 static const struct {
     const char *name;
     int workers, requests, batch;
+    unsigned modules;
 } construction_presets[]={
-    {"Minimal narrative",1,24,2},
-    {"Single building",1,48,0},
-    {"Detailed settlement",2,96,0},
-    {"Large city",4,512,0},
-    {"Source-faithful reconstruction",1,256,0},
-    {"Spatial sandbox",2,96,0},
-    {"Multiphysics scenario",1,96,2},
-    {"Lazy planetary world",2,256,0},
-    {"Custom",1,72,0}
+    {"Minimal narrative",1,24,2,0},
+    {"Single building",1,48,0,0},
+    {"Detailed settlement",2,96,0,WIR_PLAN_ECONOMY|WIR_PLAN_ENVIRONMENT|WIR_PLAN_ORGANIZATIONS|WIR_PLAN_HISTORY},
+    {"Large city",4,512,0,WIR_PLAN_ECONOMY|WIR_PLAN_ORGANIZATIONS|WIR_PLAN_HISTORY},
+    {"Source-faithful reconstruction",1,256,0,0},
+    {"Spatial sandbox",2,96,0,WIR_PLAN_LAYOUT},
+    {"Multiphysics scenario",1,96,2,WIR_PLAN_LAYOUT|WIR_PLAN_ENVIRONMENT},
+    {"Lazy planetary world",2,256,0,0},
+    {"Custom",1,72,0,0}
 };
 
 static int preset_index(const char *name)
@@ -2003,13 +2042,18 @@ static int preset_index(const char *name)
     return -1;
 }
 
-static Json *construction_settings(int workers, int requests, int batch)
+static Json *construction_settings(int workers, int requests, int batch, unsigned modules, const PhaseMenu *phase)
 {
     Json *settings=cJSON_CreateObject();
-    integer(settings,"version",1);
+    integer(settings,"version",2);
     integer(settings,"workers",workers);
     integer(settings,"requests",requests);
     integer(settings,"batch",batch);
+    integer(settings,"modules",(int)modules);
+    integer(settings,"tokens",phase ? phase->task_token_budget : 0);
+    integer(settings,"input",phase ? phase->task_input_budget : 0);
+    integer(settings,"output",phase ? phase->task_output_budget : 0);
+    integer(settings,"duration",phase ? phase->task_time_budget : 0);
     return settings;
 }
 
@@ -2018,7 +2062,8 @@ static Json *load_construction_settings(const Json *presets, const char *name)
     const int builtin=preset_index(name);
     return builtin<0 ? cJSON_Duplicate(at(presets,name),true) :
         construction_settings(construction_presets[builtin].workers,
-            construction_presets[builtin].requests,construction_presets[builtin].batch);
+            construction_presets[builtin].requests,construction_presets[builtin].batch,
+            construction_presets[builtin].modules,nullptr);
 }
 
 static bool setting_between(const Json *settings, const char *field, int min, int max)
@@ -2030,10 +2075,15 @@ static bool setting_between(const Json *settings, const char *field, int min, in
 
 static bool preset_valid(const Json *settings)
 {
-    const char *const keys[]={"version","workers","requests","batch"};
-    return fields(settings,keys,4) && setting_between(settings,"version",1,1) &&
+    const char *const keys[]={"version","workers","requests","batch","modules","tokens","input","output","duration"};
+    if (!setting_between(settings,"version",1,2)) return false;
+    const bool old=number(settings,"version")==1;
+    return fields(settings,keys,old ? 4 : 9) &&
         setting_between(settings,"workers",1,BOOTSTRAP_WORKERS) &&
-        setting_between(settings,"requests",1,INT_MAX) && setting_between(settings,"batch",0,12);
+        setting_between(settings,"requests",1,INT_MAX) && setting_between(settings,"batch",0,12) &&
+        (old || (setting_between(settings,"modules",0,WIR_PLAN_ALL) &&
+            setting_between(settings,"tokens",0,INT_MAX) && setting_between(settings,"input",0,INT_MAX) &&
+            setting_between(settings,"output",0,INT_MAX) && setting_between(settings,"duration",0,INT_MAX)));
 }
 
 static void list_construction_presets(App *a)
@@ -2052,9 +2102,19 @@ static bool apply_construction_settings(App *a, const Json *settings)
     if (!preset_valid(settings) || number(settings,"requests")<p->task_requests) {
         app_status(a,"Choose a valid preset with a budget at or above requests already used."); return false;
     }
+    if (a->session.linked && (number(settings,"input") || number(settings,"output"))) {
+        app_status(a,"Load a budgeted construction preset on the workspace host."); return false;
+    }
     p->task_workers=number(settings,"workers");
     p->task_budget=number(settings,"requests");
     p->task_batch=number(settings,"batch");
+    if (number(settings,"version")==2) {
+        p->task_modules=(unsigned)number(settings,"modules");
+        p->task_token_budget=number(settings,"tokens");
+        p->task_input_budget=number(settings,"input");
+        p->task_output_budget=number(settings,"output");
+        p->task_time_budget=number(settings,"duration");
+    }
     if (*p->draft_origin) checkpoint_draft(a);
     app_status(a,"World construction preset loaded.");
     return true;
@@ -2064,7 +2124,7 @@ static void construction_preset_command(App *a, const char *argument)
 {
     PhaseMenu *p=&a->phase;
     if (!strcmp(argument,"defaults")) {
-        Json *settings=construction_settings(1,72,0);
+        Json *settings=construction_settings(1,72,0,0,nullptr);
         apply_construction_settings(a,settings);
         cJSON_Delete(settings);
         return;
@@ -2077,10 +2137,10 @@ static void construction_preset_command(App *a, const char *argument)
     const bool save=!strcmp(action,"save"), importing=!strcmp(action,"import");
     const bool rename=!strcmp(action,"rename"), duplicate=!strcmp(action,"duplicate");
     if (save || importing) {
-        Json *settings=save ? construction_settings(p->task_workers,p->task_budget,p->task_batch) :
+        Json *settings=save ? construction_settings(p->task_workers,p->task_budget,p->task_batch,p->task_modules,p) :
             cJSON_ParseWithOpts(argument,nullptr,true);
         if (preset_index(name)>=0 || (save && *argument) || !preset_valid(settings)) {
-            cJSON_Delete(settings); app_status(a,"Choose a custom name and valid version 1 settings."); return;
+            cJSON_Delete(settings); app_status(a,"Choose a custom name and valid version 1 or 2 settings."); return;
         }
         put(presets,name,settings);
     } else if (rename || duplicate) {
@@ -2219,7 +2279,15 @@ static void bootstrap_command(App *a, const char *arg)
     if (!*arg) { bootstrap_menu(a); return; }
     if (!strcmp(arg,"list")) { list_drafts(a); return; }
     if (!strcmp(arg,"presets")) { list_construction_presets(a); return; }
-    if (!strcmp(arg,"tasks")) { show_generation_tasks(a); return; }
+    if (!strcmp(arg,"tasks") || !strncmp(arg,"tasks ",6)) {
+        const int total=cJSON_GetArraySize(p->draft_tasks);
+        const int pages=total ? (total-1)/TASK_PAGE_SIZE+1 : 1;
+        const int page=arg[5] ? bounded_number(spaces(arg+6),pages) : 1;
+        if (!page) { app_status(a,"Choose an existing generation task page."); return; }
+        p->task_page=page-1;
+        show_generation_tasks(a);
+        return;
+    }
     if (!strcmp(arg,"task pause")) {
         p->task_run=false;
         if (p->task_clock_start && !draft_workers_active(p)) {
@@ -2352,6 +2420,15 @@ static void bootstrap_command(App *a, const char *arg)
             }
         }
         checkpoint_draft(a);
+    } else if (!strncmp(arg,"modules ",8)) {
+        const char *names=spaces(arg+8);
+        unsigned modules=0;
+        if (!*names || (strcmp(names,"off") && !wir_plan_modules(names,&modules))) {
+            app_status(a,"Enter comma-separated module names, setup or off."); return;
+        }
+        p->task_modules=modules;
+        if (*p->draft_origin) checkpoint_draft(a);
+        app_status(a,"Top-down generation modules saved.");
     } else if (!strncmp(arg,"party ",6) || !strncmp(arg,"rooms ",6)) {
         const bool rooms=arg[0]=='r';
         const bool automatic=!strcmp(arg+6,"auto") || !strcmp(arg+6,"unlimited");
@@ -2382,6 +2459,17 @@ static void bootstrap_command(App *a, const char *arg)
         else app_status(a,"Could not read a text file of up to 256 KiB.");
     } else if (!strncmp(arg,"source-directory ",17)) {
         import_source_directory(a,arg+17);
+    } else if (!strncmp(arg,"source-plan ",12)) {
+        const Json *document=at(p->draft,"wir");
+        if (!document || p->draft_stale || !same_revision(p->draft_base,party_revision(a->story))) {
+            app_status(a,"Open a current typed draft before applying a source plan."); return;
+        }
+        Json *proposal=cJSON_ParseWithOpts(arg+12,nullptr,true);
+        Text error={0};
+        Json *edit=wir_source_plan_edit(document,proposal,&error);
+        if (edit) apply_draft_edit(a,edit,"source-backed construction");
+        else app_status(a,str(&error));
+        cJSON_Delete(edit); cJSON_Delete(proposal); release(&error);
     } else if (!strncmp(arg,"rename ",7) || !strncmp(arg,"edit ",5) ||
                !strncmp(arg,"lock ",5) || !strncmp(arg,"unlock ",7) ||
                !strncmp(arg,"regenerate ",11) || !strncmp(arg,"patch ",6) || !strcmp(arg,"undo")) {
@@ -2427,9 +2515,24 @@ static void bootstrap_command(App *a, const char *arg)
         app_status(a,events ? "Draft entities and references are valid." : str(&error));
         cJSON_Delete(events); release(&error);
     } else if (!strcmp(arg,"generate top-down") || !strncmp(arg,"generate top-down ",18) ||
-               !strcmp(arg,"generate top-down-setup") || !strncmp(arg,"generate top-down-setup ",24)) {
-        const bool setup=arg[17]=='-';
-        const char *title=spaces(arg+(setup ? 23 : 17));
+               !strcmp(arg,"generate top-down-setup") || !strncmp(arg,"generate top-down-setup ",24) ||
+               !strcmp(arg,"generate top-down-modules") || !strncmp(arg,"generate top-down-modules ",26)) {
+        const bool named_modules=!strncmp(arg,"generate top-down-modules",25);
+        const bool setup=!named_modules && arg[17]=='-';
+        const char *title=spaces(arg+(named_modules ? 25 : setup ? 23 : 17));
+        char names[128]={0};
+        unsigned modules=setup ? WIR_PLAN_SETUP : p->task_modules;
+        if (named_modules) {
+            if (!value(&title,names,sizeof names) || *title!='|' || !*spaces(title+1) ||
+                !wir_plan_modules(names,&modules) || !modules) {
+                app_status(a,"Use top-down-modules LIST | WORLD_NAME with comma-separated module names.");
+                return;
+            }
+            title=spaces(title+1);
+        }
+        if ((modules&WIR_PLAN_RELATIONSHIPS) && p->party_size==1) {
+            app_status(a,"The relationships module needs at least two controllable characters."); return;
+        }
         if (!*title) title="New world";
         if (p->draft || !p->premise.len || !wir_runtime_name(title)) {
             app_status(a,"Set a premise and choose a world name in an empty draft.");
@@ -2440,9 +2543,9 @@ static void bootstrap_command(App *a, const char *arg)
         if (!document) { app_status(a,"Could not allocate the world outline."); return; }
         set(cJSON_GetArrayItem(at(document,"entities"),0),"name",title);
         if (install_wir(a,document,nullptr,nullptr)) {
-            char plan[85];
-            snprintf(plan,sizeof plan,"hierarchy world 3 %d %d%s",p->room_count ? p->room_count : 4,
-                p->party_size ? p->party_size : 2,setup ? " setup" : "");
+            char plan[200];
+            snprintf(plan,sizeof plan,"hierarchy world 3 %d %d%s%s",p->room_count ? p->room_count : 4,
+                p->party_size ? p->party_size : 2,named_modules ? " modules " : setup ? " setup" : "",names);
             configure_generation_task(a,plan);
         } else cJSON_Delete(document);
     } else if (!strcmp(arg,"generate") || !strcmp(arg,"generate hierarchy")) {
@@ -2713,7 +2816,7 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
     if (p->planning_job) {
         p->planning_job=false;
         if (!rejected) {
-            if (!install_task_plan(a,result,p->planning_ref) && !p->draft_failures) {
+            if (!install_task_plan(a,result,p->planning_ref,nullptr) && !p->draft_failures) {
                 p->draft_failures=1;
                 clear(&p->draft_issue);
                 append(&p->draft_issue,str(&a->status));
