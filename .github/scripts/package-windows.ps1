@@ -48,10 +48,18 @@ foreach ($notice in Get-ChildItem -LiteralPath "$curl/dep" -File -Recurse |
 }
 
 $exe = Join-Path $package 'neutrino.exe'
+$version = (& $exe --version)
+if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v(\d+\.\d+\.\d+)') {
+    if ($version -ne "Neutrino $($Matches[1])") { throw "Release tag and executable version disagree." }
+}
 if ((& $exe --demo --snapshot | Out-String) -notmatch 'Neutrino') {
     throw 'The packaged executable failed the demo smoke check.'
 }
-@("Source $(git rev-parse HEAD)", 'Platform windows-x64', "Bundled libcurl $curlRelease", (& $exe --version)) |
+$benchmarks = Join-Path $package 'benchmarks'
+New-Item -ItemType Directory -Force -Path $benchmarks | Out-Null
+& "$build/scene_physics_test.exe" --world-compiler-scaling |
+    Set-Content -LiteralPath (Join-Path $benchmarks 'world-compiler-scaling.csv') -Encoding utf8
+@("Source $(git rev-parse HEAD)", 'Platform windows-x64', "Bundled libcurl $curlRelease", $version) |
     Set-Content -LiteralPath (Join-Path $package 'build-info.txt') -Encoding utf8
 Compress-Archive -Path "$package/*" `
     -DestinationPath "$dist/neutrino-$env:PACKAGE_ID-windows-x64.zip" -Force

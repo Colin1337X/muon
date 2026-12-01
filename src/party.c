@@ -151,6 +151,17 @@ static int action_budget(const Json *settings)
 static void reset_draft(PhaseMenu *p);
 static void restore_draft(App *a);
 
+static void invalidate_accepted_catalog(PhaseMenu *p)
+{
+    wir_catalog_close(p->accepted_catalog); p->accepted_catalog=nullptr;
+    cJSON_Delete(p->accepted_document); p->accepted_document=nullptr;
+}
+
+static void invalidate_draft_catalog(PhaseMenu *p)
+{
+    wir_catalog_close(p->draft_catalog); p->draft_catalog=nullptr;
+}
+
 static bool draft_workers_active(const PhaseMenu *p)
 {
     for (int i=0;i<BOOTSTRAP_WORKERS;++i)
@@ -173,6 +184,7 @@ static void synchronize(App *a)
     const char *id=js(story,"id");
     if (story==p->bound_story && !strcmp(id,str(&p->control_story))) return;
     p->bound_story=story;
+    invalidate_accepted_catalog(p);
     if (p->job) { p->cancelled = true; inference_cancel(p->job); }
     cancel_plans(p,0);
     cJSON_Delete(p->running); p->running = nullptr;
@@ -279,6 +291,25 @@ static PartyRevision party_revision(const Json *story)
 static bool same_revision(PartyRevision a, PartyRevision b)
 {
     return a.head==b.head && a.world==b.world && a.simulation==b.simulation && a.knowledge==b.knowledge;
+}
+
+static WirCatalog *accepted_catalog(App *a)
+{
+    PhaseMenu *p=&a->phase;
+    const PartyRevision revision=party_revision(a->story);
+    if (!p->accepted_catalog || !same_revision(p->catalog_base,revision)) {
+        invalidate_accepted_catalog(p);
+        p->accepted_document=world_wir(a->story,revision.head);
+        p->accepted_catalog=wir_catalog_open(p->accepted_document);
+        p->catalog_base=revision;
+    }
+    return p->accepted_catalog;
+}
+
+static WirCatalog *draft_catalog(PhaseMenu *p)
+{
+    if (!p->draft_catalog) p->draft_catalog=wir_catalog_open(at(p->draft,"wir"));
+    return p->draft_catalog;
 }
 
 static uint64_t fingerprint_bytes(uint64_t hash, const char *text)
@@ -975,6 +1006,7 @@ static void generate_draft(App *a, const char *direction)
 
 static void reset_draft(PhaseMenu *p)
 {
+    invalidate_draft_catalog(p);
     cJSON_Delete(p->draft); p->draft=nullptr;
     cJSON_Delete(p->draft_journal); p->draft_journal=nullptr;
     p->draft_page=0;
@@ -984,6 +1016,7 @@ static void reset_draft(PhaseMenu *p)
     p->draft_batch_size=4;
     p->draft_origin[0]='\0';
     p->draft_stale=false;
+    p->draft_validated=false;
     p->hierarchical_job=false;
     p->planning_job=false;
     p->regenerate_ref[0]='\0';
@@ -1028,9 +1061,11 @@ static bool install_wir(App *a, Json *input, const char *operation, const Json *
     Json *events=draft ? world_bootstrap_events(a->story,number(a->story,"head"),draft,&error) : nullptr;
     const bool ready=events && (events->child || draft_count(draft,"externals"));
     if (ready) {
+        invalidate_draft_catalog(p);
         if (operation) cJSON_Delete(p->draft);
         else reset_draft(p);
         p->draft=draft; draft=nullptr;
+        p->draft_validated=true;
         put(p->draft,"wir",input);
         if (!p->premise.len) append(&p->premise,"Structured WIR document");
         p->draft_base=party_revision(a->story);
@@ -1054,6 +1089,7 @@ static bool apply_draft_edit(App *a, const Json *operation, const char *label)
         cJSON_IsString(at(operation,"value"))) {
         const bool ok=wir_update_description(p->draft,js(operation,"ref"),js(operation,"value"),&error);
         if (ok) {
+            invalidate_draft_catalog(p);
             journal_draft(p,label);
             checkpoint_edit(a,operation);
             app_status(a,"Review the world draft before accepting it.");
@@ -1723,6 +1759,61 @@ static void construction_preset_command(App *a, const char *argument)
     app_status(a,"World construction presets updated.");
 }
 
+static bool accept_world(App *a, Json *staged, int head)
+{
+    PhaseMenu *p=&a->phase;
+    const bool durable=a->ws.path && !a->session.linked;
+    Json *story=durable ? cJSON_Duplicate(a->story,true) : a->story;
+    if (!story) { app_status(a,"Could not allocate the world acceptance transaction."); return false; }
+    const bool was_dirty=a->ws.dirty;
+    const int anchor=story_push(&a->ws,story,head,"assistant","The configured world is ready.");
+    world_append_events(story,anchor,staged);
+    Json *runs=at(story,"bootstrapRuns");
+    if (!cJSON_IsArray(runs)) put(story,"bootstrapRuns",runs=cJSON_CreateArray());
+    Json *record=cJSON_CreateObject();
+    integer(record,"anchor",anchor);
+    set(record,"premise",str(&p->premise));
+    set(record,"sourceNotes",str(&p->references));
+    integer(record,"rooms",cJSON_GetArraySize(at(p->draft,"rooms")));
+    integer(record,"characters",cJSON_GetArraySize(at(p->draft,"characters")));
+    if (p->draft_journal) put(record,"journal",cJSON_Duplicate(p->draft_journal,true));
+    const Json *document=at(p->draft,"wir");
+    const Json *sources=at(document,"sources"), *facts=at(document,"facts");
+    if (sources) put(record,"sources",cJSON_Duplicate(sources,true));
+    if (facts) put(record,"facts",cJSON_Duplicate(facts,true));
+    if (!cJSON_AddItemToArray(runs,record)) abort();
+    if (*p->draft_name) cJSON_DeleteItemFromObjectCaseSensitive(at(story,"bootstrapDrafts"),p->draft_name);
+    else cJSON_DeleteItemFromObjectCaseSensitive(story,"bootstrapDraft");
+    if (durable) {
+        Json *original=a->story->child;
+        a->story->child=story->child;
+        story->child=original;
+        Json *old_revision=nullptr;
+        if (a->session.serving) {
+            old_revision=cJSON_DetachItemFromObjectCaseSensitive(a->ws.root,"neutrinoSyncRevision");
+            workspace_sync_mark(a->ws.root);
+        }
+        if (!workspace_save(&a->ws)) {
+            story->child=a->story->child;
+            a->story->child=original;
+            if (a->session.serving) {
+                cJSON_DeleteItemFromObjectCaseSensitive(a->ws.root,"neutrinoSyncRevision");
+                if (old_revision) put(a->ws.root,"neutrinoSyncRevision",old_revision);
+            }
+            a->ws.dirty=was_dirty;
+            cJSON_Delete(story);
+            app_status(a,"Could not save the accepted world. The draft is still available.");
+            return false;
+        }
+        cJSON_Delete(old_revision);
+        cJSON_Delete(story);
+    }
+    invalidate_accepted_catalog(p);
+    reset_draft(p);
+    app_status(a,a->session.linked ? "World draft accepted locally. Host sync is pending." : "World draft accepted.");
+    return true;
+}
+
 static void bootstrap_command(App *a, const char *arg)
 {
     PhaseMenu *p=&a->phase;
@@ -1738,20 +1829,20 @@ static void bootstrap_command(App *a, const char *arg)
     if (!strcmp(arg,"sources") || !strncmp(arg,"sources ",8)) { inspect_sources(a,spaces(arg+7)); return; }
     if (!strcmp(arg,"inspect") || !strncmp(arg,"inspect ",8)) {
         const Json *document=at(p->draft,"wir");
-        Json *accepted=document ? nullptr : world_wir(a->story,number(a->story,"head"));
         const char *query=spaces(arg+7);
         size_t offset=0;
         if (!strncmp(query,"page ",5)) {
             query+=5;
             char numeric[16];
             const int page=value(&query,numeric,sizeof numeric) ? bounded_number(numeric,INT_MAX/20) : 0;
-            if (!page) { app_status(a,"Use /bootstrap inspect page N QUERY."); cJSON_Delete(accepted); return; }
+            if (!page) { app_status(a,"Use /bootstrap inspect page N QUERY."); return; }
             offset=(size_t)(page-1)*20;
         }
         app_info(a,document ? "Draft world hierarchy" : "Accepted world index");
-        if (accepted && !offset) world_wir_detail(a->story,number(a->story,"head"),accepted,query);
-        wir_inspect_page(document ? document : accepted,query,offset,&a->info);
-        cJSON_Delete(accepted);
+        WirCatalog *catalog=document ? draft_catalog(p) : accepted_catalog(a);
+        if (!document && !offset)
+            world_entity_detail(a->story,number(a->story,"head"),(Json *)wir_catalog_entity(catalog,query));
+        wir_catalog_query(catalog,query,offset,&a->info);
         return;
     }
     if (!strcmp(arg,"discard")) {
@@ -1823,6 +1914,7 @@ static void bootstrap_command(App *a, const char *arg)
             p->draft_base=party_revision(a->story);
             draft_fingerprint(a->story,p->draft_origin);
             p->draft_stale=false;
+            p->draft_validated=true;
             journal_draft(p,"rebase");
             checkpoint_draft(a);
             app_status(a,"Draft validated against the current branch.");
@@ -1935,28 +2027,8 @@ static void bootstrap_command(App *a, const char *arg)
         const int head=p->draft_base.head;
         Text error={0};
         Json *staged=world_bootstrap_events(a->story,head,p->draft,&error);
-        if (staged && staged->child) {
-            const int anchor=story_push(&a->ws,a->story,head,"assistant","The configured world is ready.");
-            world_append_events(a->story,anchor,staged);
-            Json *runs=at(a->story,"bootstrapRuns");
-            if (!cJSON_IsArray(runs)) put(a->story,"bootstrapRuns",runs=cJSON_CreateArray());
-            Json *record=cJSON_CreateObject();
-            integer(record,"anchor",anchor);
-            set(record,"premise",str(&p->premise));
-            set(record,"sourceNotes",str(&p->references));
-            integer(record,"rooms",cJSON_GetArraySize(at(p->draft,"rooms")));
-            integer(record,"characters",cJSON_GetArraySize(at(p->draft,"characters")));
-            if (p->draft_journal) put(record,"journal",cJSON_Duplicate(p->draft_journal,true));
-            const Json *document=at(p->draft,"wir");
-            const Json *sources=at(document,"sources"), *facts=at(document,"facts");
-            if (sources) put(record,"sources",cJSON_Duplicate(sources,true));
-            if (facts) put(record,"facts",cJSON_Duplicate(facts,true));
-            cJSON_AddItemToArray(runs,record);
-            a->ws.dirty=true;
-            app_status(a,"World draft accepted.");
-            reset_draft(p);
-            checkpoint_draft(a);
-        } else app_status(a,error.len ? str(&error) : "This draft contains no new world operations.");
+        if (staged && staged->child) accept_world(a,staged,head);
+        else app_status(a,error.len ? str(&error) : "This draft contains no new world operations.");
         cJSON_Delete(staged);
         release(&error);
     } else {
@@ -2237,6 +2309,7 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
     if (staged && staged->child) {
         if (hierarchy) {
             p->draft=combined; combined=nullptr;
+            p->draft_validated=true;
             put(p->draft,"wir",result); result=nullptr;
         } else { keep_draft(p,result); result=nullptr; }
         if (!hierarchy) keep_unique_links(p->draft,staged);
@@ -2341,7 +2414,9 @@ static bool source_task_prompt(DraftWorker *worker, Json *task, const Json *docu
 static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Json *document, Json *messages)
 {
     PhaseMenu *p=&a->phase;
-    const Json *scope=wir_find(document,"entities",js(task,"parent"));
+    const WirCatalog *draft=draft_catalog(p);
+    const Json *scope=wir_catalog_entity(draft,js(task,"parent"));
+    if (!scope && !draft) scope=wir_find(document,"entities",js(task,"parent"));
     if (!scope || !wir_child_type(js(scope,"type"),js(task,"type"))) {
         set(task,"error","The parent is missing or has an incompatible type.");
         return false;
@@ -2362,28 +2437,27 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
     if (fact) format(&details,"\nParent source fact: %s",js(fact,"quote"));
     else if (accepted_fact) format(&details,"\nParent source fact: %s",js(accepted_fact,"quote"));
     if (*js(task,"feedback")) format(&details,"\nPrevious validation feedback: %s",js(task,"feedback"));
-    const Json *entry;
-    int shown=0;
-    cJSON_ArrayForEach(entry,at(document,"entities")) {
-        if (!same_name(js(entry,"parent"),js(scope,"ref"))) continue;
-        format(&details,"\nExisting %s: %s",js(entry,"type"),js(entry,"name"));
-        if (++shown>=8) break;
+    const WirCatalog *accepted=cJSON_IsTrue(at(scope,"external")) ? accepted_catalog(a) : nullptr;
+    const WirCatalog *parents=accepted ? accepted : draft;
+    const Json *ancestor=wir_catalog_entity(parents,js(scope,"ref"));
+    for (int i=0;i<6 && ancestor;++i) {
+        ancestor=wir_catalog_entity(parents,js(ancestor,"parent"));
+        if (ancestor) format(&details,"\nAncestor %s: %s [%s]",js(ancestor,"type"),js(ancestor,"name"),js(ancestor,"ref"));
     }
-    if (shown<8 && cJSON_IsTrue(at(scope,"external"))) {
-        Json *accepted=world_wir(a->story,p->draft_base.head);
-        cJSON_ArrayForEach(entry,at(accepted,"entities")) {
-            const char *ref=js(scope,"ref");
-            if (same_name(ref,js(entry,"parent"))) {
-                format(&details,"\nAccepted %s: %s",js(entry,"type"),js(entry,"name"));
-            } else {
-                const char *other=same_name(ref,js(entry,"from")) ? js(entry,"to") :
-                    same_name(ref,js(entry,"to")) ? js(entry,"from") : "";
-                if (!*other) continue;
-                format(&details,"\nAccepted neighboring room: %s",js(wir_find(accepted,"entities",other),"name"));
-            }
-            if (++shown>=8) break;
+    const WirCatalog *const scopes[]={draft,accepted};
+    size_t shown=0;
+    for (size_t group=0;group<sizeof scopes/sizeof *scopes && shown<8;++group) {
+        for (size_t index=0;shown<8;++index) {
+            const Json *entry=wir_catalog_child(scopes[group],js(scope,"ref"),index);
+            if (!entry) break;
+            format(&details,"\nExisting %s: %s [%s]",js(entry,"type"),js(entry,"name"),js(entry,"ref"));
+            ++shown;
         }
-        cJSON_Delete(accepted);
+    }
+    for (size_t i=0;i<4;++i) {
+        const Json *neighbor=wir_catalog_neighbor(parents,js(scope,"ref"),i);
+        if (!neighbor) break;
+        format(&details,"\nNeighbor: %s [%s]",js(neighbor,"name"),js(neighbor,"ref"));
     }
     message(messages,"user",str(&details));
     release(&details);
@@ -2489,7 +2563,22 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
         integer(task,"retry",0);
         cJSON_DeleteItemFromObjectCaseSensitive(task,"feedback");
         ++p->draft_batches;
-        valid=apply_draft_edit(a,op,"generate task batch");
+        const char *type=js(task,"type");
+        const bool simple=!strcmp(type,"room") || !strcmp(type,"character") ||
+            !strcmp(type,"npc") || !strcmp(type,"object");
+        WirCatalog *draft=simple && p->draft_validated ? draft_catalog(p) : nullptr;
+        WirCatalog *accepted=draft ? accepted_catalog(a) : nullptr;
+        if (draft && accepted) {
+            Text error={0};
+            valid=wir_append_generated_children(p->draft,edits,draft,accepted,p->room_count,p->party_size,&error);
+            if (valid) {
+                invalidate_draft_catalog(p);
+                journal_draft(p,"generate task batch");
+                checkpoint_edit(a,op);
+                app_status(a,"Review the world draft before accepting it.");
+            } else app_status(a,str(&error));
+            release(&error);
+        } else valid=apply_draft_edit(a,op,"generate task batch");
         if (!valid) {
             integer(task,"completed",previous);
             --p->draft_batches;
@@ -2642,6 +2731,8 @@ Json *phase_status(const App *a)
 void phase_close(App *a)
 {
     PhaseMenu *p=&a->phase;
+    invalidate_draft_catalog(p);
+    invalidate_accepted_catalog(p);
     if (p->job) { inference_cancel(p->job); inference_free(p->job); }
     for (int i=0;i<BOOTSTRAP_WORKERS;++i) {
         DraftWorker *worker=&p->draft_workers[i];

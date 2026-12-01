@@ -297,10 +297,7 @@ static bool linked(const Json *world, const char *a, const char *b)
 
 static bool valid_name(const char *text)
 {
-    if (!*text || strlen(text) > 70) return false;
-    for (; *text; text++)
-        if ((unsigned char)*text < 32 || (unsigned char)*text == 127 || *text == '|' || *text == '@') return false;
-    return true;
+    return wir_runtime_name(text);
 }
 
 static char *trim(char *text)
@@ -474,7 +471,7 @@ static Json *compiled_event(int head, const Json *entry, const char *type, const
     }
     const Json *source=at(entry,"provenance");
     if (source) put(event,"provenance",cJSON_Duplicate(source,true));
-    static const char *const metadata[]={"locks","objective","material","properties","propertyRefs"};
+    static const char *const metadata[]={"locks","objective","material","properties","propertyRefs","aliases","tags"};
     for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
         if (at(entry,metadata[i])) put(event,metadata[i],cJSON_Duplicate(at(entry,metadata[i]),true));
     return event;
@@ -675,40 +672,182 @@ void world_append_events(Json *story, int head, Json *staged)
     world_index_close(&refs);
 }
 
+typedef enum { PROJ_ROOM, PROJ_PARTY, PROJ_NPC, PROJ_ITEM, PROJ_LINK, PROJ_BUCKETS } ProjectionBucket;
+
+static Json *projection_entry(Json *entities, const Json *source, const char *type, const char *fallback)
+{
+    Json *entry=cJSON_CreateObject();
+    const char *ref=js(source,"nwcId");
+    set(entry,"ref",*ref ? ref : fallback);
+    set(entry,"type",type); set(entry,"name",js(source,"name")); set(entry,"description",js(source,"text"));
+    if (*js(source,"nwcParent")) set(entry,"parent",js(source,"nwcParent"));
+    if (*js(source,"room")) set(entry,"location",js(source,"room"));
+    if (*js(source,"owner")) set(entry,"owner",js(source,"owner"));
+    if (*js(source,"nwcTarget")) {
+        set(entry,"target",js(source,"target")); set(entry,"relation",js(source,"relation"));
+    }
+    static const char *const metadata[]={"provenance","locks","objective","material","properties","aliases","tags"};
+    for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
+        if (at(source,metadata[i])) put(entry,metadata[i],cJSON_Duplicate(at(source,metadata[i]),true));
+    if (!cJSON_AddItemToArray(entities,entry)) abort();
+    return entry;
+}
+
+static void project_link(Json *entities, WorldIndex *links, const Json *source,
+                         const char *from, const char *to, const char *fallback, bool remove)
+{
+    const Json *prior=world_index_find(links,from,to);
+    if (remove) {
+        if (prior) {
+            world_index_set(links,from,to,nullptr);
+            cJSON_Delete(cJSON_DetachItemViaPointer(entities,(Json *)prior));
+        }
+    } else if (!prior && *from && *to && !equal_name(from,to)) {
+        Json *edge=projection_entry(entities,source,"link",fallback);
+        set(edge,"fromName",from); set(edge,"toName",to);
+        world_index_set(links,from,to,edge);
+    }
+}
+
+static int projection_bucket(const char *verb)
+{
+    if (!strcmp(verb,"room") || !strcmp(verb,"roomdelete")) return PROJ_ROOM;
+    if (!strcmp(verb,"character") || !strcmp(verb,"move")) return PROJ_PARTY;
+    if (!strcmp(verb,"npc") || !strcmp(verb,"npcplace") || !strcmp(verb,"npcdelete")) return PROJ_NPC;
+    static const char *const items[]={"item","itemplace","itemdelete","itemedit","take","give","drop","placement"};
+    for (size_t i=0;i<sizeof items/sizeof *items;++i) if (!strcmp(verb,items[i])) return PROJ_ITEM;
+    return -1;
+}
+
+static void project_event(Json *entities, WorldIndex *index, const Json *event, int ordinal)
+{
+    const char *verb=js(event,"type"), *name=js(event,"name"), *room=js(event,"room");
+    char ref[32];
+    snprintf(ref,sizeof ref,"nwc-%d",ordinal);
+    if (!strcmp(verb,"link") || !strcmp(verb,"unlink")) {
+        project_link(entities,&index[PROJ_LINK],event,name,room,ref,!strcmp(verb,"unlink"));
+        return;
+    }
+    const int bucket=projection_bucket(verb);
+    if (bucket<0) {
+        if (*js(event,"wirType") && *js(event,"nwcId"))
+            projection_entry(entities,event,js(event,"wirType"),ref);
+        return;
+    }
+    static const char *const types[]={"room","character","npc","object"};
+    const char *key=!strcmp(verb,"move") ? js(event,"actor") : name;
+    if (!*key) return;
+    Json *entry=(Json *)world_index_find(&index[bucket],key,nullptr);
+    if (strstr(verb,"delete")) {
+        if (entry) {
+            world_index_set(&index[bucket],key,nullptr,nullptr);
+            cJSON_Delete(cJSON_DetachItemViaPointer(entities,entry));
+        }
+    } else if (!strcmp(verb,"room") || !strcmp(verb,"npcplace") || !strcmp(verb,"itemplace") ||
+               !strcmp(verb,"character") || !strcmp(verb,"npc") || !strcmp(verb,"item")) {
+        if (!entry) {
+            entry=projection_entry(entities,event,types[bucket],ref);
+            world_index_set(&index[bucket],name,nullptr,entry);
+        } else if (!strcmp(verb,"room") || !strcmp(verb,"npcplace") || !strcmp(verb,"itemplace")) {
+            if (*js(event,"text")) set(entry,"description",js(event,"text"));
+            if (bucket!=PROJ_ROOM) set(entry,"location",room);
+            if (bucket==PROJ_ITEM) cJSON_DeleteItemFromObjectCaseSensitive(entry,"owner");
+        }
+    } else if (entry) {
+        if (!strcmp(verb,"move")) set(entry,"location",name);
+        else if (!strcmp(verb,"itemedit")) set(entry,"description",js(event,"text"));
+        else if (!strcmp(verb,"take")) {
+            set(entry,"owner",js(event,"actor"));
+            cJSON_DeleteItemFromObjectCaseSensitive(entry,"target");
+            cJSON_DeleteItemFromObjectCaseSensitive(entry,"relation");
+        }
+        else if (!strcmp(verb,"give")) set(entry,"owner",js(event,"text"));
+        else if (!strcmp(verb,"drop") || !strcmp(verb,"placement")) {
+            set(entry,"location",room);
+            cJSON_DeleteItemFromObjectCaseSensitive(entry,"owner");
+            if (!strcmp(verb,"placement")) {
+                set(entry,"target",js(event,"text")); set(entry,"relation",js(event,"relation"));
+            } else {
+                cJSON_DeleteItemFromObjectCaseSensitive(entry,"target");
+                cJSON_DeleteItemFromObjectCaseSensitive(entry,"relation");
+            }
+        }
+    }
+}
+
 Json *world_wir(const Json *story, int head)
 {
-    int count;
-    bool *visible=path_ids(story,head,&count);
+    const Json *world=at(story,"world"), *events=at(world,"events"), *event;
+    const Json *rooms=at(world,"rooms"), *links=at(world,"links");
     Json *document=cJSON_CreateObject(), *entities=cJSON_AddArrayToObject(document,"entities");
-    const Json *event;
-    cJSON_ArrayForEach(event,at(at(story,"world"),"events")) {
+    WorldIndex indices[PROJ_BUCKETS]={0};
+    size_t counts[PROJ_BUCKETS]={(size_t)cJSON_GetArraySize(rooms),0,0,0,(size_t)cJSON_GetArraySize(links)};
+    cJSON_ArrayForEach(event,events) {
+        const char *type=js(event,"type");
+        const int bucket=projection_bucket(type);
+        if (bucket>=0) ++counts[bucket];
+        else if (!strcmp(type,"link") || !strcmp(type,"unlink")) ++counts[PROJ_LINK];
+    }
+    for (size_t i=0;i<PROJ_BUCKETS;++i)
+        if (!world_index_open(&indices[i],counts[i])) {
+            for (size_t j=0;j<=i;++j) world_index_close(&indices[j]);
+            put(document,"indexError",cJSON_CreateTrue());
+            return document;
+        }
+    int ordinal=0, count=0;
+    cJSON_ArrayForEach(event,rooms) {
+        char ref[32];
+        snprintf(ref,sizeof ref,"legacy-room-%d",++ordinal);
+        Json *entry=projection_entry(entities,event,"room",ref);
+        world_index_add(&indices[PROJ_ROOM],js(event,"name"),nullptr,entry);
+    }
+    ordinal=0;
+    cJSON_ArrayForEach(event,links) {
+        char ref[32];
+        snprintf(ref,sizeof ref,"legacy-link-%d",++ordinal);
+        project_link(entities,&indices[PROJ_LINK],event,js(event,"from"),js(event,"to"),ref,false);
+    }
+    ordinal=0;
+    bool *visible=path_ids(story,head,&count);
+    cJSON_ArrayForEach(event,events) {
+        ++ordinal;
         const int anchor=number(event,"at");
-        const char *id=js(event,"nwcId");
-        if (!*id || anchor<0 || anchor>count || !visible[anchor]) continue;
-        Json *entry=cJSON_CreateObject();
-        const char *type=js(event,"wirType");
-        set(entry,"ref",id); set(entry,"type",*type ? type : js(event,"type"));
-        set(entry,"name",js(event,"name")); set(entry,"description",js(event,"text"));
-        if (*js(event,"nwcParent")) set(entry,"parent",js(event,"nwcParent"));
-        if (*js(event,"nwcFrom")) {
-            set(entry,"from",js(event,"nwcFrom")); set(entry,"to",js(event,"nwcTo"));
-        }
-        if (*js(event,"nwcHolder")) set(entry,"initialHolder",js(event,"nwcHolder"));
-        if (*js(event,"nwcTarget")) {
-            set(entry,"initialTarget",js(event,"nwcTarget")); set(entry,"relation",js(event,"relation"));
-        }
-        static const char *const metadata[]={"provenance","locks","objective","material","properties"};
-        for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
-            if (at(event,metadata[i])) put(entry,metadata[i],cJSON_Duplicate(at(event,metadata[i]),true));
-        if (!cJSON_AddItemToArray(entities,entry)) abort();
+        if (anchor>=0 && anchor<=count && visible[anchor]) project_event(entities,indices,event,ordinal);
     }
     free(visible);
+    for (Json *entry=entities->child; entry;) {
+        Json *next=entry->next;
+        if (!strcmp(js(entry,"type"),"link")) {
+            const Json *from=world_index_find(&indices[PROJ_ROOM],js(entry,"fromName"),nullptr);
+            const Json *to=world_index_find(&indices[PROJ_ROOM],js(entry,"toName"),nullptr);
+            if (from && to) { set(entry,"from",js(from,"ref")); set(entry,"to",js(to,"ref")); }
+            else cJSON_Delete(cJSON_DetachItemViaPointer(entities,entry));
+        } else {
+            const char *owner=js(entry,"owner");
+            if (*owner) {
+                const Json *actor=world_index_find(&indices[PROJ_PARTY],owner,nullptr);
+                if (!actor) actor=world_index_find(&indices[PROJ_NPC],owner,nullptr);
+                if (actor) {
+                    set(entry,"ownerRef",js(actor,"ref"));
+                    if (*js(actor,"location")) set(entry,"location",js(actor,"location"));
+                }
+            }
+            const Json *room=world_index_find(&indices[PROJ_ROOM],js(entry,"location"),nullptr);
+            if (room) set(entry,"locationRef",js(room,"ref"));
+        }
+        entry=next;
+    }
+    for (size_t i=0;i<PROJ_BUCKETS;++i) world_index_close(&indices[i]);
     return document;
 }
 
 void world_wir_detail(const Json *story, int head, Json *document, const char *ref)
 {
-    Json *entry=wir_find(document,"entities",ref);
+    world_entity_detail(story,head,wir_find(document,"entities",ref));
+}
+
+void world_entity_detail(const Json *story, int head, Json *entry)
+{
     const Json *log=at(story,"simLog");
     if (strcmp(js(entry,"type"),"room") || !log || !log->child) return;
     Json *state=simulation_state(story,head);
@@ -777,8 +916,10 @@ bool world_inspect(const Json *story, int head, const Json *args, Text *out)
         const char *query=js(args,"query");
         if (!cJSON_IsString(at(args,"query")) || strlen(query)>120) return false;
         Json *accepted=world_wir(story,head);
-        if (!offset) world_wir_detail(story,head,accepted,query);
-        wir_inspect_page(accepted,query,(size_t)offset,out);
+        WirCatalog *catalog=wir_catalog_open(accepted);
+        if (!offset) world_entity_detail(story,head,(Json *)wir_catalog_entity(catalog,query));
+        wir_catalog_query(catalog,query,(size_t)offset,out);
+        wir_catalog_close(catalog);
         cJSON_Delete(accepted);
         return true;
     }

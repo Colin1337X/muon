@@ -18,6 +18,12 @@ Steps 2 and 3 can be replaced by this standalone command:
 
 Use `/bootstrap list` and `/bootstrap open NAME` to switch saved drafts within a story. `/bootstrap open @default` opens the original checkpoint slot. After restart, reopen a named draft by name. The app checks the base fingerprint before accepting. `/bootstrap rebase` reruns native validation against the current branch and updates the fingerprint only if the draft can still be applied.
 
+## Inspect the world
+
+Pass an ID or a filter to `/bootstrap inspect`, such as `children nwc-5`, `neighbors nwc-7`, `alias Landing`, `location Tower`, `source survey`, or `find coastal archive`. The terminal and web panel show up to 20 records per page. Use `/bootstrap inspect page 2 QUERY` to continue. Values in `aliases` and `tags` are optional arrays of names in a WIR entity. Exact-name and alias searches can show multiple records, each with its stable ID. Word search matches every supplied term. The older `search TEXT` form performs substring search.
+
+The compiler builds its native indices on demand. It reuses the accepted index for the active branch and rebuilds it from canonical events after changes or restart. Moves, item transfers, deletion, recreation, and link removal are reflected on their own branch. Older rooms and events receive deterministic references on inspection. The narrator's `world_inspect` can query the same accepted records. Private knowledge stays in its own prompt pipeline.
+
 ## Edit a draft and manage sources
 
 - Use `/bootstrap edit hall A public reading room with clockwork shutters.` to change the description.
@@ -61,7 +67,7 @@ Use `physical` to seed local 3D layouts. Each record has a `ref`, a `room` refer
 
 Catalog types include `rule`, `organization`, `history`, `currency`, `market`, `price`, `environment`, and `relationship`. Optional typed `properties` carry data such as chronology, supported environmental units, currency links, affiliations, and relationship endpoints. A relationship score initializes the corresponding bond. Economy records are inspectable world data. Use `start` for the starting minute, automatic clock step, weather, and default location. It can also be edited with `/bootstrap patch {"op":"start","value":{...}}`.
 
-`src/world_compile.c` builds native hash indices and resolves symbolic references into normalized records. `src/world.c` validates world names, placement and connections against the active branch, then emits native events. Draft-local references survive draft renames. Accepted events receive serialized `nwc-*` IDs with stable initial parent and connection references. Character relocation continues to use the existing world state. Hierarchy and citation records are available through the compiler panel. They add no narrator-facing retrieval tools.
+`src/world_compile.c` resolves symbolic references and checks generated local batches against draft and accepted indices. Final acceptance validates the complete world. On a local workspace or host, the app saves the canonical events and clears the checkpoint together. If that save fails, the current branch and its pending world stay available. A linked client reports that host sync is pending until the host receives the change.
 
 Flat batches keep exact-count, pause and resume behavior. Batch size grows on short successful replies and falls after long replies or a retry. A retry receives the validator's diagnostic when available. Context contains recent names and up to four explicit matches per type from `[[exact name]]` references in extension or resume guidance. For example, use `/bootstrap extend Connect the new annex to [[Reading Hall]]`.
 
@@ -77,9 +83,9 @@ Use workspace export for a self-contained copy of the current draft and story. F
 
 | Area | Current state |
 | --- | --- |
-| Representation and identity | WIR 1, draft-local references, stable event IDs for new compiler output, branch-aware retrieval. General identity migration and canonical rename remain open. |
+| Representation and identity | WIR 1, draft-local references, stable event IDs, deterministic references for legacy state, and branch-aware retrieval. Canonical rename remains open. |
 | Generation | Flat batches, a hierarchical WIR proposal, and typed tasks with explicit prerequisites, independent workers, adaptive or fixed batch sizing, persisted progress, request and reported-token limits, and named presets. Automatic planning across all modules and strict preflight token quotas remain open. |
-| Index and validation | Native exact reference, name and undirected-edge indices, plus incremental validation for description edits. Structural changes revalidate the draft. Inspect and the narrator's `world_inspect` support paginated references, name, type, children, and text search. Persistent adjacency, alias and full-text indices remain open. |
+| Index and validation | Branch-local ID, field, adjacency, alias, and word indices with paginated retrieval. Description edits and simple generated rooms, characters, NPCs and objects validate incrementally; richer patches and final acceptance use full validation. Indices rebuild from durable authoritative records after restart. |
 | Persistence and editing | Named checkpoints, independent append records for standalone edits and accepted batches, torn-record recovery, typed compaction, undo since compaction, validated rebase, locks, and selective description regeneration. Task scheduling metadata and hosted synchronization still use snapshots. Structural model regeneration remains open. |
 | Sources | Bounded text, Markdown and JSON imports, local directory selection, resumable chunk extraction, exact quote and byte-offset validation, source precedence, conflict review, and fact locks. Automatic contradiction resolution remains open. |
 | World features | Hierarchy, traversal, controllable parties and NPCs, starting inventories, world catalog and chronology, initialized bonds, and branch-aware expansion with an opt-in approach trigger. Inspect shows semantic and physical detail levels. Expansion triggered by autonomous characters, solver promotion and demotion, and autonomous inventory and economy generation remain open. |
@@ -90,4 +96,4 @@ Use workspace export for a self-contained copy of the current draft and story. F
 
 Run the CMake suite with `ctest --test-dir BUILD --output-on-failure`. It includes native draft-journal replay and interrupted-tail recovery. Run `scene_physics_test --world-compiler-scaling` for native 100-to-100,000-entity scaling and a last-entry lookup comparison with a linear scan. That fixture measures compilation and validation in memory. The disk-journal benchmark compares edit request latency on the same workspace with an 8 MiB scratchpad and verifies real process restart, write failure fallback, and portable export. Legacy accepted-world replay and whole-workspace snapshots still incur serialization costs.
 
-The verification bundle contains the browser API harness, deterministic import and provider fixtures, live-provider results, and raw measurements. The harness uses Python only for testing.
+Release packages contain each runner's native `benchmarks/world-compiler-scaling.csv` with cold catalog construction and warm word-query times. The verification bundle contains the browser API harness, deterministic import and provider fixtures, live-provider results, and raw measurements. The harness uses Python only for testing.

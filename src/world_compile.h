@@ -11,12 +11,14 @@ typedef struct {
     WorldIndexEntry *entries;
     size_t mask;
 } WorldIndex;
+typedef struct WirCatalog WirCatalog;
 
 enum { WIR_SOURCE_BYTES = 256*1024, WIR_SOURCE_TOTAL = 4*1024*1024, WIR_SOURCE_COUNT = 128 };
 
 bool world_index_open(WorldIndex *index, size_t count);
 const Json *world_index_find(const WorldIndex *index, const char *key, const char *other);
 bool world_index_add(WorldIndex *index, const char *key, const char *other, const Json *value);
+bool world_index_set(WorldIndex *index, const char *key, const char *other, const Json *value);
 void world_index_close(WorldIndex *index);
 Json *wir_compile(const Json *input, Text *error);
 Json *wir_find(const Json *input, const char *group, const char *ref);
@@ -24,6 +26,9 @@ bool wir_locked(const Json *entry, const char *field);
 bool wir_edit(Json *input, const Json *operation, Text *error);
 bool wir_update_description(Json *compiled, const char *ref, const char *description, Text *error);
 bool wir_child_type(const char *parent, const char *child);
+bool wir_runtime_name(const char *text);
+bool wir_append_generated_children(Json *draft, const Json *edits, const WirCatalog *draft_index,
+                                   const WirCatalog *accepted, int room_target, int party_target, Text *error);
 size_t wir_source_chunk(const char *data);
 Json *wir_source_file_edit(const char *ref, const char *name, const char *data, Text *error);
 Json *wir_source_directory_edit(const Json *document, const char *path, unsigned depth, Text *error);
@@ -31,3 +36,11 @@ Json *wir_task_plan(const Json *document, const Json *proposal, Text *error);
 bool wir_task_dependencies_done(const Json *tasks, const Json *task);
 void wir_inspect(const Json *input, const char *query, Text *out);
 void wir_inspect_page(const Json *input, const char *query, size_t offset, Text *out);
+WirCatalog *wir_catalog_open(const Json *document);
+void wir_catalog_close(WirCatalog *catalog);
+const Json *wir_catalog_entity(const WirCatalog *catalog, const char *ref);
+const Json *wir_catalog_child(const WirCatalog *catalog, const char *parent, size_t index);
+const Json *wir_catalog_neighbor(const WirCatalog *catalog, const char *room, size_t index);
+bool wir_catalog_has_name(const WirCatalog *catalog, const char *name, const char *type);
+void wir_catalog_query(WirCatalog *catalog, const char *query, size_t offset, Text *out);
+void wir_render_entry(const Json *document, const Json *entry, const Json *parent, bool details, Text *out);

@@ -2,6 +2,7 @@
 #define NEUTRINO_APP_H
 #include "neutrino.h"
 #include "credentials.h"
+#include "world_compile.h"
 
 typedef enum { CONTINUE, REWRITE, EXPAND, DESCRIBE, DRAFT, BRAINSTORM,
                CRITIQUE, CONTINUITY, EXTRACT, NARRATE, SWIPE, OP_COUNT } Operation;
@@ -175,9 +176,11 @@ typedef struct {
     Json *menu, *running, *draft, *draft_journal;
     Json *draft_tasks;
     const Json *bound_story;
+    Json *accepted_document;
+    WirCatalog *accepted_catalog, *draft_catalog;
     Inference *job;
     Text control_story, output, thinking, error, premise, references, draft_direction, draft_issue, plan_direction;
-    PartyRevision draft_base, observed, wave_base;
+    PartyRevision draft_base, observed, wave_base, catalog_base;
     PartyPlan plans[PARTY_PLANNERS];
     DraftWorker draft_workers[BOOTSTRAP_WORKERS];
     int event_actors[PARTY_SESSION_STEPS], event_count, event_next;
@@ -189,7 +192,7 @@ typedef struct {
     int task_token_budget;
     double task_reported_tokens;
     char draft_origin[17], draft_name[71], regenerate_ref[71], planning_ref[71];
-    bool draft_stale, hierarchical_job, planning_job;
+    bool draft_stale, draft_validated, hierarchical_job, planning_job;
     bool task_run;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
@@ -289,6 +292,7 @@ bool world_place(Json *story, int head, const char *name, const char *relation, 
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
 Json *world_wir(const Json *story, int head);
 void world_wir_detail(const Json *story, int head, Json *document, const char *ref);
+void world_entity_detail(const Json *story, int head, Json *entry);
 void world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_upload_source(App *a, const char *ref, const char *name, const char *data);

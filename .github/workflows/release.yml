@@ -102,6 +102,10 @@ jobs:
           prefix="neutrino-$PACKAGE_ID"
           files=("$prefix-windows-x64.zip" "$prefix-linux-x64.tar.gz" "$prefix-linux-arm64.tar.gz"
                  "$prefix-macos-x64.tar.gz" "$prefix-macos-arm64.tar.gz")
+          for file in "${files[@]}"; do
+            listing="$(cmake -E tar tf "$file")"
+            grep -Fxq 'benchmarks/world-compiler-scaling.csv' <<< "$listing"
+          done
           sha256sum -- "${files[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

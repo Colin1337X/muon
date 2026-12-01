@@ -608,7 +608,8 @@ static const struct { unsigned families; const char *help; } schemas[] = {
     {SCHEMA_BODY, "treat or heal: actor, part, kind.\n"},
     {SCHEMA_BODY, "set_time: minutes since start of day one. advance: minutes to elapse. auto_time: minutes per reply (0 disables).\n"},
     {SCHEMA_WORLD, "world_inspect: list the branch's rooms, connections, characters and items. Optional query looks up "
-     "a stable compiler ID, entity type, exact name, or 'search TEXT' in the accepted world. Use offset for more.\n"},
+     "a stable ID or filters the accepted world with 'children ID', 'neighbors ID', 'alias NAME', 'find WORDS', "
+     "'type TYPE', 'location ROOM', 'relationships ID', or 'source REF'. Use offset for more.\n"},
     {SCHEMA_WORLD, "world: action room (name, description), remove_room (name), connect/disconnect (name, room), "
      "move (name of connected room), relocate (name for a scene transition), weather (description), "
      "npc/item (name, room, description for new entries), "

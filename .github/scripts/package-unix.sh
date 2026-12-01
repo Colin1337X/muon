@@ -4,7 +4,7 @@ set -euo pipefail
 work="$RUNNER_TEMP/neutrino-release"
 dist="$RUNNER_TEMP/neutrino-dist"
 package="$work/package"
-mkdir -p "$package/licenses" "$dist"
+mkdir -p "$package/licenses" "$package/benchmarks" "$dist"
 args=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCURL_NO_CURL_CMAKE=ON)
 
 if [[ "$RUNNER_OS" == Linux ]]; then
@@ -39,9 +39,14 @@ cp third_party/cjson/LICENSE "$package/licenses/cJSON.txt"
 
 "$package/neutrino" --demo --snapshot > "$work/demo.txt"
 grep -qi neutrino "$work/demo.txt"
+version="$("$package/neutrino" --version)"
+if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME:-}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    [[ "$version" == "Neutrino ${BASH_REMATCH[1]}" ]] || { echo "Release tag and executable version disagree." >&2; exit 1; }
+fi
+"$work/build/scene_physics_test" --world-compiler-scaling > "$package/benchmarks/world-compiler-scaling.csv"
 {
     printf 'Source %s\nPlatform %s\n%s\n' "$(git rev-parse HEAD)" "$PACKAGE_PLATFORM" "$runtime"
-    "$package/neutrino" --version
+    printf '%s\n' "$version"
 } > "$package/build-info.txt"
 
 if [[ "$RUNNER_OS" == Linux ]]; then
@@ -53,4 +58,4 @@ else
 fi
 
 tar -czf "$dist/neutrino-$PACKAGE_ID-$PACKAGE_PLATFORM.tar.gz" \
-    -C "$package" LICENSE licenses neutrino build-info.txt dependencies.txt
+    -C "$package" LICENSE licenses neutrino build-info.txt dependencies.txt benchmarks

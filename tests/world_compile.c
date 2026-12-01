@@ -107,6 +107,79 @@ static bool task_plan_example(void)
     return ok;
 }
 
+static bool indexed_branch_example(void)
+{
+    Json *story=cJSON_Parse("{\"head\":3,\"nodes\":[{\"id\":1,\"parent\":0},{\"id\":2,\"parent\":1},"
+        "{\"id\":3,\"parent\":1}],\"world\":{\"rooms\":[{\"name\":\"Harbor\",\"text\":\"A moonlit quay.\","
+        "\"aliases\":[\"Landing\"],\"tags\":[\"coast\"]},{\"name\":\"Tower\",\"text\":\"A moonlit signal relay.\"}],"
+        "\"links\":[{\"from\":\"Harbor\",\"to\":\"Tower\"}],\"events\":["
+        "{\"at\":1,\"type\":\"character\",\"name\":\"Lee\",\"room\":\"Harbor\"},"
+        "{\"at\":1,\"type\":\"item\",\"name\":\"Lantern\",\"room\":\"Harbor\"},"
+        "{\"at\":2,\"type\":\"take\",\"name\":\"Lantern\",\"actor\":\"Lee\"},"
+        "{\"at\":2,\"type\":\"move\",\"actor\":\"Lee\",\"name\":\"Tower\"},"
+        "{\"at\":2,\"type\":\"unlink\",\"name\":\"Harbor\",\"room\":\"Tower\"},"
+        "{\"at\":3,\"type\":\"itemdelete\",\"name\":\"Lantern\"},"
+        "{\"at\":3,\"type\":\"item\",\"name\":\"Lantern\",\"room\":\"Harbor\",\"text\":\"A replacement.\"}]},"
+        "\"characterKnowledge\":[{\"recipient\":\"Lee\",\"fact\":\"Private clock signal\",\"anchor\":1}]}");
+    Json *left=world_wir(story,2), *right=world_wir(story,3);
+    WirCatalog *current=wir_catalog_open(left), *sibling=wir_catalog_open(right);
+    const Json *left_item=wir_catalog_entity(current,"nwc-2"), *right_item=wir_catalog_entity(sibling,"nwc-7");
+    bool ok=current && sibling && !strcmp(js(left_item,"location"),"Tower") &&
+        !strcmp(js(left_item,"owner"),"Lee") && !wir_catalog_entity(current,"nwc-7") &&
+        !wir_catalog_entity(sibling,"nwc-2") && !strcmp(js(right_item,"description"),"A replacement.") &&
+        !wir_catalog_neighbor(current,"legacy-room-1",0) &&
+        !strcmp(js(wir_catalog_neighbor(sibling,"legacy-room-1",0),"name"),"Tower");
+    static const struct { const char *query, *contains, *excludes; } cases[]={
+        {"alias LANDING","legacy-room-1","legacy-room-2"},
+        {"tag coast","Harbor","Tower"},
+        {"find moonlit signal","Tower","Harbor"},
+        {"find private clock","No matching","Private clock signal"},
+        {"location legacy-room-2","Lantern","Harbor"},
+        {"owner lee","Lantern","Tower"},
+        {"name harbor","legacy-room-1","Tower"}
+    };
+    for (size_t i=0;i<sizeof cases/sizeof *cases;++i) {
+        Text out={0};
+        wir_catalog_query(current,cases[i].query,0,&out);
+        if (!strstr(str(&out),cases[i].contains) || strstr(str(&out),cases[i].excludes)) {
+            fprintf(stderr,"Index query %s returned %s\n",cases[i].query,str(&out));
+            ok=false;
+        }
+        release(&out);
+    }
+    wir_catalog_close(current); wir_catalog_close(sibling);
+    cJSON_Delete(left); cJSON_Delete(right); cJSON_Delete(story);
+    return ok;
+}
+
+static bool incremental_batch_example(void)
+{
+    Text error={0};
+    Json *document=cJSON_Parse(fixture), *compiled=wir_compile(document,&error);
+    Json *canonical=cJSON_Parse("{\"entities\":[{\"ref\":\"taken\",\"type\":\"room\",\"name\":\"Occupied\"}]}");
+    WirCatalog *accepted=wir_catalog_open(canonical), *draft=wir_catalog_open(document);
+    Json *edits=cJSON_Parse("[{\"op\":\"add\",\"value\":{\"ref\":\"new\",\"type\":\"room\",\"name\":\"Annex\","
+        "\"description\":\"A new room.\",\"parent\":\"library\"}},{\"op\":\"add\",\"value\":{\"ref\":\"again\","
+        "\"type\":\"room\",\"name\":\"Occupied\",\"description\":\"Duplicate.\",\"parent\":\"library\"}}]");
+    bool ok=compiled && draft && accepted;
+    if (ok) {
+        put(compiled,"wir",document); document=nullptr;
+        ok=!wir_append_generated_children(compiled,edits,draft,accepted,0,0,&error) &&
+            !wir_find(at(compiled,"wir"),"entities","new") && cJSON_GetArraySize(at(compiled,"rooms"))==2;
+        clear(&error);
+        cJSON_DeleteItemFromArray(edits,1);
+        ok=ok && wir_append_generated_children(compiled,edits,draft,accepted,3,0,&error);
+        Json *fresh=wir_compile(at(compiled,"wir"),&error);
+        ok=ok && fresh && cJSON_Compare(at(compiled,"rooms"),at(fresh,"rooms"),true);
+        cJSON_Delete(fresh);
+    }
+    if (!ok) fprintf(stderr,"Incremental child batch: %s\n",str(&error));
+    wir_catalog_close(accepted); wir_catalog_close(draft);
+    cJSON_Delete(canonical); cJSON_Delete(edits); cJSON_Delete(compiled); cJSON_Delete(document);
+    release(&error);
+    return ok;
+}
+
 static bool draft_disk_recovery(void)
 {
     const char *path=NEUTRINO_WIR_TEST_SOURCE "/journal-test.workspace";
@@ -155,7 +228,8 @@ static bool draft_disk_recovery(void)
 
 int world_compiler_test(void)
 {
-    int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery();
+    int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
+        !indexed_branch_example()+!incremental_batch_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");
@@ -291,7 +365,7 @@ int world_compiler_test(void)
 int world_compiler_scaling(void)
 {
     const int sizes[]={100,1000,10000,100000};
-    puts("entities,compile_ms,validate_ms,index_lookup_us,linear_lookup_us,description_edit_ms");
+    puts("entities,compile_ms,validate_ms,index_lookup_us,linear_lookup_us,description_edit_ms,catalog_ms,text_index_ms,warm_query_us");
     for (size_t sample=0;sample<sizeof sizes/sizeof *sizes;++sample) {
         const int n=sizes[sample];
         Json *input=cJSON_CreateObject(), *entries=cJSON_AddArrayToObject(input,"entities");
@@ -329,9 +403,24 @@ int world_compiler_scaling(void)
         const clock_t edit=clock();
         if (!wir_update_description(draft,key,"An updated room.",&error)) abort();
         const clock_t edited=clock();
-        printf("%d,%.3f,%.3f,%.3f,%.3f,%.3f\n",n,1000.0*(compiled-start)/CLOCKS_PER_SEC,
+        WirCatalog *catalog=wir_catalog_open(at(draft,"wir"));
+        const clock_t catalogued=clock();
+        Text query={0}, results={0};
+        format(&query,"find room %d",n-1);
+        wir_catalog_query(catalog,str(&query),0,&results);
+        const clock_t text_indexed=clock();
+        if (!strstr(str(&results),key)) abort();
+        for (int i=0;i<1000;++i) {
+            clear(&results);
+            wir_catalog_query(catalog,str(&query),0,&results);
+        }
+        const clock_t searched=clock();
+        printf("%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n",n,1000.0*(compiled-start)/CLOCKS_PER_SEC,
                1000.0*(validated-compiled)/CLOCKS_PER_SEC,10.0*(indexed-lookup)/CLOCKS_PER_SEC,
-               10000.0*(linear-indexed)/CLOCKS_PER_SEC,1000.0*(edited-edit)/CLOCKS_PER_SEC);
+               10000.0*(linear-indexed)/CLOCKS_PER_SEC,1000.0*(edited-edit)/CLOCKS_PER_SEC,
+               1000.0*(catalogued-edited)/CLOCKS_PER_SEC,1000.0*(text_indexed-catalogued)/CLOCKS_PER_SEC,
+               1000.0*(searched-text_indexed)/CLOCKS_PER_SEC);
+        release(&query); release(&results); wir_catalog_close(catalog);
         world_index_close(&keys); cJSON_Delete(staged); cJSON_Delete(story);
         cJSON_Delete(draft); cJSON_Delete(input); release(&error);
     }
