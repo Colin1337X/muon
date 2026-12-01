@@ -503,6 +503,100 @@ bool world_item_available(const Json *story, const char *name)
     return available;
 }
 
+static bool natural_prefix(const char *line, const char *prefix)
+{
+    for (; *prefix; ++line, ++prefix)
+        if (tolower((unsigned char)*line)!=*prefix) return false;
+    return true;
+}
+
+static const Json *natural_name(const Json *items, const char *start, size_t length)
+{
+    char name[96];
+    if (!length || length>=sizeof name) return nullptr;
+    memcpy(name,start,length);
+    name[length]=0;
+    char *word=trim(name);
+    length=strlen(word);
+    if (length>1 && *word=='"' && word[length-1]=='"') {
+        word[length-1]=0;
+        return named(items,word+1);
+    }
+    const Json *item=named(items,word);
+    if (item) return item;
+    return natural_prefix(word,"the ") ? named(items,word+4) : nullptr;
+}
+
+bool world_natural_command(const Json *story, const char *line, Text *command)
+{
+    static const struct { const char *phrase, *verb, *bucket; } actions[]={
+        {"put on ","wear","item"}, {"take off ","remove","item"},
+        {"place ","place","item"}, {"put ","place","item"}, {"set ","place","item"},
+        {"give ","give","item"}, {"hand ","give","item"},
+        {"pick up ","take","item"}, {"take ","take","item"}, {"drop ","drop","item"},
+        {"wear ","wear","item"}, {"remove ","remove","item"}, {"use ","use","item"},
+        {"walk into ","go","rooms"}, {"walk to ","go","rooms"}, {"go into ","go","rooms"},
+        {"go to ","go","rooms"}, {"enter ","go","rooms"}, {"go ","go","rooms"},
+        {"switch to ","switch","party"}, {"look at ","inspect",nullptr},
+        {"examine ","inspect",nullptr}, {"inspect ","inspect",nullptr}
+    };
+    static const struct { const char *phrase, *relation; } relations[]={
+        {"in","in"}, {"on","on"}, {"under","under"}, {"beside","beside"}, {"into","in"},
+        {"onto","on"}, {"inside","in"}, {"next to","beside"}, {"to","to"}
+    };
+    if (!story) return false;
+    if (natural_prefix(line,"i ")) line+=2;
+    else if (natural_prefix(line,"please ")) line+=7;
+    size_t index=0;
+    while (index<sizeof actions/sizeof *actions && !natural_prefix(line,actions[index].phrase)) ++index;
+    if (index==sizeof actions/sizeof *actions) return false;
+    const char *start=line+strlen(actions[index].phrase), *verb=actions[index].verb;
+    size_t len=strlen(start);
+    if (!len || len>192 || strpbrk(start,"\r\n")) return false;
+    while (len && isspace((unsigned char)start[len-1])) --len;
+    if (len && (start[len-1]=='.' || start[len-1]=='!')) --len;
+    Json *state=world_state(story,number(story,"head"));
+    const Json *items=at(state,"item"), *rooms=at(state,"rooms");
+    const bool placement=!strcmp(verb,"place"), giving=!strcmp(verb,"give");
+    if (placement || giving) {
+        const Json *item=nullptr, *target=nullptr;
+        const char *relation=nullptr;
+        bool quoted=false, ambiguous=false;
+        for (size_t pos=0; pos<len && !ambiguous; ++pos) {
+            if (start[pos]=='"') quoted=!quoted;
+            if (quoted || start[pos]!=' ') continue;
+            for (size_t r=0; r<sizeof relations/sizeof *relations; ++r) {
+                if (giving != !strcmp(relations[r].relation,"to")) continue;
+                const size_t end=pos+strlen(relations[r].phrase)+2;
+                if (end>=len || start[end-1]!=' ' || !natural_prefix(start+pos+1,relations[r].phrase)) continue;
+                const Json *from=natural_name(items,start,pos);
+                const Json *to=natural_name(giving ? at(state,"party") : items,start+end,len-end);
+                if (!to && placement && !strcmp(relations[r].relation,"in")) to=natural_name(rooms,start+end,len-end);
+                if (!from || !to || (placement && (strchr(js(from,"name"),'"') || strchr(js(to,"name"),'"')))) continue;
+                if (item && (item!=from || target!=to || strcmp(relation,relations[r].relation))) {
+                    ambiguous=true;
+                    break;
+                }
+                item=from;
+                target=to;
+                relation=relations[r].relation;
+            }
+        }
+        if (item && !ambiguous) {
+            if (placement) format(command,"/place \"%s\" %s \"%s\"",js(item,"name"),relation,js(target,"name"));
+            else format(command,"/give %s | %s",js(item,"name"),js(target,"name"));
+        }
+    } else {
+        const Json *entity=natural_name(actions[index].bucket ? at(state,actions[index].bucket) : items,start,len);
+        if (!actions[index].bucket && !entity) entity=natural_name(rooms,start,len);
+        if (!actions[index].bucket && !entity) entity=natural_name(at(state,"party"),start,len);
+        if (!actions[index].bucket && !entity) entity=natural_name(at(state,"npc"),start,len);
+        if (entity) format(command,"/%s %s",verb,js(entity,"name"));
+    }
+    cJSON_Delete(state);
+    return command->len!=0;
+}
+
 static Json *world_event(int head, const char *type, const char *name, const char *text,
                          const char *room, const char *actor)
 {
@@ -1065,12 +1159,12 @@ void world_entity_detail(const Json *story, int head, Json *entry)
     cJSON_Delete(state);
 }
 
-bool world_place(Json *story, int head, const char *name, const char *relation, const char *target)
+static bool place_item(Json *story, int head, const Json *state, const char *actor,
+                       const char *name, const char *relation, const char *target)
 {
     if (strcmp(relation,"in") && strcmp(relation,"on") && strcmp(relation,"under") && strcmp(relation,"beside"))
         return false;
-    Json *state = world_state(story,head);
-    const char *room = js(state,"room"), *actor = js(state,"active");
+    const char *room = actor_room(state,actor);
     const Json *item = named(at(state,"item"),name), *surface = named(at(state,"item"),target);
     bool room_target = !strcmp(relation,"in") && *room && equal_name(room,target);
     bool valid = (held_by(item,actor) || item_near(item,room)) &&
@@ -1083,12 +1177,19 @@ bool world_place(Json *story, int head, const char *name, const char *relation, 
         if (equal_name(next,name)) { valid = false; break; }
         parent = named(at(state,"item"),next);
     }
-    if (valid) {
-        save_event(story,head,"placement",js(item,"name"),room_target ? room : js(surface,"name"),room,actor);
-        Json *event=at(at(story,"world"),"events")->child->prev;
-        set(event,"relation",relation);
-        put(event,"targetIsRoom",cJSON_CreateBool(room_target));
-    }
+    if (!valid) return false;
+    Json *event=world_event(head,"placement",js(item,"name"),room_target ? room : js(surface,"name"),room,actor);
+    valid=cJSON_AddStringToObject(event,"relation",relation) &&
+        cJSON_AddBoolToObject(event,"targetIsRoom",room_target) &&
+        cJSON_AddItemToArray(array(world_object(story),"events"),event);
+    if (!valid) cJSON_Delete(event);
+    return valid;
+}
+
+bool world_place(Json *story, int head, const char *name, const char *relation, const char *target)
+{
+    Json *state=world_state(story,head);
+    const bool valid=place_item(story,head,state,js(state,"active"),name,relation,target);
     cJSON_Delete(state);
     return valid;
 }
@@ -1169,6 +1270,11 @@ bool world_edit(Json *story, int head, const Json *args)
     Json *rooms = at(state,"rooms"), *place = named(rooms,name);
     const char *actor = resolve_actor(state,args), *type = nullptr;
     if (!actor) { cJSON_Delete(state); return false; }
+    if (!strcmp(action,"place")) {
+        const bool valid=place_item(story,head,state,actor,name,js(args,"relation"),js(args,"target"));
+        cJSON_Delete(state);
+        return valid;
+    }
     const char *here = actor_room(state,actor);
     if (!strcmp(action,"room") && valid_name(name) && *description) type = "room";
     else if (!strcmp(action,"remove_room") && place && !equal_name(name,here)) {
@@ -1439,8 +1545,11 @@ static void inspect_world(App *a, const char *name)
     if (place || item_visible || character_visible) {
         app_info(a, "Inspect world");
         if (place) format(&a->info, "Room  %s\n%s\n\n", room, js(place, "text"));
-        if (item_visible) format(&a->info, "%s  %s\n%s\n\n", item_state(item, "Nearby item"),
-                                 js(item, "name"), js(item, "text"));
+        if (item_visible) {
+            format(&a->info, "%s  %s\n%s\n", item_state(item, "Nearby item"),js(item,"name"),js(item,"text"));
+            if (*js(item,"target")) format(&a->info,"Placed %s %s\n",js(item,"relation"),js(item,"target"));
+            append(&a->info,"\n");
+        }
         if (character_visible) format(&a->info, "Present character  %s\n%s\n", js(character, "name"),
                                       js(character, "text"));
     } else app_status(a, "Nothing with that name is here or carried.");

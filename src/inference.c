@@ -451,7 +451,8 @@ Inference *inference_start(const char *endpoint, const char *key, const char *mo
 Inference *inference_world_task(const char *endpoint, const char *key, const Json *messages,
                                 const char *type, int count, int output)
 {
-    return start_request(endpoint,key,count ? "world-compiler" : "world-compiler-source",messages,
+    const bool source=!count || (type && (!strcmp(type,"source-plan") || !strcmp(type,"source-review")));
+    return start_request(endpoint,key,source ? "world-compiler-source" : "world-compiler",messages,
         (RequestOptions){.slot=-1,.world_entries=count,.world_output=output,.world_type=type},false,true);
 }
 Inference *inference_probe(const char *endpoint, const char *key)

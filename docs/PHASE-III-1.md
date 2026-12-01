@@ -39,6 +39,8 @@ Each extension is validated against the earlier draft and the story. Duplicate r
 
 Placement reuses existing inventory reachability rules and stores its relationship on the world event log. Taking the item clears its placement. An item cannot be its own target or complete a containment cycle. These relationships describe semantic position within a room. Geometric support, load capacity, moving containers with contents, and collision constraints remain open.
 
+Type standalone actions in the same roleplay input as normal prose. For example, `I put the Copper Key on the Writing Desk.`, `I pick up the Copper Key.`, `I hand the Copper Key to Mara Vale.`, and `I walk into Quarters.` run the same checks as their slash commands. Use the names shown by the world panel. Clear matches update the branch immediately. `Look at the Copper Key` shows its saved placement. Questions, dialogue, and longer prose continue through narration. With simulation enabled, the narrator can also request a validated placement as part of a narrated turn.
+
 ## Autopilot
 
 Each character gets a numeric identity from their creation event. Existing character events derive that identity from their position in the append-only event list. Profiles persist by identity, and accepted autonomous actions record the acting identity and profile revision. Character renaming and migration of named memory and physical properties to stable identities remain open.

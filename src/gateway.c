@@ -63,6 +63,29 @@ struct Gateway {
 static void configure_provider(Client *c, Gateway *gateway, const Json *settings);
 static void finish_model_catalog(Client *c);
 
+static int compiler_source_schema(char *out, size_t size, const char *type, int facts)
+{
+    if (!strcmp(type,"source-review") && facts>=2)
+        return snprintf(out,size,"{\"type\":\"object\",\"properties\":{\"conflicts\":{\"type\":\"array\","
+            "\"maxItems\":%d,\"items\":{\"type\":\"object\",\"properties\":{"
+            "\"first\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":%d},"
+            "\"second\":{\"type\":\"integer\",\"minimum\":2,\"maximum\":%d},\"reason\":{\"type\":\"string\"}},"
+            "\"required\":[\"first\",\"second\",\"reason\"],\"additionalProperties\":false}}},"
+            "\"required\":[\"conflicts\"],\"additionalProperties\":false}",facts*(facts-1)/2,facts-1,facts);
+    if (strcmp(type,"source-plan")) return 0;
+    return snprintf(out,size,"{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\","
+        "\"minItems\":%d,\"maxItems\":%d,\"items\":{\"type\":\"object\",\"properties\":{"
+        "\"type\":{\"enum\":[\"region\",\"settlement\",\"district\",\"building\",\"floor\",\"room\","
+        "\"character\",\"npc\",\"object\",\"organization\",\"history\",\"material\",\"skip\"]},"
+        "\"parent\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":%d},"
+        "\"name\":{\"type\":\"string\"}},"
+        "\"required\":[\"type\",\"parent\"],\"additionalProperties\":false}},"
+        "\"connections\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
+        "\"from\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":%d},"
+        "\"to\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":%d}},\"required\":[\"from\",\"to\"],"
+        "\"additionalProperties\":false}}},\"required\":[\"entries\"],\"additionalProperties\":false}",facts,facts,facts,facts,facts);
+}
+
 static bool compiler_no_think(const char *model)
 {
     return !strcmp(env("NEUTRINO_COMPILER_NO_THINK",strncmp(model,"koboldcpp/",10) ? "" : "1"),"1");
@@ -360,15 +383,17 @@ static void parse_request(Client *c, const char *token, Gateway *gateway)
     } else {
         const char *role=js(body,"model");
         const bool world_entities=!strcmp(role,"world-compiler");
+        const bool world_sources=!strcmp(role,"world-compiler-source");
         const Json *output=at(body,"neutrino_world_output");
-        if ((world_entities || !strcmp(role,"world-compiler-source")) && cJSON_IsNumber(output) &&
+        if ((world_entities || world_sources) && cJSON_IsNumber(output) &&
             output->valueint>=1 && output->valueint<c->route.options.max_tokens &&
             output->valuedouble==output->valueint)
             c->route.options.max_tokens=output->valueint;
         const Json *entries=at(body,"neutrino_world_entries");
+        const bool compiler_schema=!strncmp(c->route.model,"koboldcpp/",10) &&
+            strcmp(env("NEUTRINO_COMPILER_SCHEMA","1"),"0");
         if (cJSON_IsNumber(entries) && entries->valueint>=1 && entries->valueint<=NEUTRINO_WORLD_BATCH_LIMIT &&
-            entries->valuedouble==entries->valueint && world_entities &&
-            !strncmp(c->route.model,"koboldcpp/",10) && strcmp(env("NEUTRINO_COMPILER_SCHEMA","1"),"0")) {
+            entries->valuedouble==entries->valueint && world_entities && compiler_schema) {
             const int count=entries->valueint;
             const char *type=js(body,"neutrino_world_type");
             const char *setup=wir_setup_task_schema(type);
@@ -385,6 +410,11 @@ static void parse_request(Client *c, const char *token, Gateway *gateway)
                 count,count,typed ? ",\"properties\":" : "",str(&properties),typed ? ",\"properties\"" : "");
             if (size>0 && (size_t)size<sizeof c->compiler_schema) c->route.options.json_schema=c->compiler_schema;
             release(&properties);
+        } else if (world_sources && compiler_schema && cJSON_IsNumber(entries) && entries->valueint>=1 &&
+                   entries->valueint<=16 && entries->valuedouble==entries->valueint) {
+            const int size=compiler_source_schema(c->compiler_schema,sizeof c->compiler_schema,
+                js(body,"neutrino_world_type"),entries->valueint);
+            if (size>0 && (size_t)size<sizeof c->compiler_schema) c->route.options.json_schema=c->compiler_schema;
         }
         Json *message;
         bool valid = true;

@@ -40,6 +40,9 @@ size_t wir_source_chunk(const char *data);
 Json *wir_source_file_edit(const char *ref, const char *name, const char *data, Text *error);
 Json *wir_source_directory_edit(const Json *document, const char *path, unsigned depth, Text *error);
 Json *wir_source_plan_edit(const Json *document, const Json *proposal, Text *error);
+Json *wir_scoped_source_plan(const Json *document, const Json *proposal, const char *scope,
+                             const Json *approved, int task, Text *error);
+Json *wir_source_review_edit(const Json *document, const Json *proposal, const Json *approved, Text *error);
 Json *wir_task_plan(const Json *document, const Json *proposal, Text *error);
 bool wir_task_scope(const char *parent, const char *type, int count);
 const char *wir_setup_task_group(const char *type);
@@ -52,13 +55,15 @@ enum {
     WIR_PLAN_ENVIRONMENT=16, WIR_PLAN_ORGANIZATIONS=32, WIR_PLAN_HISTORY=64, WIR_PLAN_RELATIONSHIPS=128,
     WIR_PLAN_MATERIALS=256, WIR_PLAN_DISTRICTS=512,
     WIR_PLAN_PUBLIC_KNOWLEDGE=1024, WIR_PLAN_NARRATOR_KNOWLEDGE=2048,
+    WIR_PLAN_INVENTORY=4096, WIR_PLAN_PLACEMENT=8192,
     WIR_PLAN_SETUP=WIR_PLAN_LAYOUT|WIR_PLAN_KNOWLEDGE,
     WIR_PLAN_ALL=WIR_PLAN_SETUP|WIR_PLAN_OBJECTIVES|WIR_PLAN_ECONOMY|WIR_PLAN_ENVIRONMENT|
         WIR_PLAN_ORGANIZATIONS|WIR_PLAN_HISTORY|WIR_PLAN_RELATIONSHIPS|WIR_PLAN_MATERIALS|WIR_PLAN_DISTRICTS|
-        WIR_PLAN_PUBLIC_KNOWLEDGE|WIR_PLAN_NARRATOR_KNOWLEDGE
+        WIR_PLAN_PUBLIC_KNOWLEDGE|WIR_PLAN_NARRATOR_KNOWLEDGE|WIR_PLAN_INVENTORY|WIR_PLAN_PLACEMENT
 };
 typedef struct {
     int rooms, party, currency, stock, market, price, relationship, material, furnishing;
+    int inventory, placement;
     bool connects_city;
 } WirPlanIds;
 typedef struct {

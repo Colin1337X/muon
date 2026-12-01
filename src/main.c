@@ -2644,7 +2644,7 @@ static void remember(App *a, const char *line)
 static char *classic_input(char *input)
 {
     const char *const verbs[] = {"look","inventory","exits","who","party","go","take","drop","examine",
-                                 "wear","remove","say","talk","use","give","character"};
+                                 "wear","remove","say","talk","use","give","character","place"};
     size_t length = 0;
     bool upper = true;
     while (input[length] && !isspace((unsigned char)input[length])) {
@@ -2668,7 +2668,13 @@ static void submit(App *a)
 {
     if (!*trim_left(str(&a->prompt))) return;
     char *data = copy(trim_left(str(&a->prompt)));
-    if (*data != '/' && a->roleplay) data = classic_input(data);
+    if (*data != '/' && a->roleplay) {
+        Text command={0};
+        if (world_natural_command(a->story,data,&command)) {
+            free(data);
+            data=command.data;
+        } else data=classic_input(data);
+    }
     if (*data != '/' && a->roleplay && preview_busy(&a->preview)) {
         status(a, "A generation is already running. Esc cancels.");
         free(data);

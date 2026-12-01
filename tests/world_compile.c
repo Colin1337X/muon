@@ -334,6 +334,22 @@ static bool source_plan_example(void)
     bool ok=edit && wir_edit(trial,edit,&error) && rejected(trial);
     cJSON_Delete(edit); cJSON_Delete(trial);
     set(at(plan,"entries")->child,"fact","hall-east");
+    Json *approved=cJSON_Parse("[\"hall-east\",\"stacks-fact\",\"lee-fact\"]");
+    Json *scoped=cJSON_Parse("{\"entries\":[{\"type\":\"room\",\"parent\":0},{\"type\":\"room\",\"parent\":1},"
+        "{\"type\":\"character\",\"parent\":1}],\"connections\":[{\"from\":1,\"to\":2}]}");
+    Json *proposed=wir_scoped_source_plan(document,scoped,"archive",approved,9,&error);
+    Json *outside=wir_scoped_source_plan(document,scoped,"other",approved,9,&error);
+    ok=ok && proposed && !outside &&
+        !strcmp(js(at(cJSON_GetArrayItem(at(proposed,"edits"),1),"value"),"parent"),"archive");
+    cJSON_Delete(proposed); cJSON_Delete(outside); cJSON_Delete(scoped); cJSON_Delete(approved);
+    clear(&error);
+    approved=cJSON_Parse("[\"hall-east\",\"hall-west\"]");
+    Json *review=cJSON_Parse("{\"conflicts\":[{\"first\":2,\"second\":1,"
+        "\"reason\":\"The two accounts give opposing orientations for the same hall.\"}]}");
+    Json *flag=wir_source_review_edit(document,review,approved,&error);
+    ok=ok && flag && wir_edit(document,flag,&error) &&
+        !strcmp(js(at(document,"sourceReview")->child,"firstQuote"),"The Hall faces west.");
+    cJSON_Delete(flag); cJSON_Delete(approved); cJSON_Delete(review);
     edit=wir_source_plan_edit(document,plan,&error);
     ok=ok && edit && wir_edit(document,edit,&error);
     const Json *entry=wir_find(document,"entities","hall");
@@ -777,13 +793,56 @@ static bool draft_disk_recovery(void)
     return ok;
 }
 
+static bool player_action_example(void)
+{
+    Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"parent\":0},{\"parent\":0}],\"world\":{\"events\":["
+        "{\"at\":0,\"type\":\"room\",\"name\":\"Relay\"},{\"at\":0,\"type\":\"room\",\"name\":\"Quarters\"},"
+        "{\"at\":0,\"type\":\"item\",\"name\":\"Copper Key\",\"room\":\"Relay\"},"
+        "{\"at\":0,\"type\":\"item\",\"name\":\"Writing Desk\",\"room\":\"Relay\"},"
+        "{\"at\":0,\"type\":\"item\",\"name\":\"Remote Table\",\"room\":\"Quarters\"},"
+        "{\"at\":0,\"type\":\"character\",\"name\":\"Mara Vale\",\"room\":\"Relay\"}]}}");
+    static const struct { const char *input, *command; } examples[]={
+        {"I put the copper key onto the writing desk.","/place \"Copper Key\" on \"Writing Desk\""},
+        {"Please place \"Copper Key\" next to Writing Desk!","/place \"Copper Key\" beside \"Writing Desk\""},
+        {"I pick up the Copper Key.","/take Copper Key"},
+        {"I hand Copper Key to Mara Vale.","/give Copper Key | Mara Vale"},
+        {"I walk into Quarters.","/go Quarters"},
+        {"Look at the Writing Desk","/inspect Writing Desk"},
+        {"I put Copper Key on Remote Table.","/place \"Copper Key\" on \"Remote Table\""},
+        {"I could put the Copper Key on the Writing Desk.",nullptr},
+        {"I put the Copper Key on the Writing Desk and wait for Mara.",nullptr},
+        {"I put Copper Key on Writing Desk?",nullptr},
+        {"@Mara Vale: Put Copper Key on the Writing Desk.",nullptr}
+    };
+    Text command={0};
+    bool ok=true;
+    for (size_t i=0;i<sizeof examples/sizeof *examples;++i) {
+        clear(&command);
+        const bool matched=world_natural_command(story,examples[i].input,&command);
+        ok=ok && matched==(examples[i].command!=nullptr) &&
+            (!matched || !strcmp(examples[i].command,str(&command)));
+    }
+    Json *op=cJSON_Parse("{\"action\":\"place\",\"name\":\"Copper Key\",\"relation\":\"on\",\"target\":\"Writing Desk\"}");
+    ok=ok && !world_place(story,1,"Copper Key","on","Remote Table") &&
+        world_edit(story,1,op) && !world_place(story,1,"Writing Desk","under","Copper Key");
+    Json *active=world_wir(story,1), *sibling=world_wir(story,2);
+    const Json *item;
+    cJSON_ArrayForEach(item,at(active,"entities")) if (!strcmp(js(item,"name"),"Copper Key")) break;
+    ok=ok && !strcmp(js(item,"target"),"Writing Desk") && !strcmp(js(item,"relation"),"on");
+    cJSON_ArrayForEach(item,at(sibling,"entities")) if (!strcmp(js(item,"name"),"Copper Key")) break;
+    ok=ok && item && !*js(item,"target");
+    cJSON_Delete(active); cJSON_Delete(sibling); cJSON_Delete(op); cJSON_Delete(story);
+    release(&command);
+    return ok;
+}
+
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
         !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example()+
-        !snapshot_allocation_example()+!city_plan_example();
+        !snapshot_allocation_example()+!city_plan_example()+!player_action_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

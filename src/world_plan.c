@@ -118,7 +118,7 @@ static bool setup_geometry(Json *record, const Json *document, const Json *room,
     if (!max || !cJSON_AddItemToObject(record,"max",max)) { cJSON_Delete(max); return false; }
     Json *setup=cJSON_AddArrayToObject(record,"setup");
     if (!setup) return false;
-    const Json *placed[8];
+    const Json *placed[8], *boxes[8];
     size_t count=0;
     cJSON_ArrayForEach(box,objects) {
         const Json *object=wir_find(document,"entities",js(box,"ref"));
@@ -128,7 +128,7 @@ static bool setup_geometry(Json *record, const Json *document, const Json *room,
             at(object,"carriedBy") || cJSON_IsTrue(at(object,"external")) ||
             !task_vector(at(box,"min"),lo) || !task_vector(at(box,"max"),hi)) return false;
         for (size_t i=0;i<count;++i) if (placed[i]==object) return false;
-        placed[count++]=object;
+        placed[count]=object; boxes[count++]=box;
         for (int i=0;i<3;++i) if (lo[i]<0 || hi[i]<=lo[i] || hi[i]>size[i]) return false;
         Json *operation=cJSON_CreateObject();
         if (!operation || !cJSON_AddItemToArray(setup,operation)) { cJSON_Delete(operation); return false; }
@@ -136,6 +136,21 @@ static bool setup_geometry(Json *record, const Json *document, const Json *room,
             !cJSON_AddStringToObject(operation,"kind","object") ||
             !cJSON_AddStringToObject(operation,"name",js(object,"name")) ||
             !copy_field(operation,box,"min") || !copy_field(operation,box,"max")) return false;
+    }
+    for (size_t i=0;i<count;++i) {
+        const Json *placement=at(placed[i],"placement");
+        if (strcmp(js(placement,"relation"),"beside")) continue;
+        const Json *target=wir_find(document,"entities",js(placement,"target"));
+        for (size_t j=0;j<count;++j) {
+            if (placed[j]!=target) continue;
+            double a[3],b[3],c[3],d[3];
+            if (!task_vector(at(boxes[i],"min"),a) || !task_vector(at(boxes[i],"max"),b) ||
+                !task_vector(at(boxes[j],"min"),c) || !task_vector(at(boxes[j],"max"),d)) return false;
+            const bool overlap_x=a[0]<d[0] && c[0]<b[0];
+            const bool overlap_y=a[1]<d[1] && c[1]<b[1];
+            const bool overlap_z=a[2]<d[2] && c[2]<b[2];
+            if ((overlap_x && overlap_y) || !overlap_z) return false;
+        }
     }
     return true;
 }
@@ -252,7 +267,8 @@ static const struct { const char *name; unsigned flag; } plan_modules[]={
     {"economy",WIR_PLAN_ECONOMY},{"environment",WIR_PLAN_ENVIRONMENT},{"organizations",WIR_PLAN_ORGANIZATIONS},
     {"history",WIR_PLAN_HISTORY},{"relationships",WIR_PLAN_RELATIONSHIPS},
     {"materials",WIR_PLAN_MATERIALS},{"districts",WIR_PLAN_DISTRICTS},
-    {"public-knowledge",WIR_PLAN_PUBLIC_KNOWLEDGE},{"narrator-knowledge",WIR_PLAN_NARRATOR_KNOWLEDGE}
+    {"public-knowledge",WIR_PLAN_PUBLIC_KNOWLEDGE},{"narrator-knowledge",WIR_PLAN_NARRATOR_KNOWLEDGE},
+    {"inventory",WIR_PLAN_INVENTORY},{"placement",WIR_PLAN_PLACEMENT}
 };
 
 bool wir_plan_modules(const char *names, unsigned *modules)
@@ -326,8 +342,19 @@ static bool add_starting_room_tasks(Json *tasks, const Json *root, const char *p
     ids->furnishing=cJSON_GetArraySize(tasks)+1;
     if (!add_hierarchy_task(tasks,parent,"object",1,ids->material ? ids->material : previous) ||
         (ids->material && previous && !add_dependency(at(tasks->child->prev,"after"),previous))) return false;
+    if (modules&WIR_PLAN_INVENTORY) {
+        ids->inventory=cJSON_GetArraySize(tasks)+1;
+        if (!add_hierarchy_task(tasks,parent,"object",characters,ids->party) ||
+            (previous && !add_dependency(at(tasks->child->prev,"after"),previous))) return false;
+    }
+    if (modules&WIR_PLAN_PLACEMENT) {
+        ids->placement=cJSON_GetArraySize(tasks)+1;
+        if (!add_hierarchy_task(tasks,parent,"object",1,ids->furnishing) ||
+            (previous && !add_dependency(at(tasks->child->prev,"after"),previous))) return false;
+    }
     if ((modules&WIR_PLAN_LAYOUT) && (!add_hierarchy_task(tasks,parent,"layout",1,ids->furnishing) ||
-        (previous && !add_dependency(at(tasks->child->prev,"after"),previous)))) return false;
+        (previous && !add_dependency(at(tasks->child->prev,"after"),previous)) ||
+        (ids->placement && !add_dependency(at(tasks->child->prev,"after"),ids->placement)))) return false;
     if ((modules&WIR_PLAN_ENVIRONMENT) && !add_hierarchy_task(tasks,parent,"environment",1,previous)) return false;
     if ((modules&WIR_PLAN_ECONOMY) && !add_economy(tasks,parent,previous,ids)) return false;
     if (modules&WIR_PLAN_RELATIONSHIPS) {
@@ -431,7 +458,7 @@ Json *wir_city_plan(const Json *settlement, WirCityScale scale, unsigned modules
     }
     const uint64_t buildings=(uint64_t)scale.districts*(unsigned)scale.buildings;
     const uint64_t topology=1+2*(uint64_t)scale.districts+buildings+buildings*(unsigned)scale.floors;
-    if (topology+(uint64_t)scale.characters*2+16>INT_MAX) {
+    if (topology+(uint64_t)scale.characters*2+32>INT_MAX) {
         append(error,"The city plan exceeds the supported task index range."); return nullptr;
     }
     Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");

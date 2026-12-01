@@ -377,6 +377,22 @@ bool wir_edit(Json *input, const Json *operation, Text *error)
         }
         return store_value(input,"sourcePolicy",cJSON_CreateString(policy)) || allocation_error(error);
     }
+    if (!strcmp(action,"source-review")) {
+        const Json *records=at(operation,"value"), *record;
+        if (!cJSON_IsArray(records) || cJSON_GetArraySize(records)>120) {
+            append(error,"Supply a bounded array of source conflict reviews."); return false;
+        }
+        cJSON_ArrayForEach(record,records) {
+            const Json *first=wir_find(input,"facts",js(record,"first"));
+            const Json *second=wir_find(input,"facts",js(record,"second"));
+            const char *reason=js(record,"reason");
+            if (!first || !second || first==second || !display_text(reason) || strlen(reason)>600 ||
+                strcmp(js(first,"quote"),js(record,"firstQuote")) || strcmp(js(second,"quote"),js(record,"secondQuote"))) {
+                append(error,"The source review does not match the current evidence."); return false;
+            }
+        }
+        return store_value(input,"sourceReview",cJSON_Duplicate(records,true)) || allocation_error(error);
+    }
     if (!strcmp(action,"start") && cJSON_IsObject(operation)) {
         const Json *settings=at(operation,"value");
         if (cJSON_IsObject(settings)) {

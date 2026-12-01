@@ -785,7 +785,7 @@ enum {
     SCHEMA_TRANSFER = 1u << 9, SCHEMA_PLAN = 1u << 10
 };
 static const struct { const char *name, *cues; unsigned flag; } schema_families[] = {
-    {"world","world world_inspect character inventory pick take takes took carry carrying drop dropped give gives hand handed equip remove wear pockets travel relocate enters exit inventory belongings backpack",SCHEMA_WORLD},
+    {"world","world world_inspect character inventory pick take takes took carry carrying drop dropped give gives hand handed equip remove wear pockets travel relocate enters exit inventory belongings backpack put place places placing",SCHEMA_WORLD},
     {"body","stat bond injury hurt wound injuries bruise injured treat heal hunger hungry thirst thirsty mood relationship persuade persuasion fatigue time minutes hours clock advance",SCHEMA_BODY},
     {"geometry","geometry scene_room scene_place scene_rays ray rays map layout coordinates wall walls doorway partition distance obstruction across behind blocked",SCHEMA_GEOMETRY},
     {"sound","acoustic scene_acoustic hear hears heard hearing listen listens listening sound sounds whistle whistles voice voices shout shouts echo echoes muffled audible audibility whisper whispers",SCHEMA_SOUND},
@@ -808,6 +808,8 @@ static const struct { unsigned families; const char *help; } schemas[] = {
      "'type TYPE', 'location ROOM', 'relationships ID', or 'source REF'. Use offset for more.\n"},
     {SCHEMA_WORLD, "world: action room (name, description), remove_room (name), connect/disconnect (name, room), "
      "move (name of connected room), relocate (name for a scene transition), weather (description), "
+     "place (name of existing item, relation in/on/under/beside, target of existing item or current room). "
+     "Use place for an explicitly intended action, then narrate only a confirmed placement. "
      "npc/item (name, room, description for new entries), "
      "remove_npc/remove_item (name). Existing entities can be moved or edited.\n"},
     {SCHEMA_WORLD, "character: action create (name, description, optional room) or switch (name, or @default).\n"},
