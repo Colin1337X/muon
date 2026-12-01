@@ -1270,8 +1270,14 @@ static void undo_wir_edit(App *a)
     }
     Text error={0};
     Json *input=replay_wir(checkpoint,count-1,&error);
-    if (input && install_wir(a,input,"undo",nullptr)) cJSON_DeleteItemFromArray(patches,count-1);
-    else {
+    if (input && install_wir(a,input,"undo",nullptr)) {
+        if (!p->draft_checkpoint_retry) {
+            /* Installation replaces the checkpoint. Only trim the newly installed copy. */
+            const Json *saved=*p->draft_name ? at(at(a->story,"bootstrapDrafts"),p->draft_name) :
+                at(a->story,"bootstrapDraft");
+            cJSON_DeleteItemFromArray(at(saved,"patches"),count-1);
+        }
+    } else {
         if (error.len) app_status(a,str(&error));
         cJSON_Delete(input);
     }
