@@ -512,6 +512,111 @@ static bool followed_layout(void)
     return ok;
 }
 
+static const Json *regional_room(const Json *state, const char *name)
+{
+    const Json *room;
+    cJSON_ArrayForEach(room,at(at(state,"physics"),"rooms3d"))
+        if (!strcmp(js(room,"name"),name)) return room;
+    return nullptr;
+}
+
+static double regional_seconds(const Json *state, const char *room, bool flow)
+{
+    const Json *layout=regional_room(state,room);
+    return cJSON_GetNumberValue(flow ? at(at(layout,"flowFrame"),"seconds") : at(layout,"rigid_time_s"));
+}
+
+static size_t regional_allocations;
+static void *regional_alloc(size_t size)
+{
+    if (!regional_allocations) return nullptr;
+    --regional_allocations;
+    return malloc(size);
+}
+
+static bool regional_scheduler(void)
+{
+    App a={.roleplay=true,.story=cJSON_Parse("{\"head\":0,\"nodes\":[],\"simEnabled\":true,"
+        "\"simCheckpointInterval\":0,\"world\":{\"events\":["
+        "{\"at\":0,\"type\":\"room\",\"name\":\"Hall\"},"
+        "{\"at\":0,\"type\":\"room\",\"name\":\"Quarters\"},"
+        "{\"at\":0,\"type\":\"room\",\"name\":\"Shed\"},"
+        "{\"at\":0,\"type\":\"character\",\"name\":\"Mara\",\"room\":\"Hall\"},"
+        "{\"at\":0,\"type\":\"character\",\"name\":\"Nova\",\"room\":\"Quarters\"},"
+        "{\"at\":0,\"type\":\"npc\",\"name\":\"Caretaker\",\"room\":\"Shed\"}]}}")};
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_room\",\"name\":\"Hall\",\"min\":[0,0,0],\"max\":[6,6,6]}");
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_place\",\"name\":\"Crate\",\"kind\":\"object\","
+        "\"min\":[1,1,3],\"max\":[2,2,4]}");
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_body\",\"name\":\"Crate\",\"mass_kg\":1}");
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_room\",\"name\":\"Quarters\",\"min\":[0,0,0],\"max\":[6,6,6]}");
+    const char *medium="{\"neutrino_tool\":\"scene_medium\",\"method\":\"cfd\",\"resolution\":6,"
+        "\"seconds\":0.5,\"wind\":[1,0,0],\"center\":[2.5,2.5,2.5]}";
+    simulation_command(&a,"sim",medium);
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_room\",\"name\":\"Shed\",\"min\":[0,0,0],\"max\":[6,6,6]}");
+    simulation_command(&a,"sim",medium);
+    simulation_command(&a,"sim","{\"neutrino_tool\":\"scene_select\",\"name\":\"Hall\"}");
+    simulation_command(&a,"sim","regions auto 0.125");
+    const int root=story_push(&a.ws,a.story,0,"assistant","Two occupied rooms.");
+    const int left=story_push(&a.ws,a.story,root,"assistant","Advance on this branch.");
+    Json *baseline=cJSON_Duplicate(a.story,true);
+    simulation_command(&a,"time","advance 1");
+    Json *first=simulation_state(a.story,left);
+    bool ok=regional_seconds(first,"Hall",false)==.125 && regional_seconds(first,"Quarters",true)==.125 &&
+        !at(regional_room(first,"Shed"),"flowFrame") && !strcmp(js(at(first,"physics"),"active3d"),"Hall") &&
+        strstr(str(&a.simulation_trace),"Hall · rigid") && strstr(str(&a.simulation_trace),"Quarters · CFD") &&
+        strstr(str(&a.simulation_trace),"1 unoccupied layout paused");
+    Json *move=cJSON_Parse("{\"action\":\"relocate\",\"name\":\"Hall\",\"actor\":\"Nova\"}");
+    ok=ok && world_edit(a.story,left,move);
+    cJSON_Delete(move);
+    const int reply=story_push(&a.ws,a.story,left,"assistant","Both characters are now in Hall.");
+    Preview p={.story=a.story,.parent=left};
+    simulation_commit(&a,&p,reply);
+    release(&p.tool_results);
+    char *encoded=cJSON_PrintUnformatted(a.story);
+    Json *loaded=cJSON_Parse(encoded);
+    cJSON_free(encoded);
+    Json *later=simulation_state(loaded,reply), *earlier=simulation_state(loaded,root);
+    ok=ok && regional_seconds(later,"Hall",false)==.25 && regional_seconds(later,"Quarters",true)==.125 &&
+        isnan(regional_seconds(earlier,"Hall",false)) && !at(regional_room(earlier,"Quarters"),"flowFrame") &&
+        strstr(str(&a.trace),"1 scheduled room") && strstr(str(&a.trace),"2 unoccupied layouts paused");
+    cJSON_Delete(first); cJSON_Delete(later); cJSON_Delete(earlier); cJSON_Delete(loaded); cJSON_Delete(a.story);
+
+    a.story=cJSON_Duplicate(baseline,true);
+    put(a.story,"simBudget",cJSON_Parse("{\"seconds\":0.125}"));
+    simulation_command(&a,"time","advance 1");
+    Json *limited=simulation_state(a.story,left);
+    ok=ok && regional_seconds(limited,"Hall",false)==.125 && isnan(regional_seconds(limited,"Quarters",true)) &&
+        strstr(str(&a.simulation_trace),"Simulation budget exceeded (seconds)");
+    cJSON_Delete(limited);
+    simulation_command(&a,"time","advance 1");
+    limited=simulation_state(a.story,left);
+    ok=ok && regional_seconds(limited,"Hall",false)==.125 && regional_seconds(limited,"Quarters",true)==.125;
+    cJSON_Delete(limited); cJSON_Delete(a.story);
+
+    /* Fail allocations throughout replay, staging, solution serialization and event append. */
+    cJSON_Hooks hooks={.malloc_fn=regional_alloc,.free_fn=free};
+    bool recovered=false, saw_deferred=false;
+    for (size_t limit=0;ok && limit<1500 && !recovered;++limit) {
+        a.story=cJSON_Duplicate(baseline,true);
+        clear(&a.simulation_trace); clear(&a.info);
+        regional_allocations=limit;
+        cJSON_InitHooks(&hooks);
+        simulation_command(&a,"time","advance 1");
+        cJSON_InitHooks(nullptr);
+        Json *after=simulation_state(a.story,left);
+        const double rigid=regional_seconds(after,"Hall",false), flow=regional_seconds(after,"Quarters",true);
+        ok=after && (isnan(rigid) || rigid==.125) && (isnan(flow) || flow==.125) &&
+            !at(regional_room(after,"Shed"),"flowFrame");
+        saw_deferred|=strstr(str(&a.simulation_trace),"previous room preserved")!=nullptr ||
+            strstr(str(&a.simulation_trace),"could not allocate")!=nullptr;
+        recovered=rigid==.125 && flow==.125;
+        cJSON_Delete(after); cJSON_Delete(a.story);
+    }
+    cJSON_Delete(baseline);
+    release(&a.info); release(&a.status); release(&a.simulation_trace); release(&a.trace);
+    return ok && recovered && saw_deferred;
+}
+
 static bool persisted_cfd(void)
 {
     App a = {.roleplay = true, .story = cJSON_Parse("{\"nodes\":[],\"simEnabled\":true,\"simCheckpointInterval\":1}")};
@@ -2574,6 +2679,10 @@ int main(int argc, char **argv)
         {"prop_load", "{\"strength\":\"ordinary\",\"load\":\"heavy\",\"speed\":20}", nullptr},
     };
     int failures = 0;
+    if (!regional_scheduler()) {
+        fputs("Regional solvers must step occupied rooms once, preserve idle checkpoints and recover from allocation failures.\n",stderr);
+        ++failures;
+    }
     if (!schema_routing()) {
         fputs("Tool discovery must show only selected families and leave world state untouched.\n", stderr);
         failures++;

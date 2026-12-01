@@ -182,6 +182,7 @@ typedef struct {
     WirCatalog *accepted_catalog, *draft_catalog;
     Inference *job;
     Text control_story, output, thinking, error, premise, references, draft_direction, draft_issue, plan_direction;
+    bool draft_checkpoint_retry;
     PartyRevision draft_base, observed, wave_base, catalog_base;
     PartyPlan plans[PARTY_PLANNERS];
     DraftWorker draft_workers[BOOTSTRAP_WORKERS];
@@ -295,6 +296,7 @@ Inference *memory_start_recall(const App *app, const Json *story, const Json *me
 void world_command(App *app, const char *verb, char *argument);
 void world_character_messages(const Preview *p, Json *messages);
 Json *world_party(const Json *story, int head);
+Json *world_occupied_rooms(const Json *story, int head);
 void world_actor_reference(const Json *story, int head, const char *name, Text *ref);
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
@@ -302,7 +304,7 @@ Json *world_wir(const Json *story, int head);
 Json *world_rename_event(const Json *story, int head, const char *ref, const char *name, Text *error);
 void world_wir_detail(const Json *story, int head, Json *document, const char *ref);
 void world_entity_detail(const Json *story, int head, Json *entry);
-void world_append_events(Json *story, int head, Json *staged);
+bool world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_upload_source(App *a, const char *ref, const char *name, const char *data);
 bool phase_expand_on_approach(App *a, const char *name);
@@ -338,10 +340,10 @@ void physics_describe(const Json *settings, Text *out);
 bool simulation_enabled(const Json *story);
 Json *simulation_state(const Json *story, int head);
 Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts, Text *error);
-void simulation_bootstrap_append(Json *story, int head, const Json *operation);
+bool simulation_bootstrap_append(Json *story, int head, const Json *operation);
 bool simulation_can_rename(const Json *story, int head, const char *kind, const char *old,
                            const char *name, Text *error);
-void simulation_append_rename(Json *story, int head, const Json *rename);
+bool simulation_append_rename(Json *story, int head, const Json *rename);
 void simulation_follow_room(Json *story, int head);
 void simulation_observations(const Json *story, int head, const char *character, Text *out, bool details);
 void simulation_attitude(const Json *story, int head, const char *character, Text *out);

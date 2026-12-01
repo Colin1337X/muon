@@ -19,6 +19,7 @@ static const double hourly[] = {4, 7, 9, 3};
 static const char observation_event[] = "_sensor_result";
 static const char layout_idle_event[] = "_layout_idle";
 static const char world_rename_stat[] = "_world_rename";
+static const char regional_frame[] = "_regional_frame";
 
 enum {
     BUDGET_WORK, BUDGET_STEPS, BUDGET_SECONDS, BUDGET_RAYS, BUDGET_CELLS, BUDGET_NODES,
@@ -104,11 +105,10 @@ static Json *row(Json *array, const char *actor, const char *part, const char *k
     Json *entry = find(array, actor, part, kind);
     if (entry) return entry;
     entry = cJSON_CreateObject();
-    set(entry, "actor", actor);
-    if (*part) set(entry, "part", part);
-    if (*kind) set(entry, "kind", kind);
-    cJSON_AddItemToArray(array, entry);
-    return entry;
+    if (!cJSON_AddStringToObject(entry,"actor",actor) ||
+        (*part && !cJSON_AddStringToObject(entry,"part",part)) ||
+        (*kind && !cJSON_AddStringToObject(entry,"kind",kind))) { cJSON_Delete(entry); return nullptr; }
+    return json_push(array,entry) ? entry : nullptr;
 }
 static bool severity(const char *s)
 {
@@ -194,6 +194,7 @@ static bool apply_world_rename(Json *state, const Json *op)
 
 static bool apply_stat(Json *state, const Json *op)
 {
+    if (!state) return false;
     const char *tool = js(op, "neutrino_tool"), *actor = js(op, "actor");
     const char *metric = js(op, "metric"), *part = js(op, "part"), *kind = js(op, "kind");
     int value;
@@ -201,22 +202,23 @@ static bool apply_stat(Json *state, const Json *op)
     if (!strcmp(tool,world_rename_stat)) return apply_world_rename(state,op);
     if (!strcmp(tool,layout_idle_event)) {
         Json *physics=at(state,"physics");
-        set(physics,"active3d","");
-        put(physics,"layoutIdle",cJSON_CreateTrue());
-        return true;
+        return json_store(physics,"active3d",cJSON_CreateString("")) &&
+            json_store(physics,"layoutIdle",cJSON_CreateTrue());
     }
     if (!strcmp(tool, observation_event)) {
         const Json *detections = at(op, "detections"), *detection;
         if (!cJSON_IsArray(detections)) return false;
         Json *entries = at(state, "observations");
-        if (!entries && detections->child) put(state, "observations", entries = cJSON_CreateArray());
+        if (!entries && detections->child &&
+            !json_store(state,"observations",entries=cJSON_CreateArray())) return false;
         cJSON_ArrayForEach(detection, detections) {
             Json *copy = cJSON_Duplicate(detection, true);
-            integer(copy, "anchor", number(op, "anchor"));
-            cJSON_AddItemToArray(entries, copy);
+            if (!json_push(entries,copy) || !json_store(copy,"anchor",cJSON_CreateNumber(number(op,"anchor"))))
+                return false;
         }
         return true;
     }
+    if (!strcmp(tool,regional_frame)) return physics_region_restore(at(state,"physics"),op);
     if (!strcmp(tool, "tune")) return physics_tune(at(state, "physics"), op);
     if (!strcmp(tool, "scene_room") || !strcmp(tool, "scene_place") || !strcmp(tool, "scene_remove") ||
         !strcmp(tool, "scene_medium") || !strcmp(tool,"scene_select") || !strcmp(tool, "scene_material") ||
@@ -231,16 +233,22 @@ static bool apply_stat(Json *state, const Json *op)
         if (advancing) {
             const double clock = clock_value(state,"clock");
             if (clock > largest_exact_minute-minutes) return false;
-            put(state,"clock",cJSON_CreateNumber(clock+minutes));
+            Json *clock_entry=at(state,"clock"), *turn=at(state,"regionalTurns");
+            if (!cJSON_IsNumber(clock_entry) || (!turn && !cJSON_AddNumberToObject(state,"regionalTurns",0))) return false;
+            if (!turn) turn=at(state,"regionalTurns");
+            const int turns=number(state,"regionalTurns");
             Json *person;
             cJSON_ArrayForEach(person, at(state, "cast")) {
                 for (size_t i = 0; i < sizeof hourly / sizeof *hourly; i++) {
                     const Json *current = at(person, meters[i]);
                     double current_value = cJSON_IsNumber(current) ? current->valuedouble : 0;
-                    put(person, meters[i], cJSON_CreateNumber(fmin(100, current_value + minutes * hourly[i] / 60)));
+                    if (!json_store(person,meters[i],cJSON_CreateNumber(fmin(100,current_value+minutes*hourly[i]/60))))
+                        return false;
                 }
             }
-        } else put(state,step ? "step" : "clock",cJSON_CreateNumber(minutes));
+            cJSON_SetNumberValue(clock_entry,clock+minutes);
+            if (minutes>0) cJSON_SetNumberValue(turn,turns==INT_MAX ? 1 : turns+1);
+        } else if (!json_store(state,step ? "step" : "clock",cJSON_CreateNumber(minutes))) return false;
         return true;
     }
     if (!text_field(actor, 70)) return false;
@@ -252,17 +260,14 @@ static bool apply_stat(Json *state, const Json *op)
             i == sizeof meters / sizeof *meters || !bounded_int(op, "value", 0, 100, &value)) return false;
         Json *person = row(at(state, "cast"), actor, "", "");
         if (!person) return false;
-        if (location) set(person, metric, js(op, "location"));
-        else integer(person, metric, value);
-        return true;
+        return json_store(person,metric,location ? cJSON_CreateString(js(op,"location")) : cJSON_CreateNumber(value));
     }
     if (!strcmp(tool, "bond")) {
         const char *other = js(op, "other");
         if (!text_field(other, 70) || !strcmp(actor, other) || !bounded_int(op, "value", -100, 100, &value)) return false;
         Json *bond = row(at(state, "bonds"), actor, other, "");
         if (!bond) return false;
-        integer(bond, "value", value);
-        return true;
+        return json_store(bond,"value",cJSON_CreateNumber(value));
     }
     if (!text_field(part, 70) || !text_field(kind, 70)) return false;
     Json *injuries = at(state, "injuries");
@@ -271,15 +276,13 @@ static bool apply_stat(Json *state, const Json *op)
         if (!severity(grade)) return false;
         Json *wound = row(injuries, actor, part, kind);
         if (!wound) return false;
-        set(wound, "severity", grade);
-        set(wound, "status", "untreated");
-        return true;
+        return json_store(wound,"severity",cJSON_CreateString(grade)) &&
+            json_store(wound,"status",cJSON_CreateString("untreated"));
     }
     if (!strcmp(tool, "treat") || !strcmp(tool, "heal")) {
         Json *wound = find(injuries, actor, part, kind);
         if (!wound || !strcmp(js(wound, "status"), "healed")) return false;
-        set(wound, "status", !strcmp(tool, "heal") ? "healed" : "treated");
-        return true;
+        return json_store(wound,"status",cJSON_CreateString(!strcmp(tool,"heal") ? "healed" : "treated"));
     }
     return false;
 }
@@ -331,6 +334,7 @@ static bool checkpoint_fits(const Json *value, size_t *remaining)
 
 static void checkpoint_commit(Json *story, int head, const Json *state)
 {
+    if (!state) return;
     const int interval = checkpoint_interval(story);
     const int events = event_count(at(story, "simLog"));
     const Json *latest = tail(at(story, "nodes"));
@@ -341,24 +345,21 @@ static void checkpoint_commit(Json *story, int head, const Json *state)
     if (events - number(tail(entries), "event") < interval) return;
     size_t remaining = CHECKPOINT_BYTES;
     if (!checkpoint_fits(state, &remaining)) return;
-    Json *snapshot = cJSON_Duplicate(state, true);
     Json *record = cJSON_CreateObject();
-    if (!snapshot || !record) {
-        cJSON_Delete(snapshot);
+    if (!cJSON_AddNumberToObject(record,"head",head) || !cJSON_AddNumberToObject(record,"event",events) ||
+        !json_store(record,"state",cJSON_Duplicate(state,true))) {
         cJSON_Delete(record);
         return;
     }
     if (!entries) {
         Json *cache = cJSON_CreateObject();
-        entries = cJSON_CreateArray();
-        integer(cache, "version", CHECKPOINT_VERSION);
-        put(cache, "entries", entries);
-        put(story, "simCheckpoints", cache);
+        if (!cJSON_AddNumberToObject(cache,"version",CHECKPOINT_VERSION) ||
+            !(entries=cJSON_AddArrayToObject(cache,"entries"))) {
+            cJSON_Delete(cache); cJSON_Delete(record); return;
+        }
+        if (!json_store(story,"simCheckpoints",cache)) { cJSON_Delete(record); return; }
     }
-    integer(record, "head", head);
-    integer(record, "event", events);
-    put(record, "state", snapshot);
-    cJSON_AddItemToArray(entries, record);
+    if (!json_push(entries,record)) return;
     while (cJSON_GetArraySize(entries) > CHECKPOINT_COUNT)
         cJSON_DeleteItemFromArray(entries, 0);
 }
@@ -366,13 +367,12 @@ static void checkpoint_commit(Json *story, int head, const Json *state)
 static Json *initial_state(void)
 {
     Json *state = cJSON_CreateObject();
-    integer(state, "clock", 480);
-    integer(state, "step", 5);
-    put(state, "cast", cJSON_CreateArray());
-    put(state, "bonds", cJSON_CreateArray());
-    put(state, "injuries", cJSON_CreateArray());
-    put(state, "physics", cJSON_CreateObject());
-    return state;
+    if (cJSON_AddNumberToObject(state,"clock",480) && cJSON_AddNumberToObject(state,"step",5) &&
+        cJSON_AddNumberToObject(state,"regionalTurns",0) && cJSON_AddArrayToObject(state,"cast") &&
+        cJSON_AddArrayToObject(state,"bonds") && cJSON_AddArrayToObject(state,"injuries") &&
+        cJSON_AddObjectToObject(state,"physics")) return state;
+    cJSON_Delete(state);
+    return nullptr;
 }
 
 /* The node array is stored in increasing ID order. Parents always have smaller IDs. */
@@ -435,7 +435,8 @@ static Json *restore_checkpoint(const Json *entries, const Json *nodes, const Js
         if (!cJSON_IsTrue(at(node, "hidden"))) visible[number(node, "id") - oldest] = true;
     for (const Json *op = prefix->next; op; op = op->next) {
         const int id = number(op, "anchor");
-        if (!id || (id >= oldest && id <= head && visible[id - oldest])) apply_stat(state, op);
+        if ((!id || (id >= oldest && id <= head && visible[id-oldest])) && !apply_stat(state,op) &&
+            !strcmp(js(op,"neutrino_tool"),regional_frame)) { cJSON_Delete(state); state=nullptr; break; }
     }
     free(visible);
     return state;
@@ -451,22 +452,24 @@ Json *simulation_state(const Json *story, int head)
         if (restored) return restored;
     }
 
-    Json *path = story_path(story, head), *item;
-    int count = cJSON_GetArraySize(at(story, "nodes"));
+    const Json *nodes=at(story,"nodes");
+    const int count=cJSON_GetArraySize(nodes);
     bool *visible = calloc((size_t)count + 1, sizeof *visible);
-    if (!visible) abort();
+    if (!visible) return nullptr;
     visible[0] = true;
-    cJSON_ArrayForEach(item, path) {
-        const int id = number(item, "id");
-        if (id > 0 && id <= count) visible[id] = true;
+    for (const Json *node=walk_to(tail(nodes),head);node;) {
+        const int id=number(node,"id"), parent=number(node,"parent");
+        if (id<=0 || id>count) break;
+        if (!cJSON_IsTrue(at(node,"hidden"))) visible[id]=true;
+        node=parent>0 && parent<id ? walk_to(node,parent) : nullptr;
     }
     Json *state = initial_state();
-    for (const Json *event = log->child; event; event = event->next) {
+    for (const Json *event=log->child;state && event;event=event->next) {
         const int id = number(event, "anchor");
-        if (id >= 0 && id <= count && visible[id]) apply_stat(state, event);
+        if (id>=0 && id<=count && visible[id] && !apply_stat(state,event) &&
+            !strcmp(js(event,"neutrino_tool"),regional_frame)) { cJSON_Delete(state); state=nullptr; }
     }
     free(visible);
-    cJSON_Delete(path);
     return state;
 }
 
@@ -532,15 +535,145 @@ static Json *preview_world(const Preview *p)
     }
     return story;
 }
-static void log_stat(Json *story, int head, const Json *op)
+static bool log_stat_owned(Json *story, int head, Json *event)
 {
     Json *log = at(story, "simLog");
-    if (!cJSON_IsArray(log)) put(story, "simLog", log = cJSON_CreateArray());
-    Json *copy = cJSON_Duplicate(op, true);
-    integer(copy, "anchor", head);
-    const int events = event_count(log);
-    if (events < INT_MAX) integer(copy, "simSequence", events + 1);
-    cJSON_AddItemToArray(log, copy);
+    const int index=event_count(log);
+    if (!json_store(event,"anchor",cJSON_CreateNumber(head)) ||
+        (index<INT_MAX && !json_store(event,"simSequence",cJSON_CreateNumber(index+1)))) {
+        cJSON_Delete(event);
+        return false;
+    }
+    if (!cJSON_IsArray(log)) {
+        log=cJSON_CreateArray();
+        if (!json_store(story,"simLog",log)) { cJSON_Delete(event); return false; }
+    }
+    return json_push(log,event);
+}
+
+static bool log_stat(Json *story, int head, const Json *op)
+{
+    return log_stat_owned(story,head,cJSON_Duplicate(op,true));
+}
+
+static bool log_regional_frame(Json *story, int head, const char *name, const Json *region)
+{
+    Json *event=cJSON_CreateObject();
+    if (!cJSON_AddStringToObject(event,"neutrino_tool",regional_frame) ||
+        !cJSON_AddStringToObject(event,"room",name) ||
+        !json_store(event,"region",cJSON_Duplicate(region,true))) {
+        cJSON_Delete(event);
+        return false;
+    }
+    return log_stat_owned(story,head,event);
+}
+
+static double regional_interval(const Json *story)
+{
+    double interval;
+    return physics_scalar(story,"simRegionalSeconds",0.001,10,&interval) ? interval : 0;
+}
+
+static bool run_regional_solver(Json *view, PlanBudget *budget, const char *tool, double seconds,
+                                size_t workspace, Text *trace)
+{
+    Json *op=cJSON_CreateObject();
+    if (!cJSON_AddStringToObject(op,"neutrino_tool",tool) ||
+        !cJSON_AddNumberToObject(op,"seconds",seconds)) {
+        cJSON_Delete(op);
+        append(trace,"allocation failed");
+        return false;
+    }
+    PhysicsCost cost=physics_cost(op,view);
+    cost.ram+=2.0*(double)workspace;
+    const bool allowed=reserve_budget(budget,&cost,0,trace);
+    bool solved=false;
+    Text *previous=parallel_trace_to(trace);
+    if (allowed && !strcmp(tool,"scene_flow_step")) {
+        Json *result=physics_prepare_flow_step(view,op,trace);
+        if (result) {
+            solved=physics_region_edit(view,result);
+            if (!solved) append(trace," CFD checkpoint could not be stored.");
+        }
+        cJSON_Delete(result);
+    } else if (allowed) {
+        solved=physics_region_edit(view,op);
+        append(trace,solved ? "rigid bodies and runoff advanced" : "rigid solver rejected the state or ran out of memory");
+    }
+    parallel_trace_to(previous);
+    cJSON_Delete(op);
+    return solved;
+}
+
+static void schedule_regions(Json *story, int head, Json *state, double minutes, Text *trace)
+{
+    const double interval=regional_interval(story);
+    Json *physics=at(state,"physics"), *rooms=at(physics,"rooms3d");
+    if (interval<=0 || minutes<=0 || !rooms || !rooms->child) return;
+    Json *occupied=world_occupied_rooms(story,head), *eligible=cJSON_CreateArray(), *room;
+    if (!occupied || !eligible) goto unavailable;
+    int idle=0;
+    cJSON_ArrayForEach(room,rooms) {
+        if (!cJSON_GetObjectItem(occupied,js(room,"name"))) { ++idle; continue; }
+        if ((physics_region_needed(room,false) || physics_region_needed(room,true)) &&
+            !cJSON_AddItemReferenceToArray(eligible,room)) goto unavailable;
+    }
+    const int count=cJSON_GetArraySize(eligible);
+    const double seconds=fmin(interval,minutes*60);
+    format(trace,"Regional solvers · %d scheduled room%s · %d unoccupied layout%s paused · %.3g s per room\n",
+           count,count==1 ? "" : "s",idle,idle==1 ? "" : "s",seconds);
+    if (!count) goto done;
+    PlanBudget budget=plan_budget(story);
+    int cursor=number(state,"regionalTurns");
+    if (cursor<1) cursor=1;
+    const Json *candidate=cJSON_GetArrayItem(eligible,(cursor-1)%count);
+    for (int i=0;i<count;++i,candidate=candidate->next ? candidate->next : eligible->child) {
+        const char *name=js(candidate,"name");
+        const size_t room_allowance=(size_t)fmin(budget.limit[BUDGET_RAM]/3,(double)(SIZE_MAX/4));
+        size_t room_bytes=room_allowance;
+        if (!checkpoint_fits(candidate,&room_bytes)) {
+            format(trace,"  %s · skipped · room exceeds workspace budget\n",name);
+            continue;
+        }
+        Json *view=physics_region_workspace(physics,candidate);
+        if (!view) { format(trace,"  %s · skipped · could not allocate the room workspace\n",name); continue; }
+        const bool rigid=physics_region_needed(candidate,false), flow=physics_region_needed(candidate,true);
+        const size_t workspace=room_allowance-room_bytes;
+        bool solved=true;
+        Text report={0};
+        if (rigid) {
+            solved=run_regional_solver(view,&budget,"scene_step",seconds,workspace,&report);
+            format(trace,"  %s · rigid · %s\n",name,str(&report));
+            clear(&report);
+        }
+        if (solved && flow) {
+            solved=run_regional_solver(view,&budget,"scene_flow_step",seconds,workspace,&report);
+            format(trace,"  %s · CFD · %s\n",name,str(&report));
+        }
+        release(&report);
+        if (solved) {
+            Json *next=cJSON_DetachItemFromObjectCaseSensitive(view,"room3d"), *previous;
+            cJSON_ArrayForEach(previous,rooms) if (!strcmp(js(previous,"name"),name)) break;
+            size_t room_limit=(size_t)fmin(budget.limit[BUDGET_FIELDS]-budget.used[BUDGET_FIELDS],
+                                          (double)(SIZE_MAX/4));
+            const size_t available=room_limit;
+            if (previous && checkpoint_fits(next,&room_limit) && log_regional_frame(story,head,name,next)) {
+                budget.used[BUDGET_FIELDS]+=(double)(available-room_limit);
+                cJSON_ReplaceItemViaPointer(rooms,previous,next);
+                append(trace,"  Room checkpoint saved.\n");
+            } else {
+                format(trace,"  %s · checkpoint deferred · previous room preserved\n",name);
+                cJSON_Delete(next);
+            }
+        } else format(trace,"  %s · solver deferred · previous room preserved\n",name);
+        cJSON_Delete(view);
+    }
+    goto done;
+unavailable:
+    append(trace,"Regional solvers paused · could not allocate room selection.\n");
+done:
+    cJSON_Delete(occupied);
+    cJSON_Delete(eligible);
 }
 
 static bool bootstrap_physics_tool(const char *name)
@@ -555,6 +688,7 @@ static bool bootstrap_physics_tool(const char *name)
 Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts, Text *error)
 {
     Json *state=simulation_state(story,head), *ops=cJSON_CreateArray();
+    if (!state || !ops) goto memory;
     Json *settings=at(state,"physics");
     char active[65];
     snprintf(active,sizeof active,"%s",js(settings,"active3d"));
@@ -569,10 +703,10 @@ Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts
             format(error,"Physical layout already exists for %s.",name); goto invalid;
         }
         Json *bounds=cJSON_CreateObject();
-        set(bounds,"neutrino_tool","scene_room"); set(bounds,"name",name);
-        if (at(layout,"min")) put(bounds,"min",cJSON_Duplicate(at(layout,"min"),true));
-        if (at(layout,"max")) put(bounds,"max",cJSON_Duplicate(at(layout,"max"),true));
-        if (!cJSON_AddItemToArray(ops,bounds)) abort();
+        if (!json_push(ops,bounds) || !cJSON_AddStringToObject(bounds,"neutrino_tool","scene_room") ||
+            !cJSON_AddStringToObject(bounds,"name",name) ||
+            !json_store(bounds,"min",cJSON_Duplicate(at(layout,"min"),true)) ||
+            !json_store(bounds,"max",cJSON_Duplicate(at(layout,"max"),true))) goto memory;
         if (!physics_scene_edit(settings,bounds)) {
             format(error,"Invalid physical room bounds for %s.",name); goto invalid;
         }
@@ -594,26 +728,28 @@ Json *simulation_bootstrap_plan(const Json *story, int head, const Json *layouts
                 cJSON_Delete(materialized); cJSON_Delete(evidence);
                 format(error,"Invalid or conflicting physical initialization in %s (%s).",name,tool); goto invalid;
             }
-            if (evidence && !cJSON_AddItemToArray(ops,evidence)) abort();
-            if (!cJSON_AddItemToArray(ops,materialized ? materialized : cJSON_Duplicate(operation,true))) abort();
+            if (evidence && !json_push(ops,evidence)) { cJSON_Delete(materialized); goto memory; }
+            if (!json_push(ops,materialized ? materialized : cJSON_Duplicate(operation,true))) goto memory;
         }
     }
     if (restore) {
         Json *selection=cJSON_CreateObject();
-        set(selection,"neutrino_tool","scene_select"); set(selection,"name",active);
-        if (!cJSON_AddItemToArray(ops,selection)) abort();
+        if (!json_push(ops,selection) || !cJSON_AddStringToObject(selection,"neutrino_tool","scene_select") ||
+            !cJSON_AddStringToObject(selection,"name",active)) goto memory;
     }
     cJSON_Delete(state);
     return ops;
+memory:
+    append(error,"Could not allocate physical setup staging.");
 invalid:
     cJSON_Delete(state); cJSON_Delete(ops);
     return nullptr;
 }
 
-void simulation_bootstrap_append(Json *story, int head, const Json *operation)
+bool simulation_bootstrap_append(Json *story, int head, const Json *operation)
 {
-    log_stat(story,head,operation);
-    if (!strcmp(js(operation,"neutrino_tool"),parameter_event)) put(story,"simHasParameters",cJSON_CreateTrue());
+    return (strcmp(js(operation,"neutrino_tool"),parameter_event) ||
+        json_store(story,"simHasParameters",cJSON_CreateTrue())) && log_stat(story,head,operation);
 }
 
 bool simulation_can_rename(const Json *story, int head, const char *kind, const char *old,
@@ -675,18 +811,18 @@ bool simulation_can_rename(const Json *story, int head, const char *kind, const 
     return available;
 }
 
-void simulation_append_rename(Json *story, int head, const Json *rename)
+bool simulation_append_rename(Json *story, int head, const Json *rename)
 {
     const char *kind=js(rename,"kind");
     if (!at(story,"simLog") || (strcmp(kind,"room") && strcmp(kind,"character") &&
-        strcmp(kind,"npc") && strcmp(kind,"object"))) return;
+        strcmp(kind,"npc") && strcmp(kind,"object"))) return true;
     Json *operation=cJSON_CreateObject();
-    set(operation,"neutrino_tool",world_rename_stat);
-    set(operation,"kind",kind);
-    set(operation,"previousName",js(rename,"previousName"));
-    set(operation,"name",js(rename,"name"));
-    log_stat(story,head,operation);
+    if (cJSON_AddStringToObject(operation,"neutrino_tool",world_rename_stat) &&
+        cJSON_AddStringToObject(operation,"kind",kind) &&
+        cJSON_AddStringToObject(operation,"previousName",js(rename,"previousName")) &&
+        cJSON_AddStringToObject(operation,"name",js(rename,"name"))) return log_stat_owned(story,head,operation);
     cJSON_Delete(operation);
+    return false;
 }
 
 static void follow_layout(Json *story, int head, Json *state)
@@ -702,9 +838,9 @@ static void follow_layout(Json *story, int head, Json *state)
     const bool idle=cJSON_IsTrue(at(settings,"layoutIdle"));
     if ((layout && (idle || strcmp(js(layout,"name"),js(settings,"active3d")))) || (!layout && !idle)) {
         Json *operation=cJSON_CreateObject();
-        set(operation,"neutrino_tool",layout ? "scene_select" : layout_idle_event);
-        if (layout) set(operation,"name",js(layout,"name"));
-        if (apply_stat(state,operation)) log_stat(story,head,operation);
+        if (cJSON_AddStringToObject(operation,"neutrino_tool",layout ? "scene_select" : layout_idle_event) &&
+            (!layout || cJSON_AddStringToObject(operation,"name",js(layout,"name"))) && apply_stat(state,operation))
+            log_stat(story,head,operation);
         cJSON_Delete(operation);
     }
     release(&name);
@@ -1139,9 +1275,8 @@ static bool apply_tool(Json *story, int head, Json *state, const Json *op)
         return saved;
     }
     if (!apply_stat(state, op)) return false;
-    if (!strcmp(tool,parameter_event)) put(story,"simHasParameters",cJSON_CreateTrue());
-    log_stat(story, head, op);
-    return true;
+    return (strcmp(tool,parameter_event) || json_store(story,"simHasParameters",cJSON_CreateTrue())) &&
+        log_stat(story,head,op);
 }
 
 static bool structured_reply(const char *body)
@@ -1554,7 +1689,7 @@ static const Json *prepare_edit(const Json *op, const Json *story, int head, con
 {
     const char *tool = js(op, "neutrino_tool");
     if (!strcmp(tool, observation_event) || !strcmp(tool, flow_frame_event) || !strcmp(tool,parameter_event) ||
-        !strcmp(tool,world_rename_stat) || !strcmp(tool,layout_idle_event))
+        !strcmp(tool,world_rename_stat) || !strcmp(tool,layout_idle_event) || !strcmp(tool,regional_frame))
         return nullptr;
     if (!strcmp(tool, "scene_flow_step")) {
         if (cJSON_GetArraySize(op) != 2 || !cJSON_IsNumber(at(op, "seconds"))) return nullptr;
@@ -2086,17 +2221,30 @@ void simulation_commit(App *a, Preview *p, int id)
         simulation_follow_room(p->story,id);
         return;
     }
-    Json *state = simulation_state(p->story, p->parent), *tool;
-    cJSON_ArrayForEach(tool, p->tool_pending) apply_tool(p->story, id, state, tool);
+    Json *state=simulation_state(p->story,p->parent), *tool;
+    if (!state) { append(&a->trace,"\nSimulation update deferred · could not allocate state.\n"); return; }
+    double elapsed=0;
+    cJSON_ArrayForEach(tool,p->tool_pending)
+        if (apply_tool(p->story,id,state,tool) && !strcmp(js(tool,"neutrino_tool"),"advance"))
+            elapsed+=clock_value(tool,"minutes");
     follow_layout(p->story,id,state);
     const double step = clock_value(state,"step");
     if (step) {
         Json *tick = cJSON_CreateObject();
-        set(tick, "neutrino_tool", "advance");
-        put(tick,"minutes",cJSON_CreateNumber(step));
-        if (apply_stat(state, tick)) log_stat(p->story, id, tick);
+        if (cJSON_AddStringToObject(tick,"neutrino_tool","advance") &&
+            cJSON_AddNumberToObject(tick,"minutes",step) && apply_stat(state,tick)) {
+            if (log_stat_owned(p->story,id,tick)) elapsed+=step;
+            tick=nullptr;
+        }
         cJSON_Delete(tick);
     }
+    Text regional={0};
+    schedule_regions(p->story,id,state,elapsed,&regional);
+    if (regional.len) {
+        format(&a->trace,"\n%s",str(&regional));
+        append(&p->tool_results,str(&regional));
+    }
+    release(&regional);
     if (p->tool_results.len) set(story_pick(p->story, id), "simTools", str(&p->tool_results));
     checkpoint_commit(p->story, id, state);
     cJSON_Delete(state);
@@ -2138,9 +2286,9 @@ static Json *clock_command(const char *arg)
     }
     if (!tool) return nullptr;
     Json *op = cJSON_CreateObject();
-    set(op, "neutrino_tool", tool);
-    put(op,"minutes",cJSON_CreateNumber(minutes));
-    return op;
+    if (cJSON_AddStringToObject(op,"neutrino_tool",tool) && cJSON_AddNumberToObject(op,"minutes",minutes)) return op;
+    cJSON_Delete(op);
+    return nullptr;
 }
 
 static void player_action_order(App *a, const Json *plan, int head)
@@ -2150,9 +2298,18 @@ static void player_action_order(App *a, const Json *plan, int head)
     bool committed = sequence.tool_pending && sequence.tool_pending->child;
     if (committed) {
         Json *state = simulation_state(a->story, head), *op;
-        cJSON_ArrayForEach(op, sequence.tool_pending) apply_tool(a->story, head, state, op);
-        checkpoint_commit(a->story, head, state);
-        a->ws.dirty = true;
+        if (state) {
+            double elapsed=0;
+            cJSON_ArrayForEach(op,sequence.tool_pending)
+                if (apply_tool(a->story,head,state,op) && !strcmp(js(op,"neutrino_tool"),"advance"))
+                    elapsed+=clock_value(op,"minutes");
+            schedule_regions(a->story,head,state,elapsed,&sequence.tool_results);
+            checkpoint_commit(a->story,head,state);
+            a->ws.dirty=true;
+        } else {
+            committed=false;
+            append(&sequence.tool_results,"Simulation update deferred · could not allocate state.\n");
+        }
         cJSON_Delete(state);
     }
     app_info(a, "Ordered simulation results");
@@ -2232,6 +2389,7 @@ void simulation_command(App *a, const char *verb, const char *arg)
             append(&a->info, "/sim budget [KEY VALUE|reset] · view or edit resource ceilings\n");
             append(&a->info, "/sim workers [auto|1–16] · set physics scheduling for this process\n");
             append(&a->info, "/sim layout [follow|manual] · choose layout activation policy\n");
+            append(&a->info, "/sim regions [auto [SECONDS]|off] · schedule occupied room solvers on clock advances\n");
         }
         else {
             Json *state = simulation_state(a->story, head);
@@ -2248,6 +2406,30 @@ void simulation_command(App *a, const char *verb, const char *arg)
         return;
     }
     if (preview_busy(&a->preview)) { app_status(a, "Finish the narrator reply before changing scene state."); return; }
+    if (!stats && !clock && (!strcmp(arg,"regions") || !strncmp(arg,"regions ",8))) {
+        const char *mode=arg[7] ? arg+8 : "";
+        if (!*mode) {
+            const double seconds=regional_interval(a->story);
+            app_info(a,"Regional solvers");
+            if (seconds>0) format(&a->info,"Automatic · up to %.3g s of simulation per clock event.\n",seconds);
+            else append(&a->info,"Off\n");
+            append(&a->info,"/sim regions auto [SECONDS] · /sim regions off");
+        } else {
+            double seconds=1;
+            char extra;
+            if (!strcmp(mode,"off")) seconds=0;
+            else if (strcmp(mode,"auto") && (strncmp(mode,"auto ",5) ||
+                sscanf(mode+5,"%lf %c",&seconds,&extra)!=1 || !isfinite(seconds) || seconds<0.001 || seconds>10)) {
+                app_status(a,"Use /sim regions auto [0.001–10 seconds] or /sim regions off."); return;
+            }
+            if (!json_store(a->story,"simRegionalSeconds",cJSON_CreateNumber(seconds))) {
+                app_status(a,"Could not save the regional solver policy."); return;
+            }
+            a->ws.dirty=true;
+            app_status(a,seconds>0 ? "Automatic regional solvers enabled" : "Automatic regional solvers disabled");
+        }
+        return;
+    }
     if (!stats && !clock && (!strcmp(arg,"layout") || !strncmp(arg,"layout ",7))) {
         const char *mode=arg[6] ? arg+7 : "";
         if (!*mode) {
@@ -2364,6 +2546,7 @@ void simulation_command(App *a, const char *verb, const char *arg)
     }
     const char *tool = js(op, "neutrino_tool");
     Json *state = simulation_state(a->story, head);
+    if (!state) { cJSON_Delete(op); app_status(a,"Could not allocate simulation state. Previous state preserved."); return; }
     Text result = {0}, detail = {0};
     PlanBudget budget = plan_budget(a->story);
     if (!budget_action(&budget, op, state, &result)) {
@@ -2380,6 +2563,7 @@ void simulation_command(App *a, const char *verb, const char *arg)
         bool saved = edit && apply_tool(a->story, head, state, edit);
         parallel_trace_to(previous);
         if (saved) {
+            if (!strcmp(tool,"advance")) schedule_regions(a->story,head,state,clock_value(op,"minutes"),&detail);
             checkpoint_commit(a->story, head, state);
             a->ws.dirty = true;
             app_status(a, "Scene state saved");
@@ -2393,6 +2577,7 @@ void simulation_command(App *a, const char *verb, const char *arg)
         cJSON_Delete(owned);
     }
     if (detail.len) {
+        if (!result.len && !strcmp(tool,"advance")) { app_info(a,"Scene state saved"); append(&a->info,str(&detail)); }
         clear(&a->simulation_trace);
         format(&a->simulation_trace,"Story %s · parent #%d · %s\n%s\n%s",
                js(a->story,"title"),head,tool,str(&result),str(&detail));

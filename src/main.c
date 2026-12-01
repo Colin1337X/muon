@@ -1316,7 +1316,12 @@ static bool update_generation(App *a)
                 web_cite_inline(str(&p->research_data), &c->body, &a->trace);
             physics_prose_readouts(p->readings, p->reading_count, &c->body);
             if (!p->inline_research) web_cite_reply(str(&p->research_data), &c->body, &a->trace);
-            int id = story_push(&a->ws, p->story, p->parent, "assistant", str(&c->body));
+            const int id=story_try_push(&a->ws,p->story,p->parent,"assistant",str(&c->body));
+            if (!id) {
+                p->complete=true;
+                status(a,"Could not allocate the reply record. Try /narrate again.");
+                return true;
+            }
             simulation_commit(a, p, id);
             Json *reply = story_pick(p->story, id);
             if (c->thinking.len) set(reply, "reasoning", str(&c->thinking));
@@ -2305,7 +2310,8 @@ static void roleplay_action(App *a, const char *message, const char *addressed)
     const int parent = number(a->story,"head");
     Text actor = {0};
     world_active_character(a->story,parent,&actor);
-    const int id = story_push(&a->ws,a->story,parent,"user",message);
+    const int id=story_try_push(&a->ws,a->story,parent,"user",message);
+    if (!id) { release(&actor); status(a,"Could not allocate the player turn."); return; }
     Json *node = story_pick(a->story,id);
     if (actor.len) set(node,"speaker",str(&actor));
     if (addressed && *addressed) {

@@ -48,10 +48,11 @@ bool runoff_configure(Json *room, const PhysicsBox *bounds, const Json *args)
         if (at(spill, "film")) return false;
     Json *config = cJSON_CreateObject();
     const char *keys[] = {"min_xy", "max_xy", "cells", "conductivity_m2_s", "slope"};
-    for (size_t i = 0; i < sizeof keys/sizeof *keys; ++i)
-        if (at(args, keys[i])) put(config, keys[i], cJSON_Duplicate(at(args, keys[i]), true));
-    put(room, "runoff", config);
-    return true;
+    for (size_t i=0;config && i<sizeof keys/sizeof *keys;++i)
+        if (at(args,keys[i]) && !json_store(config,keys[i],cJSON_Duplicate(at(args,keys[i]),true))) {
+            cJSON_Delete(config); return false;
+        }
+    return json_store(room,"runoff",config);
 }
 
 bool runoff_open(Runoff *grid, const Json *room, const PhysicsBox *bounds)

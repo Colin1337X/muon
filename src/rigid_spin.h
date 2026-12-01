@@ -12,5 +12,5 @@ void spin_inertia(const RigidSpin *spin, double mass, const double vector[3], do
 void spin_step(RigidSpin *spin, double mass, double dt);
 PhysicsBox spin_bounds(const RigidSpin *spin, const double center[3]);
 bool spin_load(RigidSpin *spin, const PhysicsBox *box, const Json *rigid);
-void spin_save(const RigidSpin *spin, Json *rigid);
+bool spin_save(const RigidSpin *spin, Json *rigid);
 #endif

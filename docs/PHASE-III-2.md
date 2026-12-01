@@ -131,6 +131,20 @@ On restart, Neutrino checks the journal against the workspace identity and seque
 
 Use workspace export for a self-contained copy of the current draft and story. For a file-level backup, copy the workspace and its matching journal while the app is closed. Hosted synchronization keeps its existing snapshot protocol. An accepted run retains operation summaries, source files, and facts.
 
+## Regional solvers
+
+Use `/sim regions auto` for one second of simulation per positive story-clock advance, or `/sim regions auto SECONDS` to choose a horizon from 0.001 to 10 seconds. Use `/sim regions off` to disable it. The policy is stored with the story and starts off for existing workspaces. Both accepted replies with an automatic clock step and explicit `/time advance` use it.
+
+The scheduler steps occupied named layouts with configured CFD, movable rigid bodies, or saved spill state. Several controllable characters in one room share a single solve. NPCs alone leave their room paused. Each room keeps its own saved solver state and resumes from that state when a controllable character returns. The selected layout does not change. Solvers run in bounded sequence, with rigid geometry updated before CFD, and the first eligible room rotates between clock advances so tight budgets can serve different rooms.
+
+This horizon separates numerical time from story time. A five-minute clock advance with the default one-second horizon simulates one second per eligible room. Read the actual per-room interval and solver decisions in `/trace`. Acoustic and optical measurements remain event-driven. A failed solve or checkpoint leaves the previous room intact. Solver working buffers are released between rooms. Branch replay restores the recorded snapshots without running the solvers again.
+
+## Allocation recovery
+
+World event staging, branch reconstruction, final acceptance, draft checkpoints, and regional solver updates handle allocation failure at their transaction boundaries. A failed acceptance leaves the saved branch and its draft available. If a checkpoint cannot be allocated, draft generation pauses and keeps the previous checkpoint. Use `/bootstrap checkpoint` to retry with the current in-memory draft. A subsequent successful save includes all pending edits.
+
+The allocation tests inject failures in native code and verify recovery and preservation of previously valid data. The checks cover the world compiler and regional simulation paths. Other application components retain their own allocation behavior.
+
 ## Capability status
 
 | Area | Current state |
@@ -140,9 +154,9 @@ Use workspace export for a self-contained copy of the current draft and story. F
 | Index and validation | Branch-local ID, field, adjacency, alias, and word indices with paginated retrieval. Description edits and simple generated rooms, characters, NPCs and objects validate incrementally; richer patches and final acceptance use full validation. Indices rebuild from durable authoritative records after restart. |
 | Persistence and editing | Named checkpoints, append records for standalone edits and accepted batches, torn-record recovery, typed compaction, undo since compaction, validated rebase, locks, and scoped regeneration with preview. Draft locations can move across regions with stable references. Model-driven replacement supports independent draft entities. Task scheduling metadata and hosted synchronization still use snapshots. |
 | Sources | Bounded text, Markdown and JSON imports, local directory selection, resumable chunk extraction, exact quote and byte-offset validation, reviewed-fact hierarchy and knowledge plans, ranked authority for matching structured claims, advisory review of potential contradictions, and fact locks. |
-| World features | Hierarchy, traversal, controllable parties and NPCs, starting inventories, typed market and price records, world catalog and chronology, initialized bonds, and branch-aware expansion with an opt-in player or autopilot approach trigger. Inspect shows semantic and physical detail levels. Saved layouts can follow the active room, and sensory events can target multiple occupied rooms independently. Autopilot can transfer carried items between party members in the same room. Automatic numerical scheduling across regions remains open. |
+| World features | Hierarchy, traversal, controllable parties and NPCs, starting inventories, typed market and price records, world catalog and chronology, initialized bonds, and branch-aware expansion with an opt-in player or autopilot approach trigger. Inspect shows semantic and physical detail levels. Saved layouts can follow the active room. Occupied named layouts can automatically advance CFD, rigid dynamics, and runoff on clock advances. Sensory events can target multiple occupied rooms independently. Autopilot can transfer carried items between party members in the same room. |
 | Simulation and knowledge | Generated room bounds and box approximations for existing objects, validated room initialization, generated private, public, and narrator-only knowledge, per-character objectives, and explicit resolution of supported uncertainty markers. Automatic generation of richer geometry and solver settings and full solver lifecycle policies remain open. |
-| Resource handling | Index and WIR builder allocation failures return validation errors. Native fault tests cover full WIR compilation, atomic description edits, incremental batch staging, task-plan validation, source import, and preservation of the last durable workspace snapshot. Export and sync snapshot failures return an error. Application-wide allocator recovery remains open. |
+| Resource handling | Native fault tests cover WIR compilation, atomic description edits, incremental batch staging, world event validation and binding, task plans, source import, workspace snapshots, and regional solver checkpoints. Export and sync snapshot failures return an error. |
 
 ## Verification and reproduction
 

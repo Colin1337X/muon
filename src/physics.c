@@ -204,6 +204,49 @@ invalid:
     return nullptr;
 }
 
+Json *physics_region_workspace(const Json *settings, const Json *room)
+{
+    Json *view=cJSON_CreateObject();
+    if (!json_store(view,"room3d",cJSON_Duplicate(room,true))) goto invalid;
+    static const char *const shared[]={"gravity","materials3d"};
+    for (size_t i=0;i<sizeof shared/sizeof *shared;++i) {
+        Json *value=at(settings,shared[i]);
+        if (value && !cJSON_AddItemReferenceToObject(view,shared[i],value)) goto invalid;
+    }
+    return view;
+invalid:
+    cJSON_Delete(view);
+    return nullptr;
+}
+
+bool physics_region_restore(Json *settings, const Json *op)
+{
+    const char *name=js(op,"room");
+    Json *rooms=at(settings,"rooms3d"), *old=scene_object(rooms,name);
+    const Json *region=at(op,"region");
+    if (!old || !cJSON_IsObject(region) || strcmp(name,js(region,"name"))) return false;
+    Json *copy=cJSON_Duplicate(region,true);
+    if (copy && cJSON_ReplaceItemViaPointer(rooms,old,copy)) return true;
+    cJSON_Delete(copy);
+    return false;
+}
+
+bool physics_region_needed(const Json *room, bool flow)
+{
+    if (flow) {
+        Box bounds;
+        FlowConfig config;
+        return read_box(room,&bounds) && room_flow(at(room,"medium"),&bounds,&config) && config.cfd;
+    }
+    if (at(room,"spills")) return true;
+    const Json *object;
+    cJSON_ArrayForEach(object,at(room,"objects")) {
+        const Json *body=at(object,"rigid");
+        if (number(body,"axes")) return true;
+    }
+    return false;
+}
+
 static bool scene_name(const char *name)
 {
     if (!*name || strlen(name) > 64) return false;
@@ -273,23 +316,24 @@ static bool edit_scene(Json *settings, const Json *op)
             (mechanical && (!cJSON_IsObject(mechanical) ||
             !physics_scalar(mechanical, "fracture_j", 0.001, 1e9, &first)))) return false;
         Json *materials = at(settings, "materials3d");
-        if (!materials) put(settings, "materials3d", materials = cJSON_CreateObject());
-        Json *entry = cJSON_CreateObject();
-        if (acoustic) put(entry, "material", cJSON_Duplicate(acoustic, true));
-        if (optical) put(entry, "optical", cJSON_Duplicate(optical, true));
-        if (mechanical) {
-            Json *properties = cJSON_CreateObject();
-            put(properties, "fracture_j", cJSON_CreateNumber(first));
-            put(entry, "mechanical", properties);
+        if (!materials) {
+            materials=cJSON_CreateObject();
+            if (!json_store(settings,"materials3d",materials)) return false;
         }
-        put(materials, name, entry);
-        return true;
+        Json *entry = cJSON_CreateObject();
+        if (!entry || (acoustic && !json_store(entry,"material",cJSON_Duplicate(acoustic,true))) ||
+            (optical && !json_store(entry,"optical",cJSON_Duplicate(optical,true))) ||
+            (mechanical && !cJSON_AddNumberToObject(cJSON_AddObjectToObject(entry,"mechanical"),"fracture_j",first))) {
+            cJSON_Delete(entry);
+            return false;
+        }
+        return json_store(materials,name,entry);
     }
     if (!strcmp(tool,"scene_select")) {
         const char *name = js(op,"name");
         if (!cJSON_IsString(at(op,"name")) ||
             (*name ? !scene_object(at(settings,"rooms3d"),name) : !at(settings,"room3d"))) return false;
-        set(settings,"active3d",name);
+        if (!json_store(settings,"active3d",cJSON_CreateString(name))) return false;
         cJSON_DeleteItemFromObjectCaseSensitive(settings,"layoutIdle");
         return true;
     }
@@ -322,26 +366,25 @@ static bool edit_scene(Json *settings, const Json *op)
         if (at(room, "medium") && !room_flow(at(room, "medium"), &bounds, &config)) return false;
         if (!room) {
             room = cJSON_CreateObject();
+            if (!cJSON_AddArrayToObject(room,"objects") || (*name && !cJSON_AddStringToObject(room,"name",name))) {
+                cJSON_Delete(room); return false;
+            }
             if (*name) {
-                if (!layouts) put(settings,"rooms3d",layouts = cJSON_CreateArray());
-                set(room,"name",name);
-                cJSON_AddItemToArray(layouts,room);
-            } else put(settings,"room3d",room);
-            put(room, "objects", cJSON_CreateArray());
+                if (!layouts) layouts=cJSON_AddArrayToObject(settings,"rooms3d");
+                if (!json_push(layouts,room)) return false;
+            } else if (!json_store(settings,"room3d",room)) return false;
         }
-        if (*name) set(settings,"active3d",name);
+        if (*name && !json_store(settings,"active3d",cJSON_CreateString(name))) return false;
         cJSON_DeleteItemFromObjectCaseSensitive(settings,"layoutIdle");
-        put(room, "min", cJSON_Duplicate(at(op, "min"), true));
-        put(room, "max", cJSON_Duplicate(at(op, "max"), true));
-        return true;
+        return json_store(room,"min",cJSON_Duplicate(at(op,"min"),true)) &&
+            json_store(room,"max",cJSON_Duplicate(at(op,"max"),true));
     }
     if (!room || !read_box(room, &bounds)) return false;
     if (!strcmp(tool,"scene_surface")) {
         Json *surface = scene_object(objects,js(op,"name"));
         double coefficient;
         if (!surface || !physics_scalar(op,"coefficient",0,2,&coefficient)) return false;
-        put(surface,"friction",cJSON_CreateNumber(coefficient));
-        return true;
+        return json_store(surface,"friction",cJSON_CreateNumber(coefficient));
     }
     if (!strcmp(tool, "scene_flow_reset")) {
         cJSON_DeleteItemFromObjectCaseSensitive(room, "flowFrame");
@@ -356,10 +399,7 @@ static bool edit_scene(Json *settings, const Json *op)
             number(frame, "version") != (config.pressure_open ? 2 : 1) ||
             !cJSON_IsString(data) || strlen(data->valuestring) != flow_snapshot_bytes(&config) ||
             !physics_scalar(frame, "seconds", 0, 1e12, &elapsed)) return false;
-        Json *copy = cJSON_Duplicate(frame, true);
-        if (!copy) return false;
-        put(room, "flowFrame", copy);
-        return true;
+        return json_store(room,"flowFrame",cJSON_Duplicate(frame,true));
     }
     if (!strcmp(tool, "scene_sensor")) {
         const char *name = js(op, "name");
@@ -376,15 +416,13 @@ static bool edit_scene(Json *settings, const Json *op)
             !physics_optional(op, "min_power", 1e-30, 1e12, 1e-5, &vision)) return false;
         if (!sensor) {
             if (cJSON_GetArraySize(sensors) >= 16) return false;
-            if (!sensors) put(room, "sensors", sensors = cJSON_CreateArray());
+            if (!sensors) sensors=cJSON_AddArrayToObject(room,"sensors");
             sensor = cJSON_CreateObject();
-            set(sensor, "name", name);
-            cJSON_AddItemToArray(sensors, sensor);
+            if (!json_push(sensors,sensor) || !cJSON_AddStringToObject(sensor,"name",name)) return false;
         }
-        put(sensor, "listener", cJSON_CreateDoubleArray(position, 3));
-        put(sensor, "min_level_db", cJSON_CreateNumber(hearing));
-        put(sensor, "min_power", cJSON_CreateNumber(vision));
-        return true;
+        return json_store(sensor,"listener",cJSON_CreateDoubleArray(position,3)) &&
+            json_store(sensor,"min_level_db",cJSON_CreateNumber(hearing)) &&
+            json_store(sensor,"min_power",cJSON_CreateNumber(vision));
     }
     if (!strcmp(tool, "scene_runoff")) return runoff_configure(room, &bounds, op);
     if (!strcmp(tool, "scene_step"))
@@ -393,8 +431,7 @@ static bool edit_scene(Json *settings, const Json *op)
         const char *id = js(op, "material_id");
         if (!cJSON_IsString(at(op, "material_id")) ||
             (*id && !at(at(settings, "materials3d"), id))) return false;
-        set(room, "air", id);
-        return true;
+        return json_store(room,"air",cJSON_CreateString(id));
     }
     if (!strcmp(tool, "scene_medium")) {
         if (cJSON_IsTrue(at(op, "off"))) {
@@ -407,10 +444,12 @@ static bool edit_scene(Json *settings, const Json *op)
         const char *const keys[] = {"method","seconds","sigma_m","concentration","viscosity","diffusivity","vortex_m_s",
                                     "resolution","center","wind","sound_loss","light_loss","memory","backend","solid_geometry",
                                     "porous","raster","boundary","boundaries"};
-        for (size_t i = 0; i < sizeof keys / sizeof *keys; ++i)
-            if (at(op,keys[i])) put(medium,keys[i],cJSON_Duplicate(at(op,keys[i]),true));
-        put(room, "medium", medium);
-        return true;
+        for (size_t i=0;medium && i<sizeof keys/sizeof *keys;++i) {
+            if (at(op,keys[i]) && !json_store(medium,keys[i],cJSON_Duplicate(at(op,keys[i]),true))) {
+                cJSON_Delete(medium); return false;
+            }
+        }
+        return json_store(room,"medium",medium);
     }
     const char *name = js(op, "name");
     if (!scene_name(name)) return false;
@@ -449,28 +488,27 @@ static bool edit_scene(Json *settings, const Json *op)
     if (material && !acoustic_properties(material, &loss, &reflectivity)) return false;
     if (optical && !optical_properties(optical, &transmission, &optical_reflection, &optical_loss)) return false;
     Json *copy = cJSON_CreateObject();
-    set(copy, "name", name);
-    set(copy, "kind", kind);
-    put(copy, "min", cJSON_Duplicate(at(op, "min"), true));
-    put(copy, "max", cJSON_Duplicate(at(op, "max"), true));
-    if (*material_id) set(copy, "material_id", material_id);
+    if (!cJSON_AddStringToObject(copy,"name",name) || !cJSON_AddStringToObject(copy,"kind",kind) ||
+        !json_store(copy,"min",cJSON_Duplicate(at(op,"min"),true)) ||
+        !json_store(copy,"max",cJSON_Duplicate(at(op,"max"),true)) ||
+        (*material_id && !cJSON_AddStringToObject(copy,"material_id",material_id))) goto failed;
     if (material) {
-        Json *attributes = cJSON_CreateObject();
-        put(attributes, "loss_db_per_m", cJSON_CreateNumber(loss));
-        put(attributes, "reflectivity", cJSON_CreateNumber(reflectivity));
-        put(copy, "material", attributes);
+        Json *attributes=cJSON_AddObjectToObject(copy,"material");
+        if (!cJSON_AddNumberToObject(attributes,"loss_db_per_m",loss) ||
+            !cJSON_AddNumberToObject(attributes,"reflectivity",reflectivity)) goto failed;
     }
     if (optical) {
-        Json *attributes = cJSON_CreateObject();
-        put(attributes,"transmission",cJSON_CreateNumber(transmission));
-        put(attributes,"reflectivity",cJSON_CreateNumber(optical_reflection));
-        put(attributes,"loss_db_per_m",cJSON_CreateNumber(optical_loss));
-        put(copy,"optical",attributes);
+        Json *attributes=cJSON_AddObjectToObject(copy,"optical");
+        if (!cJSON_AddNumberToObject(attributes,"transmission",transmission) ||
+            !cJSON_AddNumberToObject(attributes,"reflectivity",optical_reflection) ||
+            !cJSON_AddNumberToObject(attributes,"loss_db_per_m",optical_loss)) goto failed;
     }
     if (object) {
-        if (cJSON_IsNumber(at(object,"friction"))) put(copy,"friction",cJSON_Duplicate(at(object,"friction"),false));
+        if (cJSON_IsNumber(at(object,"friction")) &&
+            !json_store(copy,"friction",cJSON_Duplicate(at(object,"friction"),false))) goto failed;
         if (at(object, "rigid")) {
             Json *rigid = cJSON_Duplicate(at(object, "rigid"), true);
+            if (!rigid) goto failed;
             Box previous;
             bool same_hull = read_box(object, &previous);
             for (int k = 0; same_hull && k < 3; ++k)
@@ -482,14 +520,17 @@ static bool edit_scene(Json *settings, const Json *op)
                 cJSON_DeleteItemFromObjectCaseSensitive(rigid, "rotation_rad");
                 cJSON_DeleteItemFromObjectCaseSensitive(rigid, "rotation_blocked");
             }
-            put(copy, "rigid", rigid);
+            if (!json_store(copy,"rigid",rigid)) goto failed;
         }
         if (!cJSON_ReplaceItemViaPointer(objects, object, copy)) {
             cJSON_Delete(copy);
             return false;
         }
-    } else cJSON_AddItemToArray(objects, copy);
+    } else return json_push(objects,copy);
     return true;
+failed:
+    cJSON_Delete(copy);
+    return false;
 }
 
 typedef struct {
@@ -524,7 +565,7 @@ static bool edit_field_geometry(Json *settings, const Json *op, Json *room)
     return true;
 }
 
-bool physics_scene_edit(Json *settings, const Json *op)
+bool physics_region_edit(Json *settings, const Json *op)
 {
     const char *tool = js(op, "neutrino_tool");
     Json *room = active_room(settings);
@@ -542,6 +583,24 @@ bool physics_scene_edit(Json *settings, const Json *op)
     if (!strcmp(tool, "scene_medium"))
         cJSON_DeleteItemFromObjectCaseSensitive(room, "flowFrame");
     return true;
+}
+
+bool physics_scene_edit(Json *settings, const Json *op)
+{
+    if (strcmp(js(op,"neutrino_tool"),"scene_step")) return physics_region_edit(settings,op);
+    const Json *old=active_room(settings);
+    if (!old) return false;
+    Json *view=physics_region_workspace(settings,old);
+    if (!view) return false;
+    bool valid=physics_region_edit(view,op);
+    if (valid) {
+        Json *next=cJSON_DetachItemFromObjectCaseSensitive(view,"room3d");
+        Json *rooms=at(settings,"rooms3d");
+        if (at(settings,"room3d")==old) valid=json_store(settings,"room3d",next);
+        else if (!cJSON_ReplaceItemViaPointer(rooms,(Json *)old,next)) { cJSON_Delete(next); valid=false; }
+    }
+    cJSON_Delete(view);
+    return valid;
 }
 
 static bool flow_step_config(const Json *room, const Json *op, Box *bounds, FlowConfig *config)
@@ -575,14 +634,19 @@ Json *physics_prepare_flow_step(const Json *settings, const Json *op, Text *out)
         flow_release(&field);
         return nullptr;
     }
-    Json *result = cJSON_CreateObject(), *saved = cJSON_CreateObject();
-    set(result, "neutrino_tool", flow_frame_event);
-    set(result, "layout", js(settings, "active3d"));
-    integer(saved, "version", config.pressure_open ? 2 : 1);
-    put(saved, "seconds", cJSON_CreateNumber(elapsed + config.seconds));
-    set(saved, "data", encoded);
+    Json *result=cJSON_CreateObject(), *saved=cJSON_AddObjectToObject(result,"frame");
+    const bool allocated=saved && cJSON_AddStringToObject(result,"neutrino_tool",flow_frame_event) &&
+        cJSON_AddStringToObject(result,"layout",js(settings,"active3d")) &&
+        cJSON_AddNumberToObject(saved,"version",config.pressure_open ? 2 : 1) &&
+        cJSON_AddNumberToObject(saved,"seconds",elapsed+config.seconds) &&
+        cJSON_AddStringToObject(saved,"data",encoded);
     free(encoded);
-    put(result, "frame", saved);
+    if (!allocated) {
+        cJSON_Delete(result);
+        flow_release(&field);
+        append(out,"Could not allocate the CFD checkpoint.");
+        return nullptr;
+    }
     format(out, "%s CFD field from %.9g to %.9g s · %s · %zu encoded bytes.",
            frame ? "Advanced saved" : "Initialized and advanced", elapsed, elapsed + config.seconds,
            field.method, flow_snapshot_bytes(&config));

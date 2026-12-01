@@ -44,6 +44,9 @@ const char *js(const Json *obj, const char *key);
 Json *at(const Json *obj, const char *key);
 int number(const Json *obj, const char *key);
 void put(Json *obj, const char *key, Json *value);
+/* Checked JSON mutations take ownership of value, even on failure. */
+bool json_store(Json *obj, const char *key, Json *value);
+bool json_push(Json *array, Json *value);
 void set(Json *obj, const char *key, const char *value);
 void integer(Json *obj, const char *key, int value);
 const char *env(const char *name, const char *fallback);
@@ -88,6 +91,7 @@ Json *story_add(Workspace *ws, const char *title, Json *card);
 Json *story_pick(const Json *story, int id);
 Json *story_find(const Workspace *ws, const char *id);
 int story_push(Workspace *ws, Json *story, int parent, const char *role, const char *content);
+int story_try_push(Workspace *ws, Json *story, int parent, const char *role, const char *content);
 bool story_lorebook(const Json *input);
 void story_expand_names(const Json *story, const char *source, Text *out);
 Json *story_path(const Json *story, int head);

@@ -345,13 +345,14 @@ static uint64_t fingerprint_bytes(uint64_t hash, const char *text)
     return hash;
 }
 
-static void fingerprint_value(uint64_t *hash, const Json *value)
+static bool fingerprint_value(uint64_t *hash, const Json *value)
 {
     char *encoded=value ? cJSON_PrintUnformatted(value) : nullptr;
-    if (value && !encoded) abort();
+    if (value && !encoded) return false;
     if (encoded) *hash=fingerprint_bytes(*hash,encoded);
     *hash *= UINT64_C(1099511628211);
     cJSON_free(encoded);
+    return true;
 }
 
 static void source_fingerprint(const Json *source, char fingerprint[17])
@@ -360,27 +361,28 @@ static void source_fingerprint(const Json *source, char fingerprint[17])
     snprintf(fingerprint,17,"%016" PRIx64,hash);
 }
 
-static void draft_fingerprint(const Json *story, char fingerprint[17])
+static bool draft_fingerprint(const Json *story, char fingerprint[17])
 {
     uint64_t hash=UINT64_C(14695981039346656037);
     const Json *world=at(story,"world"), *event;
-    fingerprint_value(&hash,at(story,"head"));
-    fingerprint_value(&hash,at(world,"rooms"));
-    fingerprint_value(&hash,at(world,"links"));
+    if (!fingerprint_value(&hash,at(story,"head")) || !fingerprint_value(&hash,at(world,"rooms")) ||
+        !fingerprint_value(&hash,at(world,"links"))) return false;
     cJSON_ArrayForEach(event,at(world,"events"))
-        if (strcmp(js(event,"type"),"character_switch")) fingerprint_value(&hash,event);
+        if (strcmp(js(event,"type"),"character_switch") && !fingerprint_value(&hash,event)) return false;
     fingerprint_value(&hash,nullptr);
-    cJSON_ArrayForEach(event,at(story,"simLog")) fingerprint_value(&hash,event);
+    cJSON_ArrayForEach(event,at(story,"simLog")) if (!fingerprint_value(&hash,event)) return false;
     fingerprint_value(&hash,nullptr);
-    cJSON_ArrayForEach(event,at(story,"characterKnowledge")) fingerprint_value(&hash,event);
+    cJSON_ArrayForEach(event,at(story,"characterKnowledge")) if (!fingerprint_value(&hash,event)) return false;
     snprintf(fingerprint,17,"%016" PRIx64,hash);
+    return true;
 }
 
 static void message(Json *messages, const char *role, const char *content)
 {
     Json *item = cJSON_CreateObject();
-    set(item,"role",role); set(item,"content",content);
-    cJSON_AddItemToArray(messages,item);
+    if (cJSON_AddStringToObject(item,"role",role) && cJSON_AddStringToObject(item,"content",content))
+        json_push(messages,item);
+    else cJSON_Delete(item);
 }
 
 static const Json *next_member(const App *a, const Json *party)
@@ -697,7 +699,7 @@ static bool draft_shape(const Json *draft)
 static Json *replay_wir(const Json *checkpoint, int count, Text *error)
 {
     Json *document=cJSON_Duplicate(at(checkpoint,"wirBase"),true);
-    if (!document) return nullptr;
+    if (!document) { append(error,"Could not allocate the draft journal replay."); return nullptr; }
     const Json *patch;
     cJSON_ArrayForEach(patch,at(checkpoint,"patches")) {
         if (count--<=0) break;
@@ -731,12 +733,17 @@ static void restore_draft(App *a)
         int valid=total;
         Json *document=base ? replay_wir(checkpoint,valid,&problem) :
             cJSON_Duplicate(wir,true);
-        p->draft=wir_compile(document,&problem);
-        while (!p->draft && base && valid>0) {
+        p->draft=document ? wir_compile(document,&problem) : nullptr;
+        while (!p->draft && base && valid>0 && !strstr(str(&problem),"allocat")) {
             cJSON_Delete(document);
             clear(&problem);
             document=replay_wir(checkpoint,--valid,&problem);
-            p->draft=wir_compile(document,&problem);
+            if (document) p->draft=wir_compile(document,&problem);
+        }
+        if (!p->draft || !cJSON_AddItemToObject(p->draft,"wir",document)) {
+            cJSON_Delete(document); cJSON_Delete(p->draft); p->draft=nullptr;
+            append(&p->draft_issue,"Could not restore the draft. Its saved checkpoint is intact.");
+            release(&problem); return;
         }
         if (p->draft && valid<total) {
             for (int i=total-1;i>=valid;--i) {
@@ -746,7 +753,9 @@ static void restore_draft(App *a)
                 if (task) {
                     const int completed=number(task,"completed");
                     const int removed=at(patch,"amount") ? number(patch,"amount") : cJSON_GetArraySize(at(patch,"edits"));
-                    if (removed>0) integer(task,"completed",completed>removed ? completed-removed : 0);
+                    Json *progress=at(task,"completed");
+                    if (removed>0 && cJSON_IsNumber(progress))
+                        cJSON_SetNumberValue(progress,completed>removed ? completed-removed : 0);
                 }
                 cJSON_DeleteItemFromArray(patches,i);
             }
@@ -754,11 +763,11 @@ static void restore_draft(App *a)
             append(&p->draft_issue,"Recovered the last valid draft. Some journal edits could not be replayed.");
         }
         release(&problem);
-        if (!p->draft) { cJSON_Delete(document); return; }
-        put(p->draft,"wir",document);
     } else {
         p->draft=draft ? cJSON_Duplicate(draft,true) : nullptr;
-        if (draft && !p->draft) abort();
+        if (draft && !p->draft) {
+            append(&p->draft_issue,"Could not allocate the draft. Its saved checkpoint is intact."); return;
+        }
     }
     append(&p->premise,premise);
     append(&p->references,references);
@@ -801,8 +810,7 @@ static void restore_draft(App *a)
         p->task_output_used=spent->valuedouble;
     memcpy(p->draft_origin,origin,sizeof p->draft_origin);
     char current[17];
-    draft_fingerprint(a->story,current);
-    p->draft_stale=strcmp(origin,current)!=0;
+    p->draft_stale=!draft_fingerprint(a->story,current) || strcmp(origin,current)!=0;
     p->draft_base=party_revision(a->story);
     p->draft_state=target_met(p) ? DRAFT_IDLE : DRAFT_PAUSED;
     if (a->ws.draft_log_recovered && !p->draft_issue.len)
@@ -828,127 +836,120 @@ static Json *flat_batch_delta(const Json *saved, const Json *draft)
             entry=entry->next;
         }
         Json *list=cJSON_AddArrayToObject(delta,key);
+        if (!list) { cJSON_Delete(delta); return nullptr; }
         for (;entry;entry=entry->next)
-            if (!cJSON_AddItemReferenceToArray(list,(Json *)entry)) abort();
+            if (!cJSON_AddItemReferenceToArray(list,(Json *)entry)) { cJSON_Delete(delta); return nullptr; }
     }
     return delta;
 }
 
-static void checkpoint_flat_draft(Json *checkpoint, const Json *draft, bool append_links)
-{
-    Json *saved=at(checkpoint,"draft");
-    if (!cJSON_IsObject(saved)) {
-        put(checkpoint,"draft",cJSON_Duplicate(draft,true));
-        return;
-    }
-    for (size_t i=0;i<(append_links ? 3u : 2u);++i) {
-        const char *key=draft_groups[i];
-        const Json *entries=at(draft,key);
-        Json *persisted=at(saved,key);
-        const int count=cJSON_GetArraySize(persisted);
-        if (!cJSON_IsArray(persisted) || count>cJSON_GetArraySize(entries)) {
-            put(saved,key,cJSON_Duplicate(entries,true));
-            continue;
-        }
-        const Json *entry=cJSON_GetArrayItem(entries,count);
-        for (;entry;entry=entry->next)
-            if (!cJSON_AddItemToArray(persisted,cJSON_Duplicate(entry,true))) abort();
-    }
-    /* Link normalization can remove an earlier edge on a rebase. */
-    if (!append_links) put(saved,"links",cJSON_Duplicate(at(draft,"links"),true));
-}
-
 static void checkpoint_edit(App *a, const Json *edit)
 {
-    const PhaseMenu *p=&a->phase;
-    Json *owner=a->story;
-    const char *key="bootstrapDraft";
-    if (*p->draft_name) {
-        owner=at(a->story,"bootstrapDrafts");
-        if (!owner && !*p->draft_origin) return;
-        if (!cJSON_IsObject(owner)) put(a->story,"bootstrapDrafts",owner=cJSON_CreateObject());
-        key=p->draft_name;
-    }
+    PhaseMenu *p=&a->phase;
+    const bool named=*p->draft_name!=0;
+    Json *owner=named ? at(a->story,"bootstrapDrafts") : a->story;
+    const char *key=named ? p->draft_name : "bootstrapDraft";
     if (!*p->draft_origin) {
-        if (!at(owner,key)) return;
-        cJSON_DeleteItemFromObjectCaseSensitive(owner,key);
-    } else {
-        Json *checkpoint=at(owner,key);
-        if (!cJSON_IsObject(checkpoint)) put(owner,key,checkpoint=cJSON_CreateObject());
-        const int previous_batches=number(checkpoint,"batches");
-        integer(checkpoint,"version",2);
-        set(checkpoint,"origin",p->draft_origin);
-        set(checkpoint,"premise",str(&p->premise));
-        set(checkpoint,"references",str(&p->references));
-        set(checkpoint,"direction",str(&p->draft_direction));
-        integer(checkpoint,"roomTarget",p->room_count);
-        integer(checkpoint,"characterTarget",p->party_size);
-        integer(checkpoint,"batches",p->draft_batches<=INT_MAX ? (int)p->draft_batches : INT_MAX);
-        integer(checkpoint,"batchSize",p->draft_batch_size);
-        integer(checkpoint,"taskWorkers",p->task_workers);
-        integer(checkpoint,"taskRequests",p->task_requests);
-        integer(checkpoint,"taskBudget",p->task_budget);
-        integer(checkpoint,"taskBatch",p->task_batch);
-        integer(checkpoint,"taskTokenBudget",p->task_token_budget);
-        put(checkpoint,"taskReportedTokens",cJSON_CreateNumber(p->task_reported_tokens));
-        integer(checkpoint,"taskOutputBudget",p->task_output_budget);
-        put(checkpoint,"taskOutputUsed",cJSON_CreateNumber(p->task_output_used));
-        integer(checkpoint,"taskInputBudget",p->task_input_budget);
-        put(checkpoint,"taskInputUsed",cJSON_CreateNumber(p->task_input_used));
-        integer(checkpoint,"taskTimeBudget",p->task_time_budget);
-        integer(checkpoint,"taskContextBudget",p->task_context_budget);
-        integer(checkpoint,"taskRepairs",p->task_repairs);
-        integer(checkpoint,"taskModules",(int)p->task_modules);
-        put(checkpoint,"taskTimeUsedMs",cJSON_CreateNumber((double)task_elapsed(p)));
-        if (p->draft_tasks) put(checkpoint,"tasks",cJSON_Duplicate(p->draft_tasks,true));
-        else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"tasks");
-        if (p->approach_review) put(checkpoint,"approachReview",cJSON_CreateTrue());
-        else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"approachReview");
-        const Json *wir=at(p->draft,"wir");
-        bool appended=false;
-        const bool standalone=a->ws.path && a->ws.lock && !a->session.linked && !a->session.serving;
-        Json *delta=nullptr;
-        if (p->draft && standalone && !*a->ws.draft_epoch) {
-            Text epoch={0};
-            if (credential_token(&epoch) && epoch.len==sizeof a->ws.draft_epoch-1)
-                memcpy(a->ws.draft_epoch,epoch.data,sizeof a->ws.draft_epoch);
-            release(&epoch);
+        if (at(owner,key)) {
+            cJSON_DeleteItemFromObjectCaseSensitive(owner,key);
             a->ws.dirty=true;
         }
-        if (wir) {
-            Json *patches=at(checkpoint,"patches");
-            if (!at(checkpoint,"wirBase") || (edit && cJSON_GetArraySize(patches)>=WORKSPACE_DRAFT_PATCH_LIMIT)) {
-                put(checkpoint,"wirBase",cJSON_Duplicate(wir,true));
-                cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"patches");
-                cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"draft");
-            } else if (edit) {
-                if (!patches) patches=cJSON_AddArrayToObject(checkpoint,"patches");
-                if (!cJSON_AddItemToArray(patches,cJSON_Duplicate(edit,true))) abort();
-                appended=true;
-            }
-        } else if (p->draft) {
-            if (standalone && !a->ws.dirty && previous_batches>0 &&
-                p->draft_batches==(size_t)previous_batches+1)
-                delta=flat_batch_delta(at(checkpoint,"draft"),p->draft);
-            checkpoint_flat_draft(checkpoint,p->draft,delta!=nullptr);
-        }
-        else {
-            cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"draft");
-            cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"wirBase");
-            cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"patches");
-        }
-        Json *history=at(checkpoint,"journal");
-        if ((appended || delta) && cJSON_IsArray(history) && p->draft_journal && p->draft_journal->child &&
-            cJSON_GetArraySize(history)==cJSON_GetArraySize(p->draft_journal)-1) {
-            if (!cJSON_AddItemToArray(history,cJSON_Duplicate(p->draft_journal->child->prev,true))) abort();
-        } else if (p->draft_journal) put(checkpoint,"journal",cJSON_Duplicate(p->draft_journal,true));
-        else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"journal");
-        const bool logged=(appended || delta) && standalone &&
-            workspace_append_draft(&a->ws,a->story,p->draft_name,checkpoint,delta ? delta : edit,delta!=nullptr);
-        cJSON_Delete(delta);
-        if (logged) return;
+        p->draft_checkpoint_retry=false;
+        return;
     }
-    a->ws.dirty=true;
+    Json *previous=at(owner,key), *delta=nullptr, *flat_additions=nullptr, *wrapper=cJSON_CreateObject();
+    Json *checkpoint=cJSON_AddObjectToObject(wrapper,key);
+    const struct { const char *name; double value; } fields[]={
+        {"version",2}, {"roomTarget",p->room_count}, {"characterTarget",p->party_size},
+        {"batches",p->draft_batches<=INT_MAX ? (int)p->draft_batches : INT_MAX},
+        {"batchSize",p->draft_batch_size}, {"taskWorkers",p->task_workers}, {"taskRequests",p->task_requests},
+        {"taskBudget",p->task_budget}, {"taskBatch",p->task_batch}, {"taskTokenBudget",p->task_token_budget},
+        {"taskReportedTokens",p->task_reported_tokens}, {"taskOutputBudget",p->task_output_budget},
+        {"taskOutputUsed",p->task_output_used}, {"taskInputBudget",p->task_input_budget},
+        {"taskInputUsed",p->task_input_used}, {"taskTimeBudget",p->task_time_budget},
+        {"taskContextBudget",p->task_context_budget}, {"taskRepairs",p->task_repairs},
+        {"taskModules",p->task_modules}, {"taskTimeUsedMs",(double)task_elapsed(p)}
+    };
+    if (!checkpoint || !cJSON_AddStringToObject(checkpoint,"origin",p->draft_origin) ||
+        !cJSON_AddStringToObject(checkpoint,"premise",str(&p->premise)) ||
+        !cJSON_AddStringToObject(checkpoint,"references",str(&p->references)) ||
+        !cJSON_AddStringToObject(checkpoint,"direction",str(&p->draft_direction))) goto failed;
+    for (size_t i=0;i<sizeof fields/sizeof *fields;++i)
+        if (!cJSON_AddNumberToObject(checkpoint,fields[i].name,fields[i].value)) goto failed;
+    if ((p->draft_tasks && !json_store(checkpoint,"tasks",cJSON_Duplicate(p->draft_tasks,true))) ||
+        (p->draft_journal && !json_store(checkpoint,"journal",cJSON_Duplicate(p->draft_journal,true))) ||
+        (p->approach_review && !cJSON_AddTrueToObject(checkpoint,"approachReview"))) goto failed;
+
+    const bool standalone=a->ws.path && a->ws.lock && !a->session.linked && !a->session.serving;
+    const Json *wir=at(p->draft,"wir"), *patches=at(previous,"patches");
+    const bool reuse_base=wir && at(previous,"wirBase") && !p->draft_checkpoint_retry &&
+        (!edit || cJSON_GetArraySize(patches)<WORKSPACE_DRAFT_PATCH_LIMIT);
+    if (reuse_base) {
+        if (patches && !json_store(checkpoint,"patches",cJSON_Duplicate(patches,true))) goto failed;
+        if (edit) {
+            Json *entries=at(checkpoint,"patches");
+            if (!entries) entries=cJSON_AddArrayToObject(checkpoint,"patches");
+            if (!json_push(entries,cJSON_Duplicate(edit,true))) goto failed;
+        }
+    } else if (wir) {
+        if (!json_store(checkpoint,"wirBase",cJSON_Duplicate(wir,true))) goto failed;
+    } else if (p->draft) {
+        delta=flat_batch_delta(at(previous,"draft"),p->draft);
+        if (delta) {
+            flat_additions=cJSON_Duplicate(delta,true);
+            if (!flat_additions) goto failed;
+        } else if (!json_store(checkpoint,"draft",cJSON_Duplicate(p->draft,true))) goto failed;
+    }
+
+    const int previous_batches=number(previous,"batches");
+    const bool log_flat=delta && !p->draft_checkpoint_retry && previous_batches>0 &&
+        p->draft_batches==(size_t)previous_batches+1;
+    if (!cJSON_IsObject(owner)) {
+        if (!named) goto failed;
+        owner=wrapper;
+        wrapper=nullptr;
+        if (!json_store(a->story,"bootstrapDrafts",owner)) goto failed;
+    } else {
+        checkpoint=cJSON_DetachItemFromObjectCaseSensitive(wrapper,key);
+        if (previous) {
+            /* Transfer the immutable base only after every allocation has succeeded. */
+            if (reuse_base) cJSON_AddItemToObjectCS(checkpoint,"wirBase",
+                cJSON_DetachItemFromObjectCaseSensitive(previous,"wirBase"));
+            if (flat_additions) {
+                Json *flat=cJSON_DetachItemFromObjectCaseSensitive(previous,"draft");
+                for (size_t i=0;i<sizeof draft_groups/sizeof *draft_groups;++i) {
+                    Json *incoming=at(flat_additions,draft_groups[i]), *target=at(flat,draft_groups[i]), *entry;
+                    while ((entry=cJSON_DetachItemViaPointer(incoming,incoming->child)))
+                        cJSON_AddItemToArray(target,entry);
+                }
+                cJSON_AddItemToObjectCS(checkpoint,"draft",flat);
+            }
+            cJSON_ReplaceItemViaPointer(owner,previous,checkpoint);
+        } else if (!json_store(owner,key,checkpoint)) goto failed;
+    }
+    cJSON_Delete(wrapper);
+    p->draft_checkpoint_retry=false;
+    if (p->draft && standalone && !*a->ws.draft_epoch) {
+        Text epoch={0};
+        if (credential_token(&epoch) && epoch.len==sizeof a->ws.draft_epoch-1)
+            memcpy(a->ws.draft_epoch,epoch.data,sizeof a->ws.draft_epoch);
+        release(&epoch);
+        a->ws.dirty=true;
+    }
+    const bool logged=((edit && reuse_base) || log_flat) && standalone &&
+        workspace_append_draft(&a->ws,a->story,p->draft_name,checkpoint,log_flat ? delta : edit,log_flat);
+    cJSON_Delete(delta);
+    cJSON_Delete(flat_additions);
+    if (!logged) a->ws.dirty=true;
+    return;
+failed:
+    cJSON_Delete(delta);
+    cJSON_Delete(flat_additions);
+    cJSON_Delete(wrapper);
+    p->draft_checkpoint_retry=true;
+    p->task_run=false;
+    if (p->draft_state==DRAFT_FILLING) p->draft_state=DRAFT_PAUSED;
+    app_status(a,"Draft checkpoint allocation failed. The previous checkpoint is intact. Use /bootstrap checkpoint to retry.");
 }
 
 static void checkpoint_draft(App *a)
@@ -963,10 +964,14 @@ static Json *merge_drafts(const Json *previous, const Json *batch)
         const char *group=draft_groups[i];
         Json *list=cJSON_AddArrayToObject(combined,group);
         Json *entry;
-        cJSON_ArrayForEach(entry,at(previous,group)) if (!cJSON_AddItemReferenceToArray(list,entry)) abort();
-        cJSON_ArrayForEach(entry,at(batch,group)) if (!cJSON_AddItemReferenceToArray(list,entry)) abort();
+        if (!list) goto failed;
+        cJSON_ArrayForEach(entry,at(previous,group)) if (!cJSON_AddItemReferenceToArray(list,entry)) goto failed;
+        cJSON_ArrayForEach(entry,at(batch,group)) if (!cJSON_AddItemReferenceToArray(list,entry)) goto failed;
     }
     return combined;
+failed:
+    cJSON_Delete(combined);
+    return nullptr;
 }
 
 static void keep_draft(PhaseMenu *p, Json *batch)
@@ -974,26 +979,27 @@ static void keep_draft(PhaseMenu *p, Json *batch)
     if (!p->draft) { p->draft=batch; return; }
     for (size_t i=0;i<sizeof draft_groups/sizeof *draft_groups;++i) {
         Json *incoming=at(batch,draft_groups[i]), *destination=at(p->draft,draft_groups[i]);
-        while (incoming->child) {
+        while (incoming && incoming->child) {
             Json *entry=cJSON_DetachItemViaPointer(incoming,incoming->child);
-            if (!cJSON_AddItemToArray(destination,entry)) abort();
+            cJSON_AddItemToArray(destination,entry);
         }
     }
     cJSON_Delete(batch);
 }
 
-static void keep_unique_links(Json *draft, const Json *staged)
+static bool keep_unique_links(Json *draft, const Json *staged)
 {
     Json *links=cJSON_CreateArray();
-    if (!links) abort();
+    if (!links) return false;
     const Json *event;
     cJSON_ArrayForEach(event,staged) if (!strcmp(js(event,"type"),"link")) {
         Json *link=cJSON_CreateObject();
-        set(link,"from",js(event,"name"));
-        set(link,"to",js(event,"room"));
-        if (!cJSON_AddItemToArray(links,link)) abort();
+        if (!json_push(links,link) || !cJSON_AddStringToObject(link,"from",js(event,"name")) ||
+            !cJSON_AddStringToObject(link,"to",js(event,"room"))) {
+            cJSON_Delete(links); return false;
+        }
     }
-    put(draft,"links",links);
+    return json_store(draft,"links",links);
 }
 
 static void draft_hint(Text *details, const Json *draft, const char *group, const char *direction)
@@ -1102,6 +1108,7 @@ static void generate_draft(App *a, const char *direction)
 
 static void reset_draft(PhaseMenu *p)
 {
+    p->draft_checkpoint_retry=false;
     invalidate_draft_catalog(p);
     cJSON_Delete(p->draft); p->draft=nullptr;
     cJSON_Delete(p->draft_journal); p->draft_journal=nullptr;
@@ -1144,11 +1151,12 @@ static void journal_draft(PhaseMenu *p, const char *operation)
 {
     if (!p->draft_journal) p->draft_journal=cJSON_CreateArray();
     Json *entry=cJSON_CreateObject();
-    set(entry,"operation",operation);
-    integer(entry,"rooms",draft_count(p->draft,"rooms"));
-    integer(entry,"characters",draft_count(p->draft,"characters"));
-    integer(entry,"links",draft_count(p->draft,"links"));
-    if (!cJSON_AddItemToArray(p->draft_journal,entry)) abort();
+    if (!cJSON_AddStringToObject(entry,"operation",operation) ||
+        !cJSON_AddNumberToObject(entry,"rooms",draft_count(p->draft,"rooms")) ||
+        !cJSON_AddNumberToObject(entry,"characters",draft_count(p->draft,"characters")) ||
+        !cJSON_AddNumberToObject(entry,"links",draft_count(p->draft,"links"))) cJSON_Delete(entry);
+    else if (json_push(p->draft_journal,entry)) return;
+    p->draft_checkpoint_retry=true;
 }
 
 static bool install_wir(App *a, Json *input, const char *operation, const Json *edit)
@@ -1162,21 +1170,25 @@ static bool install_wir(App *a, Json *input, const char *operation, const Json *
         cJSON_Delete(draft); draft=nullptr;
     }
     Json *events=draft ? world_bootstrap_events(a->story,number(a->story,"head"),draft,&error) : nullptr;
-    const bool ready=events && (events->child || draft_count(draft,"externals"));
+    char origin[17];
+    bool ready=events && (events->child || draft_count(draft,"externals"));
+    if (ready && (!draft_fingerprint(a->story,origin) || !cJSON_AddItemToObject(draft,"wir",input))) {
+        ready=false;
+        append(&error,"Could not allocate the world draft. The previous draft is intact.");
+    }
     if (ready) {
         invalidate_draft_catalog(p);
         if (operation) cJSON_Delete(p->draft);
         else reset_draft(p);
         p->draft=draft; draft=nullptr;
         p->draft_validated=true;
-        put(p->draft,"wir",input);
         if (!p->premise.len) append(&p->premise,"Structured WIR document");
         p->draft_base=party_revision(a->story);
-        draft_fingerprint(a->story,p->draft_origin);
+        memcpy(p->draft_origin,origin,sizeof origin);
         if (!operation) p->draft_batches=1;
         journal_draft(p,operation ? operation : "load WIR");
         checkpoint_edit(a,edit);
-        app_status(a,"Review the world draft before accepting it.");
+        if (!p->draft_checkpoint_retry) app_status(a,"Review the world draft before accepting it.");
     } else app_status(a,error.len ? str(&error) : "No world operations in the WIR document.");
     cJSON_Delete(events); cJSON_Delete(draft); release(&error);
     return ready;
@@ -1195,7 +1207,7 @@ static bool apply_draft_edit(App *a, const Json *operation, const char *label)
             invalidate_draft_catalog(p);
             journal_draft(p,label);
             checkpoint_edit(a,operation);
-            app_status(a,"Review the world draft before accepting it.");
+            if (!p->draft_checkpoint_retry) app_status(a,"Review the world draft before accepting it.");
         } else app_status(a,str(&error));
         release(&error);
         return ok;
@@ -2009,10 +2021,13 @@ static void configure_generation_task(App *a, const char *command)
         for (const char *data=js(source,"text"); *data; data+=wir_source_chunk(data)) ++count;
         if (!p->draft_tasks) p->draft_tasks=cJSON_CreateArray();
         Json *entry=cJSON_CreateObject();
-        set(entry,"parent",js(source,"ref")); set(entry,"type","source-facts");
-        set(entry,"fingerprint",fingerprint);
-        integer(entry,"count",count);
-        if (!cJSON_AddItemToArray(p->draft_tasks,entry)) abort();
+        if (!cJSON_AddStringToObject(entry,"parent",js(source,"ref")) ||
+            !cJSON_AddStringToObject(entry,"type","source-facts") ||
+            !cJSON_AddStringToObject(entry,"fingerprint",fingerprint) ||
+            !cJSON_AddNumberToObject(entry,"count",count)) {
+            cJSON_Delete(entry); app_status(a,"Could not allocate the extraction task."); return;
+        }
+        if (!json_push(p->draft_tasks,entry)) { app_status(a,"Could not allocate the extraction task list."); return; }
         app_status(a,"Source extraction task added.");
     } else if (!strncmp(command,"duration ",9) || !strncmp(command,"context ",8) || !strncmp(command,"repairs ",8)) {
         const bool duration=command[0]=='d', repair=command[0]=='r';
@@ -2076,9 +2091,11 @@ static void configure_generation_task(App *a, const char *command)
         }
         if (!p->draft_tasks) p->draft_tasks=cJSON_CreateArray();
         Json *entry=cJSON_CreateObject();
-        set(entry,"parent",parent); set(entry,"type",type);
-        integer(entry,"count",n); integer(entry,"after",after);
-        if (!cJSON_AddItemToArray(p->draft_tasks,entry)) abort();
+        if (!cJSON_AddStringToObject(entry,"parent",parent) || !cJSON_AddStringToObject(entry,"type",type) ||
+            !cJSON_AddNumberToObject(entry,"count",n) || !cJSON_AddNumberToObject(entry,"after",after)) {
+            cJSON_Delete(entry); app_status(a,"Could not allocate the generation task."); return;
+        }
+        if (!json_push(p->draft_tasks,entry)) { app_status(a,"Could not allocate the generation task list."); return; }
         app_status(a,"Generation task added.");
     } else {
         app_status(a,"Use task add, extract, run, pause, cancel, workers, batch or budget."); return;
@@ -2105,12 +2122,16 @@ static void expand_accepted_location(App *a, const char *argument)
     }
     Json *input=cJSON_CreateObject(), *entities=cJSON_AddArrayToObject(input,"entities");
     Json *parent=cJSON_CreateObject();
-    integer(input,"version",1);
-    set(parent,"ref",js(scope,"ref")); set(parent,"type",js(scope,"type"));
-    set(parent,"name",js(scope,"name")); set(parent,"description",js(scope,"description"));
-    if (at(scope,"provenance")) put(parent,"provenance",cJSON_Duplicate(at(scope,"provenance"),true));
-    put(parent,"external",cJSON_CreateTrue());
-    if (!cJSON_AddItemToArray(entities,parent)) abort();
+    if (!json_push(entities,parent) || !cJSON_AddNumberToObject(input,"version",1) ||
+        !cJSON_AddStringToObject(parent,"ref",js(scope,"ref")) ||
+        !cJSON_AddStringToObject(parent,"type",js(scope,"type")) ||
+        !cJSON_AddStringToObject(parent,"name",js(scope,"name")) ||
+        !cJSON_AddStringToObject(parent,"description",js(scope,"description")) ||
+        (at(scope,"provenance") && !json_store(parent,"provenance",cJSON_Duplicate(at(scope,"provenance"),true))) ||
+        !cJSON_AddTrueToObject(parent,"external")) {
+        cJSON_Delete(input); cJSON_Delete(accepted);
+        app_status(a,"Could not allocate the expansion outline."); return;
+    }
     if (install_wir(a,input,nullptr,nullptr)) {
         char command[128];
         snprintf(command,sizeof command,"add %s %s %s",js(scope,"ref"),type,count);
@@ -2195,6 +2216,10 @@ static bool open_draft(App *a, const char *name, bool create)
     if ((create && existing) || (!create && !is_default && !existing)) {
         app_status(a,create ? "That draft name already exists." : "No saved draft with that name."); return false;
     }
+    char origin[17];
+    if (create && !draft_fingerprint(a->story,origin)) {
+        app_status(a,"Could not allocate the draft branch fingerprint."); return false;
+    }
     reset_draft(p);
     reset_task_settings(p);
     clear(&p->premise); clear(&p->references);
@@ -2203,10 +2228,11 @@ static bool open_draft(App *a, const char *name, bool create)
     if (create) {
         append(&p->premise,name);
         p->draft_base=party_revision(a->story);
-        draft_fingerprint(a->story,p->draft_origin);
+        memcpy(p->draft_origin,origin,sizeof origin);
         checkpoint_draft(a);
     } else restore_draft(a);
-    app_status(a,create ? "Named draft created." : p->draft_issue.len ? str(&p->draft_issue) : "Draft opened.");
+    if (!p->draft_checkpoint_retry)
+        app_status(a,create ? "Named draft created." : p->draft_issue.len ? str(&p->draft_issue) : "Draft opened.");
     return true;
 }
 
@@ -2377,10 +2403,13 @@ static void construction_preset_command(App *a, const char *argument)
 
 static bool store_accepted_story(App *a, Json *story, bool was_dirty)
 {
-    if (story==a->story) return true;
     Json *original=a->story->child;
     a->story->child=story->child;
     story->child=original;
+    if (!a->ws.path || a->session.linked) {
+        cJSON_Delete(story);
+        return true;
+    }
     Json *old_revision=nullptr;
     if (a->session.serving) {
         old_revision=cJSON_DetachItemFromObjectCaseSensitive(a->ws.root,"neutrinoSyncRevision");
@@ -2405,27 +2434,28 @@ static bool store_accepted_story(App *a, Json *story, bool was_dirty)
 static bool accept_world(App *a, Json *staged, int head)
 {
     PhaseMenu *p=&a->phase;
-    const bool durable=a->ws.path && !a->session.linked;
-    Json *story=durable ? cJSON_Duplicate(a->story,true) : a->story;
+    Json *story=cJSON_Duplicate(a->story,true);
     if (!story) { app_status(a,"Could not allocate the world acceptance transaction."); return false; }
     const bool was_dirty=a->ws.dirty;
-    const int anchor=story_push(&a->ws,story,head,"assistant","The configured world is ready.");
-    world_append_events(story,anchor,staged);
-    simulation_follow_room(story,anchor);
+    const int anchor=story_try_push(&a->ws,story,head,"assistant","The configured world is ready.");
+    if (!anchor || !world_append_events(story,anchor,staged)) goto memory;
     Json *runs=at(story,"bootstrapRuns");
-    if (!cJSON_IsArray(runs)) put(story,"bootstrapRuns",runs=cJSON_CreateArray());
+    if (!cJSON_IsArray(runs)) {
+        runs=cJSON_CreateArray();
+        if (!json_store(story,"bootstrapRuns",runs)) goto memory;
+    }
     Json *record=cJSON_CreateObject();
-    integer(record,"anchor",anchor);
-    set(record,"premise",str(&p->premise));
-    set(record,"sourceNotes",str(&p->references));
-    integer(record,"rooms",cJSON_GetArraySize(at(p->draft,"rooms")));
-    integer(record,"characters",cJSON_GetArraySize(at(p->draft,"characters")));
-    if (p->draft_journal) put(record,"journal",cJSON_Duplicate(p->draft_journal,true));
+    if (!json_push(runs,record) || !cJSON_AddNumberToObject(record,"anchor",anchor) ||
+        !cJSON_AddStringToObject(record,"premise",str(&p->premise)) ||
+        !cJSON_AddStringToObject(record,"sourceNotes",str(&p->references)) ||
+        !cJSON_AddNumberToObject(record,"rooms",cJSON_GetArraySize(at(p->draft,"rooms"))) ||
+        !cJSON_AddNumberToObject(record,"characters",cJSON_GetArraySize(at(p->draft,"characters"))) ||
+        (p->draft_journal && !json_store(record,"journal",cJSON_Duplicate(p->draft_journal,true)))) goto memory;
     const Json *document=at(p->draft,"wir");
     const Json *sources=at(document,"sources"), *facts=at(document,"facts");
-    if (sources) put(record,"sources",cJSON_Duplicate(sources,true));
-    if (facts) put(record,"facts",cJSON_Duplicate(facts,true));
-    if (!cJSON_AddItemToArray(runs,record)) abort();
+    if ((sources && !json_store(record,"sources",cJSON_Duplicate(sources,true))) ||
+        (facts && !json_store(record,"facts",cJSON_Duplicate(facts,true)))) goto memory;
+    simulation_follow_room(story,anchor);
     if (*p->draft_name) cJSON_DeleteItemFromObjectCaseSensitive(at(story,"bootstrapDrafts"),p->draft_name);
     else cJSON_DeleteItemFromObjectCaseSensitive(story,"bootstrapDraft");
     if (!store_accepted_story(a,story,was_dirty)) {
@@ -2436,6 +2466,11 @@ static bool accept_world(App *a, Json *staged, int head)
     reset_draft(p);
     app_status(a,a->session.linked ? "World draft accepted locally. Host sync is pending." : "World draft accepted.");
     return true;
+memory:
+    a->ws.dirty=was_dirty;
+    cJSON_Delete(story);
+    app_status(a,"World acceptance allocation failed. The draft and branch are intact.");
+    return false;
 }
 
 static void rename_accepted_entity(App *a, const char *args)
@@ -2452,20 +2487,25 @@ static void rename_accepted_entity(App *a, const char *args)
     }
     release(&error);
     Json *events=cJSON_CreateArray();
-    const bool durable=a->ws.path && !a->session.linked;
-    Json *story=durable ? cJSON_Duplicate(a->story,true) : a->story;
+    Json *story=cJSON_Duplicate(a->story,true);
     if (!events || !story || !cJSON_AddItemToArray(events,event)) {
         cJSON_Delete(event); cJSON_Delete(events);
-        if (durable) cJSON_Delete(story);
+        cJSON_Delete(story);
         app_status(a,"Could not allocate the world rename transaction.");
         return;
     }
     Text notice={0};
     format(&notice,"World entry renamed from %s to %s.",js(event,"previousName"),args);
     const bool was_dirty=a->ws.dirty;
-    const int anchor=story_push(&a->ws,story,head,"assistant",str(&notice));
-    world_append_events(story,anchor,events);
+    const int anchor=story_try_push(&a->ws,story,head,"assistant",str(&notice));
+    const bool ready=anchor && world_append_events(story,anchor,events);
     cJSON_Delete(events); release(&notice);
+    if (!ready) {
+        a->ws.dirty=was_dirty;
+        cJSON_Delete(story);
+        app_status(a,"Could not allocate the world rename transaction.");
+        return;
+    }
     if (!store_accepted_story(a,story,was_dirty)) {
         app_status(a,"Could not save the world rename."); return;
     }
@@ -2477,6 +2517,12 @@ static void bootstrap_command(App *a, const char *arg)
 {
     PhaseMenu *p=&a->phase;
     if (!*arg) { bootstrap_menu(a); return; }
+    if (!strcmp(arg,"checkpoint")) {
+        if (!*p->draft_origin) { app_status(a,"Open a world draft first."); return; }
+        checkpoint_draft(a);
+        if (!p->draft_checkpoint_retry) app_status(a,"Draft checkpoint ready to save.");
+        return;
+    }
     if (!strcmp(arg,"list")) { list_drafts(a); return; }
     if (!strcmp(arg,"presets")) { list_construction_presets(a); return; }
     if (!strcmp(arg,"tasks") || !strncmp(arg,"tasks ",6)) {
@@ -2593,15 +2639,15 @@ static void bootstrap_command(App *a, const char *arg)
     } else if (!strcmp(arg,"rebase") && p->draft) {
         Text error={0};
         Json *events=world_bootstrap_events(a->story,number(a->story,"head"),p->draft,&error);
-        if (events && (events->child || draft_count(p->draft,"externals"))) {
+        if (events && (events->child || draft_count(p->draft,"externals")) &&
+            draft_fingerprint(a->story,p->draft_origin)) {
             p->draft_base=party_revision(a->story);
-            draft_fingerprint(a->story,p->draft_origin);
             p->draft_stale=false;
             p->draft_validated=true;
             journal_draft(p,"rebase");
             checkpoint_draft(a);
-            app_status(a,"Draft validated against the current branch.");
-        } else app_status(a,error.len ? str(&error) : "No draft changes to rebase.");
+            if (!p->draft_checkpoint_retry) app_status(a,"Draft validated against the current branch.");
+        } else app_status(a,error.len ? str(&error) : "No draft changes could be staged for rebase.");
         cJSON_Delete(events); release(&error);
     } else if (p->draft && (!strcmp(arg,"accept") || !strcmp(arg,"extend") || !strncmp(arg,"extend ",7)) &&
                (p->draft_stale || !same_revision(p->draft_base,party_revision(a->story)))) {
@@ -2616,7 +2662,9 @@ static void bootstrap_command(App *a, const char *arg)
             reset_draft(p);
             if (*p->draft_name && p->premise.len) {
                 p->draft_base=party_revision(a->story);
-                draft_fingerprint(a->story,p->draft_origin);
+                if (!draft_fingerprint(a->story,p->draft_origin)) {
+                    app_status(a,"Could not allocate the draft branch fingerprint."); return;
+                }
             }
         }
         checkpoint_draft(a);
@@ -2760,11 +2808,16 @@ static void bootstrap_command(App *a, const char *arg)
         if (at(p->draft,"wir")) { app_status(a,"Open a new draft or discard this hierarchy before replacing it."); return; }
         const bool hierarchy=!strcmp(arg,"generate hierarchy");
         if (hierarchy && exact_targets(p)) { app_status(a,"Use automatic counts for a hierarchy proposal."); return; }
+        char origin[17];
+        if (!draft_fingerprint(a->story,origin)) {
+            app_status(a,"Could not allocate the draft branch fingerprint."); return;
+        }
         reset_draft(p);
         p->hierarchical_job=hierarchy;
         p->draft_base=party_revision(a->story);
-        draft_fingerprint(a->story,p->draft_origin);
+        memcpy(p->draft_origin,origin,sizeof origin);
         checkpoint_draft(a);
+        if (p->draft_checkpoint_retry) return;
         if (exact_targets(p)) p->draft_state=DRAFT_FILLING;
         generate_draft(a,"");
     } else if ((!strcmp(arg,"extend") || !strncmp(arg,"extend ",7)) && p->draft) {
@@ -3104,13 +3157,21 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
         (!p->room_count || draft_count(combined,"rooms")<=p->room_count) &&
         (!p->party_size || draft_count(combined,"characters")<=p->party_size);
     Json *staged=fits ? world_bootstrap_events(a->story,p->draft_base.head,combined,&error) : nullptr;
-    if (staged && staged->child) {
+    bool attached=staged && staged->child;
+    if (attached && (hierarchy ? !cJSON_AddItemToObject(combined,"wir",result) :
+        !keep_unique_links(p->draft ? p->draft : result,staged))) {
+        append(&error,"Could not allocate the generated batch. The previous draft is intact.");
+        attached=false;
+    }
+    if (attached) {
         if (hierarchy) {
             p->draft=combined; combined=nullptr;
             p->draft_validated=true;
-            put(p->draft,"wir",result); result=nullptr;
-        } else { keep_draft(p,result); result=nullptr; }
-        if (!hierarchy) keep_unique_links(p->draft,staged);
+        } else {
+            if (p->draft) cJSON_DeleteItemFromObjectCaseSensitive(result,"links");
+            keep_draft(p,result);
+        }
+        result=nullptr;
         ++p->draft_batches;
         if (!hierarchy && p->draft_state==DRAFT_FILLING) {
             if (p->draft_failures || response_size>7000) {
@@ -3519,7 +3580,12 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
         const bool ready=source_plan ? source_plan_prompt(worker,task,document,messages) :
             extraction ? source_task_prompt(worker,task,document,messages) :
             entity_task_prompt(a,worker,task,document,messages,count_limit);
-        if (!ready) { cJSON_Delete(messages); return false; }
+        const int expected=extraction && *js(task,"feedback") ? 3 : 2;
+        if (!ready || cJSON_GetArraySize(messages)!=expected) {
+            cJSON_Delete(messages);
+            if (ready) app_status(a,"Could not allocate the complete compiler prompt.");
+            return false;
+        }
         estimate=chat_prompt_tokens_estimate(messages);
         const size_t expected_output=source ? 384u : (size_t)worker->count*96;
         const bool input_fits=!p->task_input_budget || p->task_input_used+(double)estimate<=p->task_input_budget;
@@ -3617,11 +3683,14 @@ static bool source_task_edits(const Json *draft, const DraftWorker *worker, cons
         if (existing) continue;
         char ref[61];
         snprintf(ref,sizeof ref,"fact-%d-%d-%d",worker->task,number(task,"completed")+1,++index);
-        Json *record=cJSON_Duplicate(fact,true), *add=cJSON_CreateObject();
-        set(record,"ref",ref); set(record,"source",js(source,"ref"));
-        integer(record,"offset",offset);
-        set(add,"op","add"); set(add,"group","facts"); put(add,"value",record);
-        if (!cJSON_AddItemToArray(edits,add)) abort();
+        Json *add=cJSON_CreateObject();
+        if (!json_push(edits,add) || !cJSON_AddStringToObject(add,"op","add") ||
+            !cJSON_AddStringToObject(add,"group","facts") ||
+            !json_store(add,"value",cJSON_Duplicate(fact,true))) return false;
+        Json *record=at(add,"value");
+        if (!cJSON_AddStringToObject(record,"ref",ref) ||
+            !cJSON_AddStringToObject(record,"source",js(source,"ref")) ||
+            !cJSON_AddNumberToObject(record,"offset",offset)) return false;
     }
     return true;
 }
@@ -3759,17 +3828,21 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
                     cJSON_Delete(node); cJSON_Delete(add); valid=false; break;
                 }
             }
-            cJSON_ArrayForEach(binding,bindings) set(properties,binding->string,binding->valuestring);
-            set(node,"ref",ref); set(node,"parent",js(task,"parent")); set(node,"type",js(task,"type"));
-            set(add,"op","add"); put(add,"value",node);
-            if (!cJSON_AddItemToArray(edits,add)) abort();
+            cJSON_ArrayForEach(binding,bindings)
+                if (!json_store(properties,binding->string,cJSON_CreateString(binding->valuestring))) { valid=false; break; }
+            if (!valid || !cJSON_AddStringToObject(node,"ref",ref) ||
+                !cJSON_AddStringToObject(node,"parent",js(task,"parent")) ||
+                !cJSON_AddStringToObject(node,"type",js(task,"type")) || !cJSON_AddStringToObject(add,"op","add") ||
+                !cJSON_AddItemToObject(add,"value",node)) {
+                cJSON_Delete(node); cJSON_Delete(add); valid=false; break;
+            }
+            if (!json_push(edits,add)) { valid=false; break; }
         }
         if (valid && chain) {
             Json *connection=cJSON_CreateObject();
-            set(connection,"op","connect-chain");
-            integer(connection,"roomTask",worker->task);
-            integer(connection,"count",number(task,"count"));
-            if (!cJSON_AddItemToArray(edits,connection)) abort();
+            valid=json_push(edits,connection) && cJSON_AddStringToObject(connection,"op","connect-chain") &&
+                cJSON_AddNumberToObject(connection,"roomTask",worker->task) &&
+                cJSON_AddNumberToObject(connection,"count",number(task,"count"));
         }
         if (valid && final_batch && city)
             valid=connect_room_batches(p,edits,number(task,"previousRooms"),worker->task,worker->task) &&
@@ -3795,7 +3868,7 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
                 invalidate_draft_catalog(p);
                 journal_draft(p,"generate task batch");
                 checkpoint_edit(a,op);
-                app_status(a,"Review the world draft before accepting it.");
+                if (!p->draft_checkpoint_retry) app_status(a,"Review the world draft before accepting it.");
             } else app_status(a,str(&error));
             release(&error);
         } else valid=apply_draft_edit(a,op,"generate task batch");

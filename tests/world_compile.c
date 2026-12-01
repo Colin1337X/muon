@@ -706,6 +706,32 @@ static bool allocation_recovery_example(void)
         if (!completed) ok=ok && error.len && cJSON_Compare(compiled,snapshot,true);
     }
     ok=ok && completed && wir_find(compiled,"npcs","clerk");
+    Json *branch=cJSON_Parse("{\"head\":0,\"nodes\":[]}"), *stage=nullptr;
+    Json *unchanged=cJSON_Duplicate(branch,true);
+    for (limit=0;ok && limit<1500 && !stage;++limit) {
+        clear(&error);
+        json_allocations_left=limit;
+        cJSON_InitHooks(&hooks);
+        stage=world_bootstrap_events(branch,0,compiled,&error);
+        cJSON_InitHooks(nullptr);
+        ok=cJSON_Compare(branch,unchanged,true) && (stage || error.len);
+    }
+    bool accepted_events=false;
+    for (limit=0;ok && stage && limit<1500 && !accepted_events;++limit) {
+        Json *candidate=cJSON_Duplicate(branch,true), *batch=cJSON_Duplicate(stage,true);
+        Workspace tx={0};
+        json_allocations_left=limit;
+        cJSON_InitHooks(&hooks);
+        const int anchor=story_try_push(&tx,candidate,0,"assistant","Accepted");
+        accepted_events=anchor && world_append_events(candidate,anchor,batch);
+        cJSON_InitHooks(nullptr);
+        ok=cJSON_Compare(branch,unchanged,true) &&
+            (!accepted_events || (at(candidate,"simLog") && at(candidate,"characterKnowledge") &&
+                cJSON_GetArraySize(at(at(candidate,"world"),"events"))>0));
+        cJSON_Delete(candidate); cJSON_Delete(batch);
+    }
+    ok=ok && stage && accepted_events;
+    cJSON_Delete(branch); cJSON_Delete(unchanged); cJSON_Delete(stage);
     Json *proposed=cJSON_Parse("{\"tasks\":[{\"parent\":\"library\",\"type\":\"room\",\"count\":1},"
         "{\"parent\":\"task-1-1\",\"type\":\"object\",\"count\":1,\"after\":[1]}]}");
     Json *plan=nullptr, *source=nullptr;

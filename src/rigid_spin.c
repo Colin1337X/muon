@@ -94,10 +94,10 @@ bool spin_load(RigidSpin *spin, const PhysicsBox *box, const Json *rigid)
     return true;
 }
 
-void spin_save(const RigidSpin *spin, Json *rigid)
+bool spin_save(const RigidSpin *spin, Json *rigid)
 {
-    put(rigid, "orientation", cJSON_CreateDoubleArray(spin->q, 4));
-    put(rigid, "half_extents_m", cJSON_CreateDoubleArray(spin->half, 3));
-    put(rigid, "angular_momentum", cJSON_CreateDoubleArray(spin->momentum, 3));
-    put(rigid, "rotation_rad", cJSON_CreateNumber(spin->travel));
+    return json_store(rigid,"orientation",cJSON_CreateDoubleArray(spin->q,4)) &&
+        json_store(rigid,"half_extents_m",cJSON_CreateDoubleArray(spin->half,3)) &&
+        json_store(rigid,"angular_momentum",cJSON_CreateDoubleArray(spin->momentum,3)) &&
+        json_store(rigid,"rotation_rad",cJSON_CreateNumber(spin->travel));
 }

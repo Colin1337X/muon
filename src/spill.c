@@ -56,30 +56,33 @@ bool spill_load(SpillSet *set, const Json *room)
     return true;
 }
 
-void spill_store(const SpillSet *spills, Json *room)
+bool spill_store(const SpillSet *spills, Json *room)
 {
-    if (!spills->count) return;
+    if (!spills->count) return true;
     Json *array = cJSON_CreateArray();
     for (int i = 0; i < spills->count; ++i) {
         const Spill *spill = &spills->items[i];
-        Json *item = cJSON_CreateObject(), *points = cJSON_CreateArray();
-        set(item, "source", spill->source);
-        put(item, "litres", cJSON_CreateNumber(spill->litres));
-        put(item, "released_s", cJSON_CreateNumber(spill->released_s));
+        Json *item=cJSON_CreateObject();
+        if (!json_push(array,item)) goto failed;
+        Json *points=cJSON_AddArrayToObject(item,"parcels");
+        if (!points || !cJSON_AddStringToObject(item,"source",spill->source) ||
+            !cJSON_AddNumberToObject(item,"litres",spill->litres) ||
+            !cJSON_AddNumberToObject(item,"released_s",spill->released_s)) goto failed;
         for (int j = 0; j < SPILL_PARCELS; ++j) {
             const SpillParcel *parcel = &spill->parcels[j];
             Json *point = cJSON_CreateObject();
-            put(point, "point", cJSON_CreateDoubleArray(parcel->point, 3));
-            put(point, "velocity", cJSON_CreateDoubleArray(parcel->velocity, 3));
-            if (*parcel->surface) set(point, "surface", parcel->surface);
-            if (parcel->routed) put(point, "routed", cJSON_CreateTrue());
-            cJSON_AddItemToArray(points, point);
+            if (!json_push(points,point) ||
+                !json_store(point,"point",cJSON_CreateDoubleArray(parcel->point,3)) ||
+                !json_store(point,"velocity",cJSON_CreateDoubleArray(parcel->velocity,3)) ||
+                (*parcel->surface && !cJSON_AddStringToObject(point,"surface",parcel->surface)) ||
+                (parcel->routed && !cJSON_AddTrueToObject(point,"routed"))) goto failed;
         }
-        put(item, "parcels", points);
-        if (spill->film) put(item, "film", cJSON_CreateDoubleArray(spill->film, spill->film_cells));
-        cJSON_AddItemToArray(array, item);
+        if (spill->film && !json_store(item,"film",cJSON_CreateDoubleArray(spill->film,spill->film_cells))) goto failed;
     }
-    put(room, "spills", array);
+    return json_store(room,"spills",array);
+failed:
+    cJSON_Delete(array);
+    return false;
 }
 
 void spill_release(SpillSet *spills)

@@ -49,10 +49,6 @@ static bool box_read(const Json *item, PhysicsBox *box)
     return true;
 }
 
-static void num(Json *item, const char *key, double value)
-{
-    put(item, key, cJSON_CreateNumber(value));
-}
 
 static double stored(const Json *item, const char *key)
 {
@@ -367,13 +363,12 @@ static bool configure_body(Json *object, const Json *op)
     for (int k = 0; k < AXES; ++k) volume *= bounds.hi[k] - bounds.lo[k];
     if (liquid > volume) return false;
     Json *rigid = cJSON_CreateObject();
-    num(rigid, "mass_kg", mass);
-    num(rigid, "liquid_l", liquid);
-    num(rigid, "restitution", bounce);
-    integer(rigid, "axes", ALL_AXES);
-    put(rigid, "velocity", cJSON_CreateDoubleArray(velocity, AXES));
-    put(object, "rigid", rigid);
-    return true;
+    if (!cJSON_AddNumberToObject(rigid,"mass_kg",mass) || !cJSON_AddNumberToObject(rigid,"liquid_l",liquid) ||
+        !cJSON_AddNumberToObject(rigid,"restitution",bounce) || !cJSON_AddNumberToObject(rigid,"axes",ALL_AXES) ||
+        !json_store(rigid,"velocity",cJSON_CreateDoubleArray(velocity,AXES))) {
+        cJSON_Delete(rigid); return false;
+    }
+    return json_store(object,"rigid",rigid);
 }
 
 static bool impulse(Json *object, const Json *op)
@@ -400,7 +395,7 @@ static bool impulse(Json *object, const Json *op)
     spin_inertia(&spin, mass, spin.momentum, omega, true);
     if (hypot(hypot(omega[0], omega[1]), omega[2]) > 120) return false;
     spin.travel = stored(rigid, "rotation_rad");
-    spin_save(&spin, rigid);
+    if (!spin_save(&spin,rigid)) return false;
     put(rigid, "velocity", cJSON_CreateDoubleArray(speed, 3));
     return true;
 }
@@ -429,45 +424,44 @@ static bool constrain(Json *rigid, const Json *op)
     return true;
 }
 
-static void store_body(Json *item, const Body *bodies, int count, const Body *body)
+static bool store_body(Json *item, const Body *bodies, int count, const Body *body)
 {
-    set(item, "name", body->name);
-    put(item, "min", cJSON_CreateDoubleArray(body->box.lo, AXES));
-    put(item, "max", cJSON_CreateDoubleArray(body->box.hi, AXES));
-    Json *rigid = at(item, "rigid"), *contacts = cJSON_CreateArray();
-    put(rigid, "velocity", cJSON_CreateDoubleArray(body->velocity, AXES));
-    num(rigid, "mass_kg", body->dry_kg);
-    num(rigid, "liquid_l", body->liquid_l);
-    num(rigid, "released_l", body->released_l);
+    Json *rigid=at(item,"rigid");
+    if (!json_store(item,"name",cJSON_CreateString(body->name)) ||
+        !json_store(item,"min",cJSON_CreateDoubleArray(body->box.lo,AXES)) ||
+        !json_store(item,"max",cJSON_CreateDoubleArray(body->box.hi,AXES)) ||
+        !json_store(rigid,"velocity",cJSON_CreateDoubleArray(body->velocity,AXES))) return false;
     double center[3];
     box_center(&body->box, center);
-    num(rigid, "translation_m", hypot(hypot(center[0] - body->origin[0],
-                                          center[1] - body->origin[1]), center[2] - body->origin[2]));
-    spin_save(&body->spin, rigid);
-    put(rigid, "rotation_blocked", cJSON_CreateBool(body->rotation_blocked));
-    put(rigid, "fractured", cJSON_CreateBool(body->broken));
-    if (body->parent >= 0) set(rigid, "fragment_of", bodies[body->parent].name);
-    if (body->broken) {
-        num(rigid, "fracture_energy_j", body->fracture_j);
-        num(rigid, "fracture_time_s", body->fracture_s);
-    }
+    const double distance=hypot(hypot(center[0]-body->origin[0],center[1]-body->origin[1]),center[2]-body->origin[2]);
+    if (!json_store(rigid,"mass_kg",cJSON_CreateNumber(body->dry_kg)) ||
+        !json_store(rigid,"liquid_l",cJSON_CreateNumber(body->liquid_l)) ||
+        !json_store(rigid,"released_l",cJSON_CreateNumber(body->released_l)) ||
+        !json_store(rigid,"translation_m",cJSON_CreateNumber(distance)) ||
+        !spin_save(&body->spin,rigid) ||
+        !json_store(rigid,"rotation_blocked",cJSON_CreateBool(body->rotation_blocked)) ||
+        !json_store(rigid,"fractured",cJSON_CreateBool(body->broken))) return false;
+    if (body->parent>=0 && !json_store(rigid,"fragment_of",cJSON_CreateString(bodies[body->parent].name))) return false;
+    if (body->broken && (!json_store(rigid,"fracture_energy_j",cJSON_CreateNumber(body->fracture_j)) ||
+        !json_store(rigid,"fracture_time_s",cJSON_CreateNumber(body->fracture_s)))) return false;
+    Json *contacts=cJSON_CreateArray();
+    if (!json_store(rigid,"contacts",contacts)) return false;
     for (int i = 0; i <= count; ++i) {
         const Contact *contact = &body->contacts[i == count ? MAX_BODIES : i];
         if (!contact->occurred) continue;
         Json *event = cJSON_CreateObject();
-        set(event, "target", i == count ? "@room" : bodies[i].name);
-        num(event, "peak_impact_j", contact->energy);
-        num(event, "peak_impact_time_s", contact->time);
-        cJSON_AddItemToArray(contacts, event);
+        if (!json_push(contacts,event) || !cJSON_AddStringToObject(event,"target",i==count ? "@room" : bodies[i].name) ||
+            !cJSON_AddNumberToObject(event,"peak_impact_j",contact->energy) ||
+            !cJSON_AddNumberToObject(event,"peak_impact_time_s",contact->time)) return false;
     }
-    put(rigid, "contacts", contacts);
     if (body->has_impact) {
-        num(rigid, "peak_impact_j", body->impact_j);
-        num(rigid, "peak_impact_time_s", body->impact_s);
+        if (!json_store(rigid,"peak_impact_j",cJSON_CreateNumber(body->impact_j)) ||
+            !json_store(rigid,"peak_impact_time_s",cJSON_CreateNumber(body->impact_s))) return false;
     } else {
         cJSON_DeleteItemFromObjectCaseSensitive(rigid, "peak_impact_j");
         cJSON_DeleteItemFromObjectCaseSensitive(rigid, "peak_impact_time_s");
     }
+    return true;
 }
 
 PhysicsCost rigid_cost(const Json *op, const Json *room)
@@ -520,12 +514,10 @@ static bool step_room(Json *room, const Json *materials, const PhysicsBox *bound
     }
     if (valid && any) {
         int original = cJSON_GetArraySize(objects);
-        for (int j = original; j < count; ++j)
-            cJSON_AddItemToArray(objects, cJSON_Duplicate(bodies[j].source, true));
-        for (int j = 0; j < count; ++j)
-            if (bodies[j].body) store_body(cJSON_GetArrayItem(objects, j), bodies, count, &bodies[j]);
-        num(room, "rigid_time_s", start + seconds);
-        spill_store(&spills, room);
+        for (int j=original;valid && j<count;++j) valid=json_push(objects,cJSON_Duplicate(bodies[j].source,true));
+        for (int j=0;valid && j<count;++j)
+            if (bodies[j].body) valid=store_body(cJSON_GetArrayItem(objects,j),bodies,count,&bodies[j]);
+        valid=valid && json_store(room,"rigid_time_s",cJSON_CreateNumber(start+seconds)) && spill_store(&spills,room);
     }
     parallel_close(workers);
     free(candidates);

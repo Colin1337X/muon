@@ -94,10 +94,22 @@ int number(const Json *o, const char *k)
     Json *v = at(o, k);
     return cJSON_IsNumber(v) ? v->valueint : 0;
 }
+bool json_store(Json *o, const char *k, Json *v)
+{
+    if (v && (at(o, k) ? cJSON_ReplaceItemInObjectCaseSensitive(o, k, v) :
+                         cJSON_AddItemToObject(o, k, v))) return true;
+    cJSON_Delete(v);
+    return false;
+}
+bool json_push(Json *array, Json *value)
+{
+    if (value && cJSON_AddItemToArray(array,value)) return true;
+    cJSON_Delete(value);
+    return false;
+}
 void put(Json *o, const char *k, Json *v)
 {
-    if (!v || !(at(o, k) ? cJSON_ReplaceItemInObjectCaseSensitive(o, k, v)
-                         : cJSON_AddItemToObject(o, k, v))) abort();
+    if (!json_store(o,k,v)) abort();
 }
 void set(Json *o, const char *k, const char *v) { put(o, k, cJSON_CreateString(v)); }
 void integer(Json *o, const char *k, int v) { put(o, k, cJSON_CreateNumber(v)); }
@@ -1001,17 +1013,28 @@ Json *story_find(const Workspace *ws, const char *id)
 {
     return *id ? find_in(at(ws->root, "stories"), "id", id) : NULL;
 }
-int story_push(Workspace *ws, Json *story, int parent, const char *role, const char *content)
+int story_try_push(Workspace *ws, Json *story, int parent, const char *role, const char *content)
 {
     Json *node = cJSON_CreateObject(), *nodes = at(story, "nodes");
-    int id = nodes->child ? cJSON_GetArraySize(nodes) + 1 : 1;
-    integer(node, "id", id);
-    integer(node, "parent", parent);
-    set(node, "role", role);
-    set(node, "content", content);
-    cJSON_AddItemToArray(nodes, node);
-    integer(story, "head", id);
+    const int count=cJSON_GetArraySize(nodes);
+    Json *head=at(story,"head");
+    const bool has_head=cJSON_IsNumber(head);
+    if (!cJSON_IsArray(nodes) || count==INT_MAX || !cJSON_AddNumberToObject(node,"id",count+1) ||
+        !cJSON_AddNumberToObject(node,"parent",parent) || !cJSON_AddStringToObject(node,"role",role) ||
+        !cJSON_AddStringToObject(node,"content",content) ||
+        (!has_head && !json_store(story,"head",cJSON_CreateNumber(count+1)))) {
+        cJSON_Delete(node);
+        return 0;
+    }
+    cJSON_AddItemToArray(nodes,node);
+    if (has_head) cJSON_SetNumberValue(head,count+1);
     ws->dirty = true;
+    return count+1;
+}
+int story_push(Workspace *ws, Json *story, int parent, const char *role, const char *content)
+{
+    const int id=story_try_push(ws,story,parent,role,content);
+    if (!id) abort();
     return id;
 }
 Json *story_path_tail(const Json *story, int head, int limit)

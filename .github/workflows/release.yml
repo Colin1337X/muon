@@ -12,7 +12,7 @@ on:
         options:
           - macos-15
           - macos-26
-        default: macos-15
+        default: macos-26
 
 permissions:
   contents: read
@@ -62,7 +62,7 @@ jobs:
           - {platform: linux-arm64, runner: ubuntu-24.04-arm}
           - {platform: macos-x64, runner: macos-15-intel}
           - platform: macos-arm64
-            runner: ${{ inputs.macos_arm_runner || 'macos-15' }}
+            runner: ${{ inputs.macos_arm_runner || 'macos-26' }}
     env:
       PACKAGE_ID: ${{ needs.metadata.outputs.package_id }}
       PACKAGE_PLATFORM: ${{ matrix.platform }}

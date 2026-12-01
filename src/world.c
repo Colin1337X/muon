@@ -47,7 +47,7 @@ static bool *path_ids(const Json *story, int head, int *count)
     *count = cJSON_GetArraySize(nodes);
     bool *visible = calloc((size_t)*count + 1, sizeof(*visible));
     int *parents = calloc((size_t)*count + 1, sizeof(*parents));
-    if (!visible || !parents) abort();
+    if (!visible || !parents) { free(visible); free(parents); return nullptr; }
     int index = 1;
     Json *node;
     cJSON_ArrayForEach(node, nodes) {
@@ -110,59 +110,64 @@ static bool room_placement(const Json *entry, const char *location)
         equal_name(js(entry,"target"),js(entry,location));
 }
 
-static void replay_rename(Json *state, const Json *event)
+static bool replay_field(Json *record, const char *field, const char *old, const char *name)
+{
+    return !equal_name(js(record,field),old) || json_store(record,field,cJSON_CreateString(name));
+}
+
+static bool replay_rename(Json *state, const Json *event)
 {
     const char *kind=js(event,"kind"), *bucket=runtime_bucket(kind);
     const char *old=js(event,"previousName"), *name=js(event,"name");
-    if (!bucket || !*old || !wir_runtime_name(name)) return;
+    if (!bucket || !*old || !wir_runtime_name(name)) return true;
     Json *items=at(state,bucket), *entry=named(items,old), *other=named(items,name);
-    if (!entry || (other && other!=entry)) return;
+    if (!entry || (other && other!=entry)) return true;
     const bool actor=!strcmp(kind,"character") || !strcmp(kind,"npc");
-    set(entry,"name",name);
+    if (!json_store(entry,"name",cJSON_CreateString(name))) return false;
     if (!strcmp(kind,"room")) {
-        rename_field(state,"default_room",old,name);
+        if (!replay_field(state,"default_room",old,name)) return false;
         cJSON_ArrayForEach(entry,at(state,"links")) {
-            rename_field(entry,"from",old,name);
-            rename_field(entry,"to",old,name);
+            if (!replay_field(entry,"from",old,name) || !replay_field(entry,"to",old,name)) return false;
         }
         cJSON_ArrayForEach(entry,at(state,"item"))
-            if (room_placement(entry,"room")) rename_field(entry,"target",old,name);
+            if (room_placement(entry,"room") && !replay_field(entry,"target",old,name)) return false;
         static const char *const subjects[]={"party","npc","item"};
         for (size_t i=0;i<sizeof subjects/sizeof *subjects;++i)
-            cJSON_ArrayForEach(entry,at(state,subjects[i])) rename_field(entry,"room",old,name);
+            cJSON_ArrayForEach(entry,at(state,subjects[i]))
+                if (!replay_field(entry,"room",old,name)) return false;
     } else if (actor) {
-        if (!strcmp(kind,"character")) rename_field(state,"active",old,name);
-        cJSON_ArrayForEach(entry,at(state,"item")) rename_field(entry,"owner",old,name);
+        if (!strcmp(kind,"character") && !replay_field(state,"active",old,name)) return false;
+        cJSON_ArrayForEach(entry,at(state,"item")) if (!replay_field(entry,"owner",old,name)) return false;
     } else {
         cJSON_ArrayForEach(entry,items)
-            if (!room_placement(entry,"room")) rename_field(entry,"target",old,name);
+            if (!room_placement(entry,"room") && !replay_field(entry,"target",old,name)) return false;
     }
+    return true;
 }
 
-static void replay(Json *state, const Json *event)
+static bool replay(Json *state, const Json *event)
 {
     const char *type = js(event, "type"), *name = js(event, "name");
     const char *actor = js(event,"actor");
-    if (!strcmp(type,"entity_rename")) replay_rename(state,event);
+    if (!strcmp(type,"entity_rename")) return replay_rename(state,event);
     else if (!strcmp(type,"character")) {
         Json *party = at(state,"party");
-        if (!named(party,name)) cJSON_AddItemToArray(party,cJSON_Duplicate(event,true));
-    } else if (!strcmp(type,"character_switch")) set(state,"active",name);
+        if (!named(party,name)) return json_push(party,cJSON_Duplicate(event,true));
+    } else if (!strcmp(type,"character_switch")) return json_store(state,"active",cJSON_CreateString(name));
     else if (!strcmp(type, "move")) {
         Json *member = named(at(state,"party"),actor);
-        if (member) set(member,"room",name);
-        else if (!*actor) set(state,"default_room",name);
+        if (member) return json_store(member,"room",cJSON_CreateString(name));
+        if (!*actor) return json_store(state,"default_room",cJSON_CreateString(name));
     }
-    else if (!strcmp(type, "weather")) set(state, "weather", js(event, "text"));
+    else if (!strcmp(type,"weather")) return json_store(state,"weather",cJSON_CreateString(js(event,"text")));
     else if (!strcmp(type, "room")) {
         Json *rooms = at(state, "rooms"), *room = named(rooms, name);
         if (!room) {
             room = cJSON_CreateObject();
-            set(room, "name", name);
-            cJSON_AddItemToArray(rooms, room);
+            if (!json_push(rooms,room) || !cJSON_AddStringToObject(room,"name",name)) return false;
         }
-        set(room, "text", js(event, "text"));
-        if (!*js(state,"default_room")) set(state,"default_room",name);
+        return json_store(room,"text",cJSON_CreateString(js(event,"text"))) &&
+            (*js(state,"default_room") || json_store(state,"default_room",cJSON_CreateString(name)));
     } else if (!strcmp(type, "roomdelete")) {
         Json *rooms = at(state, "rooms"), *room = named(rooms, name);
         if (room) cJSON_Delete(cJSON_DetachItemViaPointer(rooms, room));
@@ -175,9 +180,8 @@ static void replay(Json *state, const Json *event)
             cJSON_Delete(cJSON_DetachItemViaPointer(links, link));
         if (!link && !strcmp(type, "link")) {
             link = cJSON_CreateObject();
-            set(link, "from", name);
-            set(link, "to", to);
-            cJSON_AddItemToArray(links, link);
+            return json_push(links,link) && cJSON_AddStringToObject(link,"from",name) &&
+                cJSON_AddStringToObject(link,"to",to);
         }
     } else if (!strcmp(type, "itemdelete") || !strcmp(type, "npcdelete")) {
         Json *items = at(state, *type == 'i' ? "item" : "npc"), *item = named(items, name);
@@ -186,59 +190,52 @@ static void replay(Json *state, const Json *event)
         Json *items = at(state, *type == 'i' ? "item" : "npc"), *item = named(items, name);
         if (!item) {
             item = cJSON_CreateObject();
-            set(item, "name", name);
-            cJSON_AddItemToArray(items, item);
+            if (!json_push(items,item) || !cJSON_AddStringToObject(item,"name",name)) return false;
         }
-        if (*js(event, "text")) set(item, "text", js(event, "text"));
-        set(item, "room", js(event, "room"));
-        if (*type == 'i') {
-            put(item,"carried",cJSON_CreateFalse());
-            put(item,"worn",cJSON_CreateFalse());
-            set(item,"owner","");
-        }
+        return (!*js(event,"text") || json_store(item,"text",cJSON_CreateString(js(event,"text")))) &&
+            json_store(item,"room",cJSON_CreateString(js(event,"room"))) &&
+            (*type!='i' || (json_store(item,"carried",cJSON_CreateFalse()) &&
+             json_store(item,"worn",cJSON_CreateFalse()) && json_store(item,"owner",cJSON_CreateString(""))));
     }
     else if (!strcmp(type, "item") || !strcmp(type, "npc")) {
         Json *bucket = at(state, type);
-        if (*name && !named(bucket, name)) cJSON_AddItemToArray(bucket, cJSON_Duplicate(event, true));
+        if (*name && !named(bucket,name)) return json_push(bucket,cJSON_Duplicate(event,true));
     } else if (!strcmp(type,"placement")) {
         Json *item = named(at(state,"item"),name);
         if (item) {
-            set(item,"room",js(event,"room"));
-            set(item,"relation",js(event,"relation"));
-            set(item,"target",js(event,"text"));
             cJSON_DeleteItemFromObjectCaseSensitive(item,"nwcTarget");
-            put(item,"targetIsRoom",cJSON_CreateBool(at(event,"targetIsRoom") ?
+            return json_store(item,"room",cJSON_CreateString(js(event,"room"))) &&
+                json_store(item,"relation",cJSON_CreateString(js(event,"relation"))) &&
+                json_store(item,"target",cJSON_CreateString(js(event,"text"))) &&
+                json_store(item,"targetIsRoom",cJSON_CreateBool(at(event,"targetIsRoom") ?
                 cJSON_IsTrue(at(event,"targetIsRoom")) : !strcmp(js(event,"relation"),"in") &&
-                equal_name(js(event,"text"),js(event,"room"))));
-            set(item,"owner","");
-            put(item,"carried",cJSON_CreateFalse());
-            put(item,"worn",cJSON_CreateFalse());
+                equal_name(js(event,"text"),js(event,"room")))) &&
+                json_store(item,"owner",cJSON_CreateString("")) &&
+                json_store(item,"carried",cJSON_CreateFalse()) && json_store(item,"worn",cJSON_CreateFalse());
         }
     } else if (!strcmp(type, "take") || !strcmp(type, "drop")) {
         Json *item = named(at(state, "item"), name);
         if (item) {
             cJSON_DeleteItemFromObjectCaseSensitive(item,"relation");
             cJSON_DeleteItemFromObjectCaseSensitive(item,"target");
-            put(item, "carried", cJSON_CreateBool(!strcmp(type, "take")));
-            set(item,"owner",!strcmp(type,"take") ? actor : "");
-            if (!strcmp(type, "drop")) {
-                put(item, "worn", cJSON_CreateFalse());
-                set(item, "room", js(event, "room"));
-            }
+            const bool taking=!strcmp(type,"take");
+            return json_store(item,"carried",cJSON_CreateBool(taking)) &&
+                json_store(item,"owner",cJSON_CreateString(taking ? actor : "")) &&
+                (taking || (json_store(item,"worn",cJSON_CreateFalse()) &&
+                 json_store(item,"room",cJSON_CreateString(js(event,"room")))));
         }
     } else if (!strcmp(type, "wear") || !strcmp(type, "remove")) {
         Json *item = named(at(state, "item"), name);
-        if (cJSON_IsTrue(at(item, "carried"))) put(item, "worn", cJSON_CreateBool(!strcmp(type, "wear")));
+        if (cJSON_IsTrue(at(item,"carried"))) return json_store(item,"worn",cJSON_CreateBool(!strcmp(type,"wear")));
     } else if (!strcmp(type, "itemedit")) {
         Json *item = named(at(state, "item"), name);
-        if (item) set(item, "text", js(event, "text"));
+        if (item) return json_store(item,"text",cJSON_CreateString(js(event,"text")));
     } else if (!strcmp(type,"give")) {
         Json *item = named(at(state,"item"),name);
-        if (item) {
-            set(item,"owner",js(event,"text"));
-            put(item,"worn",cJSON_CreateFalse());
-        }
+        if (item) return json_store(item,"owner",cJSON_CreateString(js(event,"text"))) &&
+            json_store(item,"worn",cJSON_CreateFalse());
     }
+    return true;
 }
 static const char *item_state(const Json *item, const char *nearby)
 {
@@ -276,28 +273,28 @@ static void inventory_panel(App *a, const char *filter)
 static Json *world_state(const Json *story, int head)
 {
     Json *state = cJSON_CreateObject();
+    bool *visible=nullptr;
     const Json *world = at(story,"world"), *rooms = at(world,"rooms"), *links = at(world,"links");
-    put(state,"rooms",cJSON_IsArray(rooms) ? cJSON_Duplicate(rooms,true) : cJSON_CreateArray());
-    put(state,"links",cJSON_IsArray(links) ? cJSON_Duplicate(links,true) : cJSON_CreateArray());
-    put(state, "item", cJSON_CreateArray());
-    put(state, "npc", cJSON_CreateArray());
-    put(state, "party", cJSON_CreateArray());
-    put(state, "events", cJSON_CreateArray());
-    set(state, "default_room", default_room(story));
+    if (!json_store(state,"rooms",cJSON_IsArray(rooms) ? cJSON_Duplicate(rooms,true) : cJSON_CreateArray()) ||
+        !json_store(state,"links",cJSON_IsArray(links) ? cJSON_Duplicate(links,true) : cJSON_CreateArray()) ||
+        !cJSON_AddArrayToObject(state,"item") || !cJSON_AddArrayToObject(state,"npc") ||
+        !cJSON_AddArrayToObject(state,"party") || !cJSON_AddArrayToObject(state,"events") ||
+        !cJSON_AddStringToObject(state,"default_room",default_room(story))) goto failed;
     Json *events = at(at(story, "world"), "events");
     if (events && events->child) {
         int count = 0;
-        bool *visible = path_ids(story, head, &count);
+        visible=path_ids(story,head,&count);
+        if (!visible) goto failed;
         Json *event;
         int ordinal = 0;
         cJSON_ArrayForEach(event, events) {
             ++ordinal;
             int anchor = number(event, "at");
             if (anchor < 0 || anchor > count || !visible[anchor]) continue;
-            replay(state, event);
+            if (!replay(state,event)) goto failed;
             if (!strcmp(js(event,"type"),"character")) {
                 Json *member = named(at(state,"party"),js(event,"name"));
-                if (member && !number(member,"id")) integer(member,"id",ordinal);
+                if (member && !number(member,"id") && !json_store(member,"id",cJSON_CreateNumber(ordinal))) goto failed;
             }
             const char *type=js(event,"type");
             if (!strcmp(type,"character") || !strcmp(type,"npc") || !strcmp(type,"npcplace")) {
@@ -305,15 +302,41 @@ static Json *world_state(const Json *story, int head)
                 if (member && !*js(member,"entityRef")) {
                     char ref[32];
                     snprintf(ref,sizeof ref,"nwc-%d",ordinal);
-                    set(member,"entityRef",*js(event,"nwcId") ? js(event,"nwcId") : ref);
+                    if (!json_store(member,"entityRef",cJSON_CreateString(*js(event,"nwcId") ? js(event,"nwcId") : ref)))
+                        goto failed;
                 }
             }
-            cJSON_AddItemReferenceToArray(at(state, "events"), event);
+            if (!cJSON_AddItemReferenceToArray(at(state,"events"),event)) goto failed;
         }
-        free(visible);
     }
-    set(state,"room",actor_room(state,js(state,"active")));
+    if (!cJSON_AddStringToObject(state,"room",actor_room(state,js(state,"active")))) goto failed;
+    free(visible);
     return state;
+failed:
+    free(visible);
+    cJSON_Delete(state);
+    return nullptr;
+}
+
+Json *world_occupied_rooms(const Json *story, int head)
+{
+    Json *state=world_state(story,head), *rooms=cJSON_CreateObject();
+    if (!state || !rooms) goto failed;
+    const char *active=js(state,"room");
+    if (*active && named(at(state,"rooms"),active) && !cJSON_AddTrueToObject(rooms,active)) goto failed;
+    const Json *member;
+    cJSON_ArrayForEach(member,at(state,"party")) {
+        const char *name=actor_room(state,js(member,"name"));
+        const Json *room=named(at(state,"rooms"),name);
+        const char *canonical=js(room,"name");
+        if (room && !at(rooms,canonical) && !cJSON_AddTrueToObject(rooms,canonical)) goto failed;
+    }
+    cJSON_Delete(state);
+    return rooms;
+failed:
+    cJSON_Delete(state);
+    cJSON_Delete(rooms);
+    return nullptr;
 }
 
 Json *world_party(const Json *story, int head)
@@ -435,7 +458,7 @@ void world_context(const Json *story, int head, Text *out)
         const char *scope=js(grant,"visibility");
         const bool narrator=!strcmp(scope,"narrator");
         if (!narrator && strcmp(scope,"public")) continue;
-        if (!visible) visible=path_ids(story,head,&count);
+        if (!visible && !(visible=path_ids(story,head,&count))) break;
         const int anchor=number(grant,"anchor");
         if (anchor<0 || anchor>count || !visible[anchor]) continue;
         if (out->len+strlen(js(grant,"fact"))>22000) break;
@@ -636,56 +659,80 @@ Json *world_natural_placement(const Json *story, const char *line)
 static Json *world_event(int head, const char *type, const char *name, const char *text,
                          const char *room, const char *actor)
 {
-    Json *event = cJSON_CreateObject();
-    integer(event,"at",head);
-    set(event,"type",type);
-    set(event,"name",name);
-    set(event,"text",text);
-    set(event,"room",room);
-    if (*actor) set(event,"actor",actor);
-    return event;
+    Json *event=cJSON_CreateObject();
+    if (cJSON_AddNumberToObject(event,"at",head) && cJSON_AddStringToObject(event,"type",type) &&
+        cJSON_AddStringToObject(event,"name",name) && cJSON_AddStringToObject(event,"text",text) &&
+        cJSON_AddStringToObject(event,"room",room) && (!*actor || cJSON_AddStringToObject(event,"actor",actor)))
+        return event;
+    cJSON_Delete(event);
+    return nullptr;
+}
+
+static Json *world_array(Json *owner, const char *key)
+{
+    Json *list=at(owner,key);
+    if (cJSON_IsArray(list)) return list;
+    list=cJSON_CreateArray();
+    return json_store(owner,key,list) ? list : nullptr;
 }
 
 static bool save_event(Json *story, int head, const char *type, const char *name,
                        const char *text, const char *room, const char *actor)
 {
-    Json *events = array(world_object(story),"events");
-    Json *event = world_event(head,type,name,text,room,actor);
-    if (!strcmp(type,"character")) integer(event,"id",cJSON_GetArraySize(events)+1);
-    if (!cJSON_AddItemToArray(events,event)) abort();
-    return true;
+    Json *world=at(story,"world");
+    if (!cJSON_IsObject(world)) {
+        world=cJSON_CreateObject();
+        if (!json_store(story,"world",world)) return false;
+    }
+    Json *events=world_array(world,"events");
+    Json *event=world_event(head,type,name,text,room,actor);
+    const int count=cJSON_GetArraySize(events);
+    if (!strcmp(type,"character") && (count==INT_MAX || !cJSON_AddNumberToObject(event,"id",count+1))) {
+        cJSON_Delete(event); return false;
+    }
+    return json_push(events,event);
 }
 
 static Json *compiled_event(int head, const Json *entry, const char *type, const char *room)
 {
     Json *event=world_event(head,type,js(entry,"name"),js(entry,"description"),room,"");
     if (*js(entry,"ref")) {
-        set(event,"wirRef",js(entry,"ref"));
-        set(event,"wirType",js(entry,"type"));
-        if (*js(entry,"parent")) set(event,"wirParent",js(entry,"parent"));
-        if (cJSON_IsTrue(at(entry,"externalParent"))) set(event,"nwcParent",js(entry,"parent"));
+        if (!cJSON_AddStringToObject(event,"wirRef",js(entry,"ref")) ||
+            !cJSON_AddStringToObject(event,"wirType",js(entry,"type")) ||
+            (*js(entry,"parent") && !cJSON_AddStringToObject(event,"wirParent",js(entry,"parent"))) ||
+            (cJSON_IsTrue(at(entry,"externalParent")) &&
+             !cJSON_AddStringToObject(event,"nwcParent",js(entry,"parent")))) goto failed;
     }
     if (*js(entry,"holder")) {
-        set(event,"owner",js(entry,"holder")); set(event,"wirHolder",js(entry,"holderRef"));
-        put(event,"carried",cJSON_CreateTrue()); put(event,"worn",cJSON_Duplicate(at(entry,"worn"),false));
+        if (!cJSON_AddStringToObject(event,"owner",js(entry,"holder")) ||
+            !cJSON_AddStringToObject(event,"wirHolder",js(entry,"holderRef")) ||
+            !cJSON_AddTrueToObject(event,"carried") ||
+            !json_store(event,"worn",cJSON_Duplicate(at(entry,"worn"),false))) goto failed;
     }
     if (*js(entry,"target")) {
-        set(event,"target",js(entry,"target")); set(event,"relation",js(entry,"relation"));
-        set(event,"wirTarget",js(entry,"targetRef"));
+        if (!cJSON_AddStringToObject(event,"target",js(entry,"target")) ||
+            !cJSON_AddStringToObject(event,"relation",js(entry,"relation")) ||
+            !cJSON_AddStringToObject(event,"wirTarget",js(entry,"targetRef"))) goto failed;
     }
     const Json *source=at(entry,"provenance");
-    if (source) put(event,"provenance",cJSON_Duplicate(source,true));
+    if (source && !json_store(event,"provenance",cJSON_Duplicate(source,true))) goto failed;
     static const char *const metadata[]={"locks","objective","material","properties","propertyRefs","aliases","tags"};
     for (size_t i=0;i<sizeof metadata/sizeof *metadata;++i)
-        if (at(entry,metadata[i])) put(event,metadata[i],cJSON_Duplicate(at(entry,metadata[i]),true));
+        if (at(entry,metadata[i]) && !json_store(event,metadata[i],cJSON_Duplicate(at(entry,metadata[i]),true)))
+            goto failed;
     return event;
+failed:
+    cJSON_Delete(event);
+    return nullptr;
 }
 
-static void stage_bootstrap_stat(Json *staged, Json *operation, const char *tool)
+static bool stage_bootstrap_stat(Json *staged, Json *operation, const char *tool)
 {
-    set(operation,"type","physical_seed");
-    if (tool) set(operation,"neutrino_tool",tool);
-    if (!cJSON_AddItemToArray(staged,operation)) abort();
+    if (!cJSON_AddStringToObject(operation,"type","physical_seed") ||
+        (tool && !cJSON_AddStringToObject(operation,"neutrino_tool",tool))) {
+        cJSON_Delete(operation); return false;
+    }
+    return json_push(staged,operation);
 }
 
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error)
@@ -694,6 +741,7 @@ Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Tex
     Json *accepted=nullptr;
     const Json *rooms=at(state,"rooms"), *entry;
     WorldIndex names={0}, people={0}, edges={0}, objects={0}, scopes={0};
+    if (!state || !staged) goto memory;
     if (!world_index_open(&names,(size_t)cJSON_GetArraySize(rooms)+cJSON_GetArraySize(at(draft,"rooms"))) ||
         !world_index_open(&people,(size_t)cJSON_GetArraySize(at(state,"party"))+
                           cJSON_GetArraySize(at(state,"npc"))+cJSON_GetArraySize(at(draft,"characters"))+
@@ -729,7 +777,7 @@ Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Tex
         if (!valid_name(name) || !*text || strlen(text)>600 || !world_index_add(&names,name,nullptr,entry)) {
             format(error,"Invalid room or duplicate room name: %s.",name); goto invalid;
         }
-        if (!cJSON_AddItemToArray(staged,compiled_event(head,entry,"room",""))) abort();
+        if (!json_push(staged,compiled_event(head,entry,"room",""))) goto memory;
     }
     cJSON_ArrayForEach(entry,at(draft,"links")) {
         const Json *from=world_index_find(&names,js(entry,"from"),nullptr);
@@ -739,12 +787,13 @@ Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Tex
         }
         if (!world_index_add(&edges,js(from,"name"),js(to,"name"),entry)) continue;
         Json *event=world_event(head,"link",js(from,"name"),"",js(to,"name"),"");
+        if (!json_push(staged,event)) goto memory;
         if (*js(entry,"fromRef") && *js(entry,"toRef")) {
-            set(event,"wirFrom",js(entry,"fromRef")); set(event,"wirTo",js(entry,"toRef"));
-            if (cJSON_IsTrue(at(entry,"externalFrom"))) set(event,"nwcFrom",js(entry,"fromRef"));
-            if (cJSON_IsTrue(at(entry,"externalTo"))) set(event,"nwcTo",js(entry,"toRef"));
+            if (!cJSON_AddStringToObject(event,"wirFrom",js(entry,"fromRef")) ||
+                !cJSON_AddStringToObject(event,"wirTo",js(entry,"toRef")) ||
+                (cJSON_IsTrue(at(entry,"externalFrom")) && !cJSON_AddStringToObject(event,"nwcFrom",js(entry,"fromRef"))) ||
+                (cJSON_IsTrue(at(entry,"externalTo")) && !cJSON_AddStringToObject(event,"nwcTo",js(entry,"toRef")))) goto memory;
         }
-        if (!cJSON_AddItemToArray(staged,event)) abort();
     }
     for (int npc=0;npc<2;++npc) {
         const Json *characters=at(draft,npc ? "npcs" : "characters");
@@ -754,7 +803,7 @@ Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Tex
             if (!valid_name(name) || !*text || strlen(text)>600 || !room || !world_index_add(&people,name,nullptr,entry)) {
                 format(error,"Invalid, duplicate, or unplaced character: %s.",name); goto invalid;
             }
-            if (!cJSON_AddItemToArray(staged,compiled_event(head,entry,npc ? "npc" : "character",js(room,"name")))) abort();
+            if (!json_push(staged,compiled_event(head,entry,npc ? "npc" : "character",js(room,"name")))) goto memory;
         }
     }
     cJSON_ArrayForEach(entry,at(draft,"entities")) {
@@ -765,27 +814,27 @@ Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Tex
             (object && (!room || !world_index_add(&objects,name,nullptr,entry)))) {
             format(error,"Invalid hierarchy entity or object: %s.",name); goto invalid;
         }
-        if (!cJSON_AddItemToArray(staged,compiled_event(head,entry,object ? "item" : "hierarchy",js(room,"name")))) abort();
+        if (!json_push(staged,compiled_event(head,entry,object ? "item" : "hierarchy",js(room,"name")))) goto memory;
         const Json *score=at(at(entry,"properties"),"score");
         if (!strcmp(js(entry,"type"),"relationship") && score) {
             const Json *participants=at(entry,"participants");
             Json *bond=cJSON_CreateObject();
-            set(bond,"actor",js(participants,"from")); set(bond,"other",js(participants,"to"));
-            integer(bond,"value",score->valueint);
-            stage_bootstrap_stat(staged,bond,"bond");
+            if (!cJSON_AddStringToObject(bond,"actor",js(participants,"from")) ||
+                !cJSON_AddStringToObject(bond,"other",js(participants,"to")) ||
+                !cJSON_AddNumberToObject(bond,"value",score->valueint)) { cJSON_Delete(bond); goto memory; }
+            if (!stage_bootstrap_stat(staged,bond,"bond")) goto memory;
         }
     }
     cJSON_ArrayForEach(entry,at(draft,"knowledge")) {
         Json *record=cJSON_Duplicate(entry,true);
-        set(record,"type","knowledge_seed");
-        if (!cJSON_AddItemToArray(staged,record)) abort();
+        if (!json_push(staged,record) || !json_store(record,"type",cJSON_CreateString("knowledge_seed"))) goto memory;
     }
     if (at(draft,"physical")) {
         Json *ops=simulation_bootstrap_plan(story,head,at(draft,"physical"),error);
         if (!ops) goto invalid;
         while (ops->child) {
             Json *operation=cJSON_DetachItemViaPointer(ops,ops->child);
-            stage_bootstrap_stat(staged,operation,nullptr);
+            if (!stage_bootstrap_stat(staged,operation,nullptr)) { cJSON_Delete(ops); goto memory; }
         }
         cJSON_Delete(ops);
     }
@@ -795,20 +844,22 @@ Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Tex
             append(error,"The starting room is unavailable."); goto invalid;
         }
         Json *move=world_event(head,"move",js(start,"location"),"","","");
-        if (!cJSON_AddItemToArray(staged,move)) abort();
+        if (!json_push(staged,move)) goto memory;
     }
     if (*js(start,"weather")) {
         Json *weather=world_event(head,"weather","Weather",js(start,"weather"),"","");
-        if (!cJSON_AddItemToArray(staged,weather)) abort();
+        if (!json_push(staged,weather)) goto memory;
     }
     for (int step=0;step<2;++step) {
         const Json *minutes=at(start,step ? "step" : "minute");
         if (!minutes) continue;
         Json *clock=cJSON_CreateObject();
-        put(clock,"minutes",cJSON_Duplicate(minutes,false));
-        stage_bootstrap_stat(staged,clock,step ? "auto_time" : "set_time");
+        if (!json_store(clock,"minutes",cJSON_Duplicate(minutes,false))) { cJSON_Delete(clock); goto memory; }
+        if (!stage_bootstrap_stat(staged,clock,step ? "auto_time" : "set_time")) goto memory;
     }
     goto done;
+memory:
+    append(error,"Could not allocate world event staging. Previous world preserved.");
 invalid:
     cJSON_Delete(staged); staged=nullptr;
 done:
@@ -817,73 +868,93 @@ done:
     return staged;
 }
 
-void world_append_events(Json *story, int head, Json *staged)
+/* The caller publishes the candidate story only if all staged events can be bound. */
+bool world_append_events(Json *story, int head, Json *staged)
 {
-    Json *events=array(world_object(story),"events"), *event;
+    if (!staged) return false;
+    Json *world=at(story,"world");
+    if (!cJSON_IsObject(world)) {
+        world=cJSON_CreateObject();
+        if (!json_store(story,"world",world)) return false;
+    }
+    Json *events=world_array(world,"events"), *event=nullptr;
     int ordinal=cJSON_GetArraySize(events);
     WorldIndex refs={0};
-    if (!world_index_open(&refs,(size_t)cJSON_GetArraySize(staged))) abort();
-    cJSON_ArrayForEach(event,staged) {
-        if (!strcmp(js(event,"type"),"knowledge_seed") || !strcmp(js(event,"type"),"physical_seed")) continue;
+    if (!events || !world_index_open(&refs,(size_t)cJSON_GetArraySize(staged))) return false;
+    Json *entry;
+    cJSON_ArrayForEach(entry,staged) {
+        if (!strcmp(js(entry,"type"),"knowledge_seed") || !strcmp(js(entry,"type"),"physical_seed")) continue;
         char id[32];
+        if (ordinal==INT_MAX) goto failed;
         snprintf(id,sizeof id,"nwc-%d",++ordinal);
-        set(event,"nwcId",id);
-        if (*js(event,"wirRef")) world_index_add(&refs,js(event,"wirRef"),nullptr,event);
-        if (!strcmp(js(event,"type"),"character")) integer(event,"id",ordinal);
+        if (!json_store(entry,"nwcId",cJSON_CreateString(id)) ||
+            (*js(entry,"wirRef") && !world_index_add(&refs,js(entry,"wirRef"),nullptr,entry)) ||
+            (!strcmp(js(entry,"type"),"character") && !json_store(entry,"id",cJSON_CreateNumber(ordinal)))) goto failed;
     }
-    while (staged->child) {
-        event=cJSON_DetachItemViaPointer(staged,staged->child);
+    while ((event=cJSON_DetachItemViaPointer(staged,staged->child))) {
         if (!strcmp(js(event,"type"),"physical_seed")) {
             cJSON_DeleteItemFromObjectCaseSensitive(event,"type");
-            simulation_bootstrap_append(story,head,event);
-            cJSON_Delete(event); continue;
+            if (!simulation_bootstrap_append(story,head,event)) goto failed;
+            cJSON_Delete(event);
+            continue;
         }
         if (!strcmp(js(event,"type"),"knowledge_seed")) {
             const Json *recipient=world_index_find(&refs,js(event,"recipientRef"),nullptr);
             const Json *scope=world_index_find(&refs,js(event,"scopeRef"),nullptr);
             cJSON_DeleteItemFromObjectCaseSensitive(event,"type");
-            if (recipient) set(event,"recipientId",js(recipient,"nwcId"));
-            if (scope) set(event,"scopeId",js(scope,"nwcId"));
-            else if (cJSON_IsTrue(at(event,"externalScope"))) set(event,"scopeId",js(event,"scopeRef"));
+            if ((recipient && !json_store(event,"recipientId",cJSON_CreateString(js(recipient,"nwcId")))) ||
+                ((scope || cJSON_IsTrue(at(event,"externalScope"))) &&
+                 !json_store(event,"scopeId",cJSON_CreateString(scope ? js(scope,"nwcId") : js(event,"scopeRef")))) ||
+                !json_store(event,"anchor",cJSON_CreateNumber(head))) goto failed;
             cJSON_DeleteItemFromObjectCaseSensitive(event,"externalScope");
-            integer(event,"anchor",head);
-            if (!cJSON_AddItemToArray(array(story,"characterKnowledge"),event)) abort();
+            if (!cJSON_AddItemToArray(world_array(story,"characterKnowledge"),event)) goto failed;
             continue;
         }
-        const char *parent=js(event,"wirParent");
-        if (*parent && !*js(event,"nwcParent")) set(event,"nwcParent",js(world_index_find(&refs,parent,nullptr),"nwcId"));
-        if (*js(event,"wirFrom")) {
-            if (!*js(event,"nwcFrom")) set(event,"nwcFrom",js(world_index_find(&refs,js(event,"wirFrom"),nullptr),"nwcId"));
-            if (!*js(event,"nwcTo")) set(event,"nwcTo",js(world_index_find(&refs,js(event,"wirTo"),nullptr),"nwcId"));
+        static const char *const bindings[][2]={
+            {"wirParent","nwcParent"},{"wirFrom","nwcFrom"},{"wirTo","nwcTo"},
+            {"wirHolder","nwcHolder"},{"wirTarget","nwcTarget"}
+        };
+        for (size_t i=0;i<sizeof bindings/sizeof *bindings;++i) {
+            const char *ref=js(event,bindings[i][0]), *field=bindings[i][1];
+            if (*ref && !*js(event,field) &&
+                !json_store(event,field,cJSON_CreateString(js(world_index_find(&refs,ref,nullptr),"nwcId"))))
+                goto failed;
         }
-        if (*js(event,"wirHolder")) set(event,"nwcHolder",js(world_index_find(&refs,js(event,"wirHolder"),nullptr),"nwcId"));
-        if (*js(event,"wirTarget")) set(event,"nwcTarget",js(world_index_find(&refs,js(event,"wirTarget"),nullptr),"nwcId"));
         Json *properties=at(event,"properties");
         const Json *reference;
         cJSON_ArrayForEach(reference,at(event,"propertyRefs")) {
             const Json *target=world_index_find(&refs,reference->valuestring,nullptr);
-            if (target) set(properties,reference->string,js(target,"nwcId"));
+            if (target && !json_store(properties,reference->string,cJSON_CreateString(js(target,"nwcId")))) goto failed;
         }
         cJSON_DeleteItemFromObjectCaseSensitive(event,"propertyRefs");
         if (!strcmp(js(event,"type"),"character") && *js(event,"objective")) {
             Json *profiles=at(story,"autopilot");
-            if (!cJSON_IsObject(profiles)) put(story,"autopilot",profiles=cJSON_CreateObject());
+            if (!cJSON_IsObject(profiles)) {
+                profiles=cJSON_CreateObject();
+                if (!json_store(story,"autopilot",profiles)) goto failed;
+            }
             Json *profile=cJSON_CreateObject();
             char key[24];
             snprintf(key,sizeof key,"%d",number(event,"id"));
-            set(profile,"objective",js(event,"objective"));
-            put(profiles,key,profile);
+            if (!cJSON_AddStringToObject(profile,"objective",js(event,"objective"))) {
+                cJSON_Delete(profile); goto failed;
+            }
+            if (!json_store(profiles,key,profile)) goto failed;
         }
         if (!strcmp(js(event,"type"),"entity_rename")) {
             const char *kind=js(event,"kind");
-            if (!strcmp(kind,"character") || !strcmp(kind,"npc"))
-                put(story,"worldActorRenames",cJSON_CreateTrue());
-            simulation_append_rename(story,head,event);
+            if ((!strcmp(kind,"character") || !strcmp(kind,"npc")) &&
+                !json_store(story,"worldActorRenames",cJSON_CreateTrue())) goto failed;
+            if (!simulation_append_rename(story,head,event)) goto failed;
         }
-        integer(event,"at",head);
-        if (!cJSON_AddItemToArray(events,event)) abort();
+        if (!json_store(event,"at",cJSON_CreateNumber(head)) || !cJSON_AddItemToArray(events,event)) goto failed;
     }
     world_index_close(&refs);
+    return true;
+failed:
+    cJSON_Delete(event);
+    world_index_close(&refs);
+    return false;
 }
 
 typedef enum { PROJ_ROOM, PROJ_PARTY, PROJ_NPC, PROJ_ITEM, PROJ_LINK, PROJ_BUCKETS } ProjectionBucket;
@@ -1063,6 +1134,7 @@ Json *world_wir(const Json *story, int head)
     const Json *world=at(story,"world"), *events=at(world,"events"), *event;
     const Json *rooms=at(world,"rooms"), *links=at(world,"links");
     Json *document=cJSON_CreateObject(), *entities=cJSON_AddArrayToObject(document,"entities");
+    if (!entities) { cJSON_Delete(document); return nullptr; }
     WorldIndex indices[PROJ_BUCKETS]={0}, metadata={0};
     size_t metadata_count=0;
     bool contains_renames=false;
@@ -1105,6 +1177,12 @@ Json *world_wir(const Json *story, int head)
     }
     ordinal=0;
     bool *visible=path_ids(story,head,&count);
+    if (!visible) {
+        for (size_t i=0;i<PROJ_BUCKETS;++i) world_index_close(&indices[i]);
+        world_index_close(&metadata);
+        cJSON_Delete(document);
+        return nullptr;
+    }
     cJSON_ArrayForEach(event,events) {
         ++ordinal;
         const int anchor=number(event,"at");

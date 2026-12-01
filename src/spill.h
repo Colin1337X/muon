@@ -21,7 +21,7 @@ typedef struct { PhysicsBox box; const char *name; } SpillSurface;
 
 Spill *spill_add(SpillSet *set);
 bool spill_load(SpillSet *set, const Json *room);
-void spill_store(const SpillSet *set, Json *room);
+bool spill_store(const SpillSet *set, Json *room);
 void spill_release(SpillSet *set);
 void spill_advance(SpillSet *set, const PhysicsBox *room, const SpillSurface surfaces[], int count,
                    double gravity, double start, double end, Parallel *workers);
