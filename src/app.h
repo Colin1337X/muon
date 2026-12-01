@@ -174,7 +174,7 @@ typedef struct {
 
 typedef struct {
     Json *menu, *running, *draft, *draft_journal;
-    Json *draft_tasks;
+    Json *draft_tasks, *regeneration_scope;
     const Json *bound_story;
     Json *accepted_document;
     WirCatalog *accepted_catalog, *draft_catalog;
@@ -192,8 +192,10 @@ typedef struct {
     int task_token_budget;
     double task_reported_tokens;
     char draft_origin[17], draft_name[71], regenerate_ref[71], planning_ref[71];
+    char approach_target[71];
+    int approach_actor;
     bool draft_stale, draft_validated, hierarchical_job, planning_job;
-    bool task_run;
+    bool task_run, approach_review;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;
 
