@@ -93,6 +93,7 @@ void story_expand_names(const Json *story, const char *source, Text *out);
 Json *story_path(const Json *story, int head);
 Json *story_path_tail(const Json *story, int head, int limit);
 int workspace_context_budget(const Workspace *ws);
+size_t chat_prompt_tokens_estimate(const Json *messages);
 void narrator_add_history(Json *messages, const Json *path, int covered, int insertion,
                           int budget, Text *trace);
 void workspace_demo(Workspace *ws);

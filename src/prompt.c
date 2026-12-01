@@ -24,14 +24,20 @@ static size_t message_tokens(const Json *message, const char *speaker)
         (*speaker ? text_tokens(speaker) + 2 : 0);
 }
 
-void narrator_add_history(Json *messages, const Json *path, int covered, int insertion,
-                          int budget, Text *trace)
+size_t chat_prompt_tokens_estimate(const Json *messages)
 {
     enum { GENERATION_FRAMING = 12 };
     size_t used = GENERATION_FRAMING;
     const Json *message;
     cJSON_ArrayForEach(message, messages) used += message_tokens(message, "");
-    size_t required = used;
+    return used;
+}
+
+void narrator_add_history(Json *messages, const Json *path, int covered, int insertion,
+                          int budget, Text *trace)
+{
+    const size_t required = chat_prompt_tokens_estimate(messages);
+    size_t used = required;
     int room = NEUTRINO_GATEWAY_MESSAGE_LIMIT - cJSON_GetArraySize(messages);
     int count = cJSON_GetArraySize(path), first = count > 0 ? count - 1 : 0;
     const Json *last = count ? path->child->prev : NULL;

@@ -240,7 +240,7 @@ static bool top_down_example(void)
         "{\"ref\":\"task-6-1\",\"type\":\"room\",\"name\":\"Hall\",\"description\":\"A hall.\"},"
         "{\"ref\":\"task-6-2\",\"type\":\"room\",\"name\":\"Quay\",\"description\":\"A quay.\"}]}");
     int room_task=0;
-    Json *proposal=wir_top_down_plan(wir_find(document,"entities","world"),3,2,2,&room_task,&error);
+    Json *proposal=wir_top_down_plan(wir_find(document,"entities","world"),3,2,2,false,&room_task,&error);
     Json *plan=wir_task_plan(document,proposal,&error);
     bool ok=plan && cJSON_GetArraySize(plan)==8 && room_task==6 &&
         number(cJSON_GetArrayItem(plan,1),"count")==3 &&
@@ -251,9 +251,67 @@ static bool top_down_example(void)
     ok=ok && wir_edit(document,edit,&error);
     Json *compiled=wir_compile(document,&error);
     ok=ok && compiled && cJSON_GetArraySize(at(compiled,"links"))==1;
+    Json *setup=wir_top_down_plan(wir_find(document,"entities","world"),3,2,2,true,&room_task,&error);
+    Json *extra=wir_task_plan(document,setup,&error);
+    const Json *layout=cJSON_GetArrayItem(extra,8), *grant=cJSON_GetArrayItem(extra,10);
+    ok=ok && cJSON_GetArraySize(extra)==11 && cJSON_GetArraySize(at(layout,"after"))==2 &&
+        !strcmp(js(grant,"parent"),"task-7-2") && !wir_task_dependencies_done(extra,layout);
+    cJSON_Delete(extra); cJSON_Delete(setup);
     if (!ok) fprintf(stderr,"Top-down hierarchy fixture: %s\n",str(&error));
     cJSON_Delete(compiled); cJSON_Delete(edit); cJSON_Delete(plan);
     cJSON_Delete(proposal); cJSON_Delete(document); release(&error);
+    return ok;
+}
+
+static bool generated_setup_example(void)
+{
+    Json *document=cJSON_Parse(fixture);
+    Json *entry=cJSON_Parse("{\"size\":[8,6,4],\"objects\":[{\"ref\":\"desk\","
+        "\"min\":[1,2,0],\"max\":[3,3,1]}]}");
+    Json *layout=wir_setup_task_record(document,"layout","hall","layout",entry);
+    const Json *operation=cJSON_GetArrayItem(at(layout,"setup"),0);
+    bool ok=layout && !strcmp(js(operation,"name"),"Desk") && !at(operation,"mass_kg");
+    set(cJSON_GetArrayItem(at(entry,"objects"),0),"ref","unknown");
+    Json *bad=wir_setup_task_record(document,"layout","hall","bad",entry);
+    ok=ok && !bad;
+    cJSON_Delete(bad); cJSON_Delete(entry);
+    entry=cJSON_Parse("{\"kind\":\"memory\",\"text\":\"The red bell is cracked.\"}");
+    Json *knowledge=wir_setup_task_record(document,"private-knowledge","lee","memory",entry);
+    ok=ok && knowledge && !strcmp(js(knowledge,"recipient"),"lee") &&
+        !strcmp(js(knowledge,"visibility"),"private");
+    set(entry,"recipient","hall");
+    bad=wir_setup_task_record(document,"private-knowledge","lee","bad",entry);
+    ok=ok && !bad;
+    cJSON_Delete(bad); cJSON_Delete(entry);
+    if (layout && knowledge) {
+        if (!cJSON_AddItemToArray(cJSON_AddArrayToObject(document,"physical"),layout) ||
+            !cJSON_AddItemToArray(cJSON_AddArrayToObject(document,"knowledge"),knowledge)) abort();
+        Text error={0};
+        Json *draft=wir_compile(document,&error), *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1}]}");
+        Json *events=draft ? world_bootstrap_events(story,1,draft,&error) : nullptr;
+        ok=ok && events;
+        if (events) {
+            world_append_events(story,1,events);
+            Json *physical=simulation_state(story,1);
+            const Json *room=cJSON_GetArrayItem(at(at(physical,"physics"),"rooms3d"),0);
+            ok=ok && cJSON_GetArraySize(at(room,"objects"))==1 &&
+                !cJSON_GetArraySize(at(physical,"resolvedParameters"));
+            cJSON_Delete(physical);
+            Text narrator={0};
+            world_context(story,1,&narrator);
+            Preview perspective={.story=story,.parent=1};
+            append(&perspective.speaker,"Lee");
+            Json *messages=cJSON_CreateArray();
+            world_character_messages(&perspective,messages);
+            ok=ok && !strstr(str(&narrator),"red bell") && strstr(js(messages->child,"content"),"red bell");
+            cJSON_Delete(messages); release(&perspective.speaker); release(&narrator);
+        }
+        cJSON_Delete(events); cJSON_Delete(story); cJSON_Delete(draft); release(&error);
+    } else {
+        cJSON_Delete(layout); cJSON_Delete(knowledge);
+    }
+    if (!ok) fprintf(stderr,"Generated geometry or private knowledge failed validation.\n");
+    cJSON_Delete(document);
     return ok;
 }
 
@@ -512,7 +570,8 @@ int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
-        !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example();
+        !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
+        !generated_setup_example();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

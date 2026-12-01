@@ -370,9 +370,14 @@ static void parse_request(Client *c, const char *token, Gateway *gateway)
             entries->valuedouble==entries->valueint && world_entities &&
             !strncmp(c->route.model,"koboldcpp/",10) && strcmp(env("NEUTRINO_COMPILER_SCHEMA","1"),"0")) {
             const int count=entries->valueint;
+            const char *type=js(body,"neutrino_world_type");
+            const char *setup=wir_setup_task_schema(type);
             Text properties={0};
-            const bool typed=wir_generation_property_schema(js(body,"neutrino_world_type"),&properties);
-            const int size=snprintf(c->compiler_schema,sizeof c->compiler_schema,
+            const bool typed=!setup && wir_generation_property_schema(type,&properties);
+            const int size=setup ? snprintf(c->compiler_schema,sizeof c->compiler_schema,
+                "{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\",\"minItems\":%d,\"maxItems\":%d,"
+                "\"items\":%s}},\"required\":[\"entries\"],\"additionalProperties\":false}",count,count,setup) :
+                snprintf(c->compiler_schema,sizeof c->compiler_schema,
                 "{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\",\"minItems\":%d,\"maxItems\":%d,"
                 "\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},"
                 "\"description\":{\"type\":\"string\"}%s%s},\"required\":[\"name\",\"description\"%s],"

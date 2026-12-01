@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,121 @@ static const Json *deferred_parent(const Json *tasks, const Json *dependencies, 
         const Json *parent=cJSON_GetArrayItem(tasks,id-1);
         if (!errno && !*end && ordinal>0 && ordinal<=number(parent,"count")) return parent;
     }
+    return nullptr;
+}
+
+bool wir_task_scope(const char *parent, const char *type, int count)
+{
+    if (count<1) return false;
+    if (!strcmp(type,"layout")) return count==1 && !strcmp(parent,"room");
+    if (!strcmp(type,"private-knowledge"))
+        return !strcmp(parent,"character") || !strcmp(parent,"npc");
+    return wir_child_type(parent,type);
+}
+
+const char *wir_setup_task_group(const char *type)
+{
+    if (!strcmp(type,"layout")) return "physical";
+    if (!strcmp(type,"private-knowledge")) return "knowledge";
+    return nullptr;
+}
+
+#define COORDINATES "{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3}"
+const char *wir_setup_task_schema(const char *type)
+{
+    if (!strcmp(type,"layout"))
+        return "{\"type\":\"object\",\"properties\":{\"size\":" COORDINATES ","
+            "\"objects\":{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"object\","
+            "\"properties\":{\"ref\":{\"type\":\"string\"},\"min\":" COORDINATES ",\"max\":" COORDINATES "},"
+            "\"required\":[\"ref\",\"min\",\"max\"],\"additionalProperties\":false}}},"
+            "\"required\":[\"size\",\"objects\"],\"additionalProperties\":false}";
+    if (!strcmp(type,"private-knowledge"))
+        return "{\"type\":\"object\",\"properties\":{\"kind\":{\"enum\":[\"belief\",\"memory\","
+            "\"hearsay\",\"observed\",\"assumption\"]},\"text\":{\"type\":\"string\"}},"
+            "\"required\":[\"kind\",\"text\"],\"additionalProperties\":false}";
+    return nullptr;
+}
+#undef COORDINATES
+
+static bool task_vector(const Json *vector, double xyz[3])
+{
+    if (!cJSON_IsArray(vector) || cJSON_GetArraySize(vector)!=3) return false;
+    for (int i=0;i<3;++i) {
+        const Json *value=cJSON_GetArrayItem(vector,i);
+        if (!cJSON_IsNumber(value) || !isfinite(value->valuedouble)) return false;
+        xyz[i]=value->valuedouble;
+    }
+    return true;
+}
+
+static bool copy_field(Json *object, const Json *source, const char *key)
+{
+    Json *copy=cJSON_Duplicate(at(source,key),true);
+    if (copy && cJSON_AddItemToObject(object,key,copy)) return true;
+    cJSON_Delete(copy);
+    return false;
+}
+
+static bool setup_geometry(Json *record, const Json *document, const Json *room, const Json *entry)
+{
+    const Json *objects=at(entry,"objects"), *box;
+    const char *parent=js(room,"ref");
+    double size[3];
+    if (cJSON_GetArraySize(entry)!=2 || !task_vector(at(entry,"size"),size) ||
+        !cJSON_IsArray(objects) || cJSON_GetArraySize(objects)>8) return false;
+    for (int i=0;i<3;++i) if (size[i]<=0) return false;
+    cJSON_ArrayForEach(box,at(document,"physical"))
+        if (wir_find(document,"entities",js(box,"room"))==room) return false;
+    if (!cJSON_AddStringToObject(record,"room",parent)) return false;
+    const double origin[3]={0};
+    Json *min=cJSON_CreateDoubleArray(origin,3), *max=cJSON_CreateDoubleArray(size,3);
+    if (!min || !cJSON_AddItemToObject(record,"min",min)) { cJSON_Delete(min); cJSON_Delete(max); return false; }
+    if (!max || !cJSON_AddItemToObject(record,"max",max)) { cJSON_Delete(max); return false; }
+    Json *setup=cJSON_AddArrayToObject(record,"setup");
+    if (!setup) return false;
+    const Json *placed[8];
+    size_t count=0;
+    cJSON_ArrayForEach(box,objects) {
+        const Json *object=wir_find(document,"entities",js(box,"ref"));
+        double lo[3], hi[3];
+        if (!cJSON_IsObject(box) || cJSON_GetArraySize(box)!=3 || strcmp(js(object,"type"),"object") ||
+            wir_find(document,"entities",js(object,"parent"))!=room ||
+            at(object,"carriedBy") || cJSON_IsTrue(at(object,"external")) ||
+            !task_vector(at(box,"min"),lo) || !task_vector(at(box,"max"),hi)) return false;
+        for (size_t i=0;i<count;++i) if (placed[i]==object) return false;
+        placed[count++]=object;
+        for (int i=0;i<3;++i) if (lo[i]<0 || hi[i]<=lo[i] || hi[i]>size[i]) return false;
+        Json *operation=cJSON_CreateObject();
+        if (!operation || !cJSON_AddItemToArray(setup,operation)) { cJSON_Delete(operation); return false; }
+        if (!cJSON_AddStringToObject(operation,"neutrino_tool","scene_place") ||
+            !cJSON_AddStringToObject(operation,"kind","object") ||
+            !cJSON_AddStringToObject(operation,"name",js(object,"name")) ||
+            !copy_field(operation,box,"min") || !copy_field(operation,box,"max")) return false;
+    }
+    return true;
+}
+
+Json *wir_setup_task_record(const Json *document, const char *type, const char *parent,
+                            const char *ref, const Json *entry)
+{
+    const Json *scope=wir_find(document,"entities",parent);
+    if (!scope || !cJSON_IsObject(entry) || !wir_setup_task_group(type) ||
+        !wir_task_scope(js(scope,"type"),type,1)) return nullptr;
+    Json *record=cJSON_CreateObject();
+    if (!record || !cJSON_AddStringToObject(record,"ref",ref)) goto invalid;
+    if (!strcmp(type,"layout")) {
+        if (setup_geometry(record,document,scope,entry)) return record;
+    } else {
+        const char *kind=js(entry,"kind"), *knowledge=js(entry,"text");
+        if (cJSON_GetArraySize(entry)==2 && *knowledge && strlen(knowledge)<=600 &&
+            (!strcmp(kind,"belief") || !strcmp(kind,"memory") || !strcmp(kind,"hearsay") ||
+             !strcmp(kind,"observed") || !strcmp(kind,"assumption")) &&
+            cJSON_AddStringToObject(record,"visibility","private") &&
+            cJSON_AddStringToObject(record,"recipient",js(scope,"ref")) &&
+            copy_field(record,entry,"kind") && copy_field(record,entry,"text")) return record;
+    }
+invalid:
+    cJSON_Delete(record);
     return nullptr;
 }
 
@@ -69,7 +185,7 @@ Json *wir_task_plan(const Json *document, const Json *proposal, Text *error)
         }
         const Json *scope=wir_find(document,"entities",parent);
         if (!scope) scope=deferred_parent(tasks,after,parent);
-        if (!scope || !wir_child_type(js(scope,"type"),type)) {
+        if (!scope || !wir_task_scope(js(scope,"type"),type,count)) {
             format(error,"Task %d cannot place %.*s under %.*s. Use an exact draft reference and a compatible child type.",
                 id,32,type,70,parent);
             goto invalid;
@@ -87,6 +203,14 @@ invalid:
     return nullptr;
 }
 
+static bool add_dependency(Json *dependencies, int id)
+{
+    Json *number=cJSON_CreateNumber(id);
+    if (number && cJSON_AddItemToArray(dependencies,number)) return true;
+    cJSON_Delete(number);
+    return false;
+}
+
 static bool add_hierarchy_task(Json *tasks, const char *parent, const char *type, int count, int after)
 {
     Json *task=cJSON_CreateObject();
@@ -94,13 +218,12 @@ static bool add_hierarchy_task(Json *tasks, const char *parent, const char *type
     if (!cJSON_AddStringToObject(task,"parent",parent) || !cJSON_AddStringToObject(task,"type",type) ||
         !cJSON_AddNumberToObject(task,"count",count)) return false;
     if (!after) return true;
-    Json *dependencies=cJSON_AddArrayToObject(task,"after"), *id=cJSON_CreateNumber(after);
-    if (dependencies && id && cJSON_AddItemToArray(dependencies,id)) return true;
-    cJSON_Delete(id);
-    return false;
+    Json *dependencies=cJSON_AddArrayToObject(task,"after");
+    return dependencies && add_dependency(dependencies,after);
 }
 
-Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, int *room_task, Text *error)
+Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, bool setup,
+                        int *room_task, Text *error)
 {
     const char *type=js(root,"type");
     if (!*js(root,"ref") || (strcmp(type,"room") && !wir_child_type(type,"room")) ||
@@ -132,6 +255,16 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
     }
     if (!add_hierarchy_task(tasks,parent,"character",characters,previous) ||
         !add_hierarchy_task(tasks,parent,"object",1,previous)) goto memory;
+    if (setup) {
+        const int character_task=previous+1, object_task=previous+2;
+        if (characters>INT_MAX-object_task-1) goto memory;
+        if (!add_hierarchy_task(tasks,parent,"layout",1,object_task) ||
+            (previous && !add_dependency(at(tasks->child->prev,"after"),previous))) goto memory;
+        for (int i=1;i<=characters;++i) {
+            snprintf(generated,sizeof generated,"task-%d-%d",character_task,i);
+            if (!add_hierarchy_task(tasks,generated,"private-knowledge",1,character_task)) goto memory;
+        }
+    }
     return plan;
 memory:
     cJSON_Delete(plan);

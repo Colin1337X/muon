@@ -173,13 +173,31 @@ static bool draft_workers_active(const PhaseMenu *p)
     return false;
 }
 
+static uint64_t task_elapsed(const PhaseMenu *p)
+{
+    return p->task_time_used+(p->task_clock_start ? monotonic_ms()-p->task_clock_start : 0);
+}
+
+static bool task_time_exhausted(const PhaseMenu *p)
+{
+    return p->task_time_budget>0 && task_elapsed(p)>=(uint64_t)p->task_time_budget*1000;
+}
+
+static void stop_task_clock(PhaseMenu *p)
+{
+    p->task_time_used=task_elapsed(p);
+    p->task_clock_start=0;
+}
+
 static void reset_task_settings(PhaseMenu *p)
 {
     p->task_workers=1;
     p->task_budget=72;
     p->task_batch=0;
     p->task_token_budget=0;
+    p->task_input_budget=0;
     p->task_output_budget=0;
+    p->task_time_budget=0;
 }
 
 static void synchronize(App *a)
@@ -532,7 +550,10 @@ static void bootstrap_menu(App *a)
         option(a,"Set party size (auto or a number)","/bootstrap party ",true);
         option(a,"Generate a draft","/bootstrap generate",false);
         if (!exact_targets(p)) option(a,"Generate a hierarchy","/bootstrap generate hierarchy",false);
-        if (!p->draft) option(a,"Plan a top-down world","/bootstrap generate top-down ",true);
+        if (!p->draft) {
+            option(a,"Plan a top-down world","/bootstrap generate top-down ",true);
+            option(a,"Plan a world with 3D setup and private knowledge","/bootstrap generate top-down-setup ",true);
+        }
         option(a,"Load WIR JSON","/bootstrap wir ",true);
         if (!p->draft) option(a,"Expand an accepted location","/bootstrap expand ",true);
         if (at(at(a->story,"world"),"events"))
@@ -568,6 +589,7 @@ static void bootstrap_menu(App *a)
             if (!at(p->draft,"wir")) option(a,"Extend this draft","/bootstrap extend",false);
             if (at(p->draft,"wir")) {
                 option(a,"Inspect draft entities","/bootstrap inspect ",true);
+                option(a,"Review a room layout or character knowledge","/bootstrap setup ",true);
                 option(a,"Rename draft entity by reference","/bootstrap rename ",true);
                 option(a,"Edit draft description","/bootstrap edit ",true);
                 option(a,"Lock draft properties","/bootstrap lock ",true);
@@ -584,6 +606,8 @@ static void bootstrap_menu(App *a)
                     option(a,"Plan top-down hierarchy","/bootstrap task hierarchy ",true);
                 option(a,"Choose source conflict policy","/bootstrap source-policy ",true);
                 option(a,"Set task output token budget","/bootstrap task output ",true);
+                option(a,"Set estimated task input token budget","/bootstrap task input ",true);
+                option(a,"Set generation time budget in seconds","/bootstrap task duration ",true);
                 if (!p->draft_tasks) option(a,"Propose a scoped task plan","/bootstrap task plan-model ",true);
                 option(a,"Plan source fact extraction","/bootstrap task extract ",true);
                 if (p->draft_tasks) option(a,"Run or resume generation tasks","/bootstrap task run",false);
@@ -737,6 +761,14 @@ static void restore_draft(App *a)
     const Json *tokens=at(checkpoint,"taskReportedTokens");
     if (cJSON_IsNumber(tokens) && tokens->valuedouble>0) p->task_reported_tokens=tokens->valuedouble;
     if (number(checkpoint,"taskOutputBudget")>0) p->task_output_budget=number(checkpoint,"taskOutputBudget");
+    if (number(checkpoint,"taskInputBudget")>0) p->task_input_budget=number(checkpoint,"taskInputBudget");
+    const Json *input=at(checkpoint,"taskInputUsed");
+    if (cJSON_IsNumber(input) && input->valuedouble>=0 && input->valuedouble<=9007199254740991.0)
+        p->task_input_used=input->valuedouble;
+    if (number(checkpoint,"taskTimeBudget")>0) p->task_time_budget=number(checkpoint,"taskTimeBudget");
+    const Json *elapsed=at(checkpoint,"taskTimeUsedMs");
+    if (cJSON_IsNumber(elapsed) && elapsed->valuedouble>=0 && elapsed->valuedouble<=9007199254740991.0)
+        p->task_time_used=(uint64_t)elapsed->valuedouble;
     const Json *spent=at(checkpoint,"taskOutputUsed");
     if (cJSON_IsNumber(spent) && spent->valuedouble>=0 && spent->valuedouble<=9007199254740991.0 &&
         (double)(uint64_t)spent->valuedouble==spent->valuedouble)
@@ -835,6 +867,10 @@ static void checkpoint_edit(App *a, const Json *edit)
         put(checkpoint,"taskReportedTokens",cJSON_CreateNumber(p->task_reported_tokens));
         integer(checkpoint,"taskOutputBudget",p->task_output_budget);
         put(checkpoint,"taskOutputUsed",cJSON_CreateNumber(p->task_output_used));
+        integer(checkpoint,"taskInputBudget",p->task_input_budget);
+        put(checkpoint,"taskInputUsed",cJSON_CreateNumber(p->task_input_used));
+        integer(checkpoint,"taskTimeBudget",p->task_time_budget);
+        put(checkpoint,"taskTimeUsedMs",cJSON_CreateNumber((double)task_elapsed(p)));
         if (p->draft_tasks) put(checkpoint,"tasks",cJSON_Duplicate(p->draft_tasks,true));
         else cJSON_DeleteItemFromObjectCaseSensitive(checkpoint,"tasks");
         if (p->approach_review) put(checkpoint,"approachReview",cJSON_CreateTrue());
@@ -1054,9 +1090,11 @@ static void reset_draft(PhaseMenu *p)
     cJSON_Delete(p->regeneration_scope); p->regeneration_scope=nullptr;
     p->planning_ref[0]='\0';
     p->task_run=false;
+    p->task_time_used=p->task_clock_start=0;
     p->approach_review=false;
     p->task_requests=0;
     p->task_reported_tokens=0;
+    p->task_input_used=0;
     p->task_output_used=0;
     cJSON_Delete(p->draft_tasks); p->draft_tasks=nullptr;
     for (int i=0;i<BOOTSTRAP_WORKERS;++i) {
@@ -1139,6 +1177,34 @@ static bool apply_draft_edit(App *a, const Json *operation, const char *label)
     if (!ok) cJSON_Delete(input);
     release(&error);
     return ok;
+}
+
+static void review_draft_setup(App *a, const char *ref)
+{
+    const Json *document=at(a->phase.draft,"wir");
+    const Json *scope=wir_find(document,"entities",ref);
+    if (!scope) { app_status(a,"Use /bootstrap setup ROOM_OR_CHARACTER_REF in a typed draft."); return; }
+    clear(&a->info);
+    format(&a->info,"Draft setup for %s [%s]\n",js(scope,"name"),js(scope,"ref"));
+    const Json *entry;
+    bool shown=false;
+    cJSON_ArrayForEach(entry,at(document,"physical")) {
+        if (!same_name(js(entry,"room"),ref)) continue;
+        char *record=cJSON_PrintUnformatted(entry);
+        if (!record) { app_status(a,"Could not display the draft layout."); return; }
+        format(&a->info,"%s\n",record);
+        cJSON_free(record);
+        shown=true;
+    }
+    cJSON_ArrayForEach(entry,at(document,"knowledge")) {
+        if (!same_name(js(entry,"recipient"),ref)) continue;
+        const Json *fact=wir_find(document,"facts",js(entry,"fact"));
+        format(&a->info,"Private · %s [%s]\n%s\n",js(entry,"kind"),js(entry,"ref"),
+            fact ? js(fact,"quote") : js(entry,"text"));
+        shown=true;
+    }
+    if (!shown) append(&a->info,"No draft layout or private knowledge for this reference.\n");
+    app_status(a,"Review the proposed setup. It will take effect on acceptance.");
 }
 
 static void undo_wir_edit(App *a)
@@ -1503,6 +1569,10 @@ static void show_generation_tasks(App *a)
         format(&a->info,"%.0f / %d reported tokens\n",p->task_reported_tokens,p->task_token_budget);
     if (p->task_output_budget)
         format(&a->info,"%.0f / %d output tokens charged or reserved\n",p->task_output_used,p->task_output_budget);
+    if (p->task_input_budget)
+        format(&a->info,"%.0f / %d input tokens charged or estimated\n",p->task_input_used,p->task_input_budget);
+    if (p->task_time_budget)
+        format(&a->info,"%.2f / %d seconds of active generation\n",(double)task_elapsed(p)/1000,p->task_time_budget);
     const Json *task;
     int id=0;
     cJSON_ArrayForEach(task,p->draft_tasks) {
@@ -1561,7 +1631,8 @@ static void start_task_plan(App *a, const Json *parent)
         "is a declared prerequisite task and B is the proposed entry number produced by A. "
         "Follow location hierarchy: world, region, settlement, district, building, floor, room. "
         "Character, npc and object require a room. Catalog types: organization, history, currency, market, price, "
-        "environment, relationship and rule. A price belongs under a market. Do not start executing the tasks. "
+        "environment, relationship and rule. A price belongs under a market. A room can have one layout task "
+        "and characters or NPCs can have private-knowledge tasks when requested. Do not start executing the tasks. "
         "Use the bare scope reference for parent. Omit the scope type and name from the reference. Task numbers start at one.");
     Text details={0};
     format(&details,"Premise: %s\nScope reference: %s\nScope type: %s\nScope name: %s\nDescription: %s\nRequirements: %s",
@@ -1610,16 +1681,17 @@ static void configure_generation_task(App *a, const char *command)
         if (!value(&args,ref,sizeof ref) || p->draft_tasks) {
             app_status(a,"Choose a draft root before adding other generation tasks."); return;
         }
-        for (size_t i=0;i<sizeof counts/sizeof *counts && *args;++i) {
+        for (size_t i=0;i<sizeof counts/sizeof *counts && *args && strcmp(args,"setup");++i) {
             if (!value(&args,numeric,sizeof numeric) || !(counts[i]=bounded_number(numeric,INT_MAX))) {
-                app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] with positive counts."); return;
+                app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] [setup] with positive counts."); return;
             }
         }
-        if (*args) { app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS]."); return; }
+        const bool setup=!strcmp(args,"setup");
+        if (*args && !setup) { app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] [setup]."); return; }
         int room_task=0;
         Text error={0};
         Json *plan=wir_top_down_plan(wir_find(document,"entities",ref),
-            counts[0],counts[1],counts[2],&room_task,&error);
+            counts[0],counts[1],counts[2],setup,&room_task,&error);
         if (!plan) app_status(a,str(&error));
         else if (install_task_plan(a,plan,nullptr) && room_task) {
             put(generation_task(p,room_task),"chainRooms",cJSON_CreateTrue());
@@ -1659,8 +1731,14 @@ static void configure_generation_task(App *a, const char *command)
     } else if (!strcmp(command,"run")) {
         if (!p->draft_tasks || tasks_complete(p)) { app_status(a,"No incomplete generation tasks."); return; }
         if (p->task_requests>=p->task_budget) { app_status(a,"Raise the task request budget to resume."); return; }
+        if (task_time_exhausted(p)) { app_status(a,"Raise the task duration budget to resume."); return; }
         if (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget) {
             app_status(a,"Raise the reported token budget to resume."); return;
+        }
+        if (p->task_input_budget>0 && (a->session.linked || p->task_input_used>=p->task_input_budget)) {
+            app_status(a,a->session.linked ? "Run this budgeted draft on its workspace host." :
+                "Raise the task input token budget to resume.");
+            return;
         }
         if (p->task_output_budget>0 &&
             (a->session.linked || p->task_output_used>=p->task_output_budget)) {
@@ -1674,6 +1752,7 @@ static void configure_generation_task(App *a, const char *command)
             integer(task,"retry",0);
         }
         p->task_run=true;
+        if (!p->task_clock_start) p->task_clock_start=monotonic_ms();
         app_status(a,"World generation tasks running.");
     } else if (!strncmp(command,"cancel ",7)) {
         const int id=bounded_number(command+7,cJSON_GetArraySize(p->draft_tasks));
@@ -1701,17 +1780,24 @@ static void configure_generation_task(App *a, const char *command)
         integer(entry,"count",count);
         if (!cJSON_AddItemToArray(p->draft_tasks,entry)) abort();
         app_status(a,"Source extraction task added.");
-    } else if (!strncmp(command,"tokens ",7) || !strncmp(command,"output ",7)) {
+    } else if (!strncmp(command,"duration ",9)) {
+        const char *setting=spaces(command+9);
+        const int seconds=bounded_number(setting,INT_MAX);
+        if (!seconds && strcmp(setting,"off")) { app_status(a,"Choose positive seconds or off."); return; }
+        p->task_time_budget=seconds;
+        app_status(a,"Generation task settings saved.");
+    } else if (!strncmp(command,"tokens ",7) || !strncmp(command,"output ",7) || !strncmp(command,"input ",6)) {
         const bool output=command[0]=='o';
-        const char *setting=spaces(command+7);
+        const bool input=command[0]=='i';
+        const char *setting=spaces(command+(input ? 6 : 7));
         const int budget=bounded_number(setting,INT_MAX);
         if (!budget && strcmp(setting,"off")) {
             app_status(a,"Choose a positive token budget or off."); return;
         }
-        if (output && budget && a->session.linked) {
-            app_status(a,"Configure the output token budget on the workspace host."); return;
+        if ((input || output) && budget && a->session.linked) {
+            app_status(a,"Configure the token budget on the workspace host."); return;
         }
-        *(output ? &p->task_output_budget : &p->task_token_budget)=budget;
+        *(input ? &p->task_input_budget : output ? &p->task_output_budget : &p->task_token_budget)=budget;
         app_status(a,"Generation task settings saved.");
     } else if (!strncmp(command,"batch ",6)) {
         const char *setting=command+6;
@@ -1748,7 +1834,7 @@ static void configure_generation_task(App *a, const char *command)
             if (!strncmp(parent,prefix,length) && bounded_number(parent+length,number(prerequisite,"count")))
                 scope=prerequisite;
         }
-        if (!n || !scope || !wir_child_type(js(scope,"type"),type)) {
+        if (!scope || !wir_task_scope(js(scope,"type"),type,n)) {
             app_status(a,"Choose a valid parent, child type and positive count."); return;
         }
         if (!p->draft_tasks) p->draft_tasks=cJSON_CreateArray();
@@ -2128,10 +2214,15 @@ static void bootstrap_command(App *a, const char *arg)
     if (!strcmp(arg,"tasks")) { show_generation_tasks(a); return; }
     if (!strcmp(arg,"task pause")) {
         p->task_run=false;
+        if (p->task_clock_start && !draft_workers_active(p)) {
+            stop_task_clock(p);
+            checkpoint_draft(a);
+        }
         app_status(a,draft_workers_active(p) ? "Pausing after active generation requests." : "Generation tasks paused.");
         return;
     }
     if (!strcmp(arg,"sources") || !strncmp(arg,"sources ",8)) { inspect_sources(a,spaces(arg+7)); return; }
+    if (!strcmp(arg,"setup") || !strncmp(arg,"setup ",6)) { review_draft_setup(a,spaces(arg+5)); return; }
     if (!strcmp(arg,"inspect") || !strncmp(arg,"inspect ",8)) {
         const Json *document=at(p->draft,"wir");
         const char *query=spaces(arg+7);
@@ -2327,8 +2418,11 @@ static void bootstrap_command(App *a, const char *arg)
         Json *events=world_bootstrap_events(a->story,number(a->story,"head"),p->draft,&error);
         app_status(a,events ? "Draft entities and references are valid." : str(&error));
         cJSON_Delete(events); release(&error);
-    } else if (!strcmp(arg,"generate top-down") || !strncmp(arg,"generate top-down ",18)) {
-        const char *title=arg[17] ? spaces(arg+18) : "New world";
+    } else if (!strcmp(arg,"generate top-down") || !strncmp(arg,"generate top-down ",18) ||
+               !strcmp(arg,"generate top-down-setup") || !strncmp(arg,"generate top-down-setup ",24)) {
+        const bool setup=arg[17]=='-';
+        const char *title=spaces(arg+(setup ? 23 : 17));
+        if (!*title) title="New world";
         if (p->draft || !p->premise.len || !wir_runtime_name(title)) {
             app_status(a,"Set a premise and choose a world name in an empty draft.");
             return;
@@ -2339,8 +2433,8 @@ static void bootstrap_command(App *a, const char *arg)
         set(cJSON_GetArrayItem(at(document,"entities"),0),"name",title);
         if (install_wir(a,document,nullptr,nullptr)) {
             char plan[85];
-            snprintf(plan,sizeof plan,"hierarchy world 3 %d %d",p->room_count ? p->room_count : 4,
-                p->party_size ? p->party_size : 2);
+            snprintf(plan,sizeof plan,"hierarchy world 3 %d %d%s",p->room_count ? p->room_count : 4,
+                p->party_size ? p->party_size : 2,setup ? " setup" : "");
             configure_generation_task(a,plan);
         } else cJSON_Delete(document);
     } else if (!strcmp(arg,"generate") || !strcmp(arg,"generate hierarchy")) {
@@ -2772,14 +2866,59 @@ static bool source_task_prompt(DraftWorker *worker, Json *task, const Json *docu
     return true;
 }
 
-static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Json *document, Json *messages)
+static void setup_task_prompt(const PhaseMenu *p, const WirCatalog *draft, const Json *scope,
+                              const Json *task, int count, Json *messages)
+{
+    const char *type=js(task,"type");
+    Text details={0};
+    format(&details,"Premise: %s\nScope: %s (%s)\nDescription: %s\nReturn exactly %d entries.",
+        str(&p->premise),js(scope,"name"),js(scope,"type"),js(scope,"description"),count);
+    if (!strcmp(type,"layout")) {
+        message(messages,"system","Return only JSON with an entries array containing one room layout. "
+            "The entry has size [width,depth,height] in metres, with z up and origin [0,0,0], and objects, "
+            "an array of up to eight existing furnishings. Each object has ref, min, max. Copy only the value "
+            "labeled Object ref, leaving out the name and description. Use axis-aligned metre coordinates "
+            "within the room. Keep the walking area clear. Skip carried items and unlisted objects. "
+            "An empty objects array is valid.");
+        const Json *example=nullptr;
+        for (size_t i=0, shown=0;shown<8;++i) {
+            const Json *object=wir_catalog_child(draft,js(scope,"ref"),i);
+            if (!object) break;
+            if (strcmp(js(object,"type"),"object") || at(object,"carriedBy") ||
+                cJSON_IsTrue(at(object,"external"))) continue;
+            format(&details,"\nObject ref: %s\nObject description: %s. %s",
+                js(object,"ref"),js(object,"name"),js(object,"description"));
+            if (!example) example=object;
+            ++shown;
+        }
+        append(&details,"\nExample JSON format, with illustrative dimensions: {\"entries\":[{\"size\":[6,5,3],\"objects\":[");
+        if (example) format(&details,"{\"ref\":\"%s\",\"min\":[1,1,0],\"max\":[2,1.5,0.8]}",js(example,"ref"));
+        append(&details,"]}]}");
+    } else {
+        message(messages,"system","Construct initial private knowledge for the one named fictional character. "
+            "Ground it in their background and premises. Use a personal recollection or plausible local awareness. "
+            "Do not invent claims about the details of another character's secrets or unknown distant events. "
+            "Return only JSON with an entries array. Each entry has kind (memory, observed, hearsay, belief, "
+            "or assumption) and text (a distinct, specific sentence, up to 600 bytes). Keep unverified ideas as "
+            "beliefs, assumptions or hearsay. Example: {\"entries\":[{\"kind\":\"memory\","
+            "\"text\":\"I learned to read tide marks here as a child.\"}]}");
+        const Json *room=wir_catalog_entity(draft,js(scope,"parent"));
+        if (room) format(&details,"\nStarting room: %s. %s",js(room,"name"),js(room,"description"));
+    }
+    if (*js(task,"feedback")) format(&details,"\nPrevious validation feedback: %s",js(task,"feedback"));
+    message(messages,"user",str(&details));
+    release(&details);
+}
+
+static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Json *document,
+                               Json *messages, int count_limit)
 {
     PhaseMenu *p=&a->phase;
     const WirCatalog *draft=draft_catalog(p);
     const Json *scope=wir_catalog_entity(draft,js(task,"parent"));
     if (!scope && !draft) scope=wir_find(document,"entities",js(task,"parent"));
     const char *type=js(task,"type");
-    if (!scope || !wir_child_type(js(scope,"type"),type)) {
+    if (!scope || !wir_task_scope(js(scope,"type"),type,number(task,"count"))) {
         set(task,"error","The parent is missing or has an incompatible type.");
         return false;
     }
@@ -2787,6 +2926,13 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
     int batch=p->task_batch && !number(task,"retry") ? p->task_batch : number(task,"batch");
     if (batch<1 || batch>12) batch=4;
     if (count>batch) count=batch;
+    if (count>count_limit) count=count_limit;
+    if (wir_setup_task_group(type)) {
+        setup_task_prompt(p,draft,scope,task,count,messages);
+        worker->count=count;
+        worker->source_bytes=0;
+        return true;
+    }
     message(messages,"system","Compile one batch for a fictional world. Return only a JSON object with "
         "one array named entries. Every entry must have the strings name and description. Include a properties "
         "object only when a properties schema is supplied. Produce exactly the requested number of entries. "
@@ -2889,11 +3035,23 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
 {
     PhaseMenu *p=&a->phase;
     const Json *document=at(p->draft,"wir");
-    Json *messages=cJSON_CreateArray();
     const bool source=!strcmp(js(task,"type"),"source-facts");
-    const bool ready=source ? source_task_prompt(worker,task,document,messages) :
-        entity_task_prompt(a,worker,task,document,messages);
-    if (!ready) { cJSON_Delete(messages); return false; }
+    Json *messages;
+    size_t estimate;
+    for (int count_limit=12;;count_limit=worker->count/2) {
+        messages=cJSON_CreateArray();
+        if (!messages) { set(task,"error","Could not allocate the compiler prompt."); return false; }
+        const bool ready=source ? source_task_prompt(worker,task,document,messages) :
+            entity_task_prompt(a,worker,task,document,messages,count_limit);
+        if (!ready) { cJSON_Delete(messages); return false; }
+        estimate=chat_prompt_tokens_estimate(messages);
+        if (!p->task_input_budget || p->task_input_used+(double)estimate<=p->task_input_budget) break;
+        cJSON_Delete(messages);
+        if (worker->count==1) {
+            set(task,"error","The minimum batch exceeds the remaining input token estimate. Raise the input budget.");
+            return false;
+        }
+    }
     const int attempts=number(task,"attempts");
     int reserved=0;
     if (p->task_output_budget>0) {
@@ -2905,14 +3063,16 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
     }
     ++p->task_requests;
     integer(task,"attempts",attempts+1);
-    if (reserved && a->ws.path) {
+    p->task_input_used+=(double)estimate;
+    if ((reserved || p->task_input_budget) && a->ws.path) {
         checkpoint_draft(a);
         if (a->session.serving) workspace_sync_mark(a->ws.root);
         if (!workspace_save(&a->ws)) {
             p->task_output_used-=reserved;
+            p->task_input_used-=(double)estimate;
             --p->task_requests;
             integer(task,"attempts",attempts);
-            set(task,"error","Could not save the output token reservation.");
+            set(task,"error","Could not save the token reservation.");
             p->task_run=false;
             cJSON_Delete(messages);
             return false;
@@ -2922,6 +3082,7 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
     cJSON_Delete(messages);
     if (!worker->job) {
         p->task_output_used-=reserved;
+        p->task_input_used-=(double)estimate;
         --p->task_requests;
         integer(task,"attempts",attempts);
         set(task,"error","Inference gateway unavailable.");
@@ -2931,6 +3092,7 @@ static bool start_generation_task(App *a, DraftWorker *worker, Json *task, int i
     worker->started=monotonic_ms();
     worker->cancelled=false;
     worker->output_reserved=reserved;
+    worker->input_estimate=estimate;
     return true;
 }
 
@@ -2982,6 +3144,7 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
     const Json *entries=at(output,"entries"), *entry;
     const char *const keys[]={"name","description","properties"};
     const char *type=js(task,"type");
+    const char *setup_group=wir_setup_task_group(type);
     Text schema={0};
     const bool typed=wir_generation_property_schema(type,&schema);
     release(&schema);
@@ -2998,13 +3161,27 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
         valid=cJSON_IsArray(entries) && cJSON_GetArraySize(entries)==worker->count;
         int ordinal=previous;
         cJSON_ArrayForEach(entry,entries) {
+            if (!valid) break;
+            char ref[45];
+            snprintf(ref,sizeof ref,"task-%d-%d",worker->task,++ordinal);
+            if (setup_group) {
+                Json *node=wir_setup_task_record(at(p->draft,"wir"),type,js(task,"parent"),ref,entry);
+                Json *add=cJSON_CreateObject();
+                if (!node || !add || !cJSON_AddStringToObject(add,"op","add") ||
+                    !cJSON_AddStringToObject(add,"group",setup_group) ||
+                    !cJSON_AddItemToArray(edits,add)) {
+                    cJSON_Delete(node); cJSON_Delete(add); valid=false; break;
+                }
+                if (!cJSON_AddItemToObject(add,"value",node)) {
+                    cJSON_Delete(node); valid=false; break;
+                }
+                continue;
+            }
             if (!fields(entry,keys,typed ? 3 : 2) || !cJSON_IsString(at(entry,"name")) ||
                 !cJSON_IsString(at(entry,"description")) ||
                 (typed && !wir_generation_properties_valid(type,at(entry,"properties")))) {
                 valid=false; break;
             }
-            char ref[45];
-            snprintf(ref,sizeof ref,"task-%d-%d",worker->task,++ordinal);
             Json *node=cJSON_Duplicate(entry,true), *add=cJSON_CreateObject();
             const Json *binding;
             cJSON_ArrayForEach(binding,at(task,"bindings"))
@@ -3056,6 +3233,9 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
         const char *feedback=parsed ? str(&a->status) : worker->error.len ?
             "The provider did not complete the request." : source ?
             "Return facts with quotes that occur verbatim in the current source chunk." :
+            setup_group && !strcmp(type,"layout") ?
+            "Return one layout with positive metre dimensions and only unique existing objects within those bounds. A room can have only one layout." :
+            setup_group ? "Return the requested number of private knowledge entries containing only kind and text." :
             "Return the requested number of well-formed entries.";
         set(task,"feedback",feedback);
         if (retry>=2) set(task,"error",feedback);
@@ -3068,6 +3248,19 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
 {
     PhaseMenu *p=&a->phase;
     bool changed=false, checkpoint_needed=false;
+    if (p->task_clock_start && task_time_exhausted(p)) {
+        p->task_run=false;
+        stop_task_clock(p);
+        for (int i=0;i<BOOTSTRAP_WORKERS;++i) {
+            DraftWorker *worker=&p->draft_workers[i];
+            if (worker->job && !worker->cancelled) {
+                worker->cancelled=true;
+                inference_cancel(worker->job);
+            }
+        }
+        app_status(a,"Task duration budget reached. Raise it to resume.");
+        changed=checkpoint_needed=true;
+    }
     if (!same_revision(p->draft_base,revision) && (p->task_run || draft_workers_active(p))) {
         if (p->task_run || !p->draft_stale) {
             p->task_run=false;
@@ -3098,8 +3291,10 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
             if (metrics.has_ttft) put(task,"lastTtftMs",cJSON_CreateNumber((double)metrics.ttft_ms));
             else cJSON_DeleteItemFromObjectCaseSensitive(task,"lastTtftMs");
             integer(task,"lastPromptTokens",metrics.prompt_tokens);
+            put(task,"lastPromptEstimate",cJSON_CreateNumber((double)next->input_estimate));
             integer(task,"lastCompletionTokens",metrics.completion_tokens);
             p->task_reported_tokens+=(double)metrics.prompt_tokens+metrics.completion_tokens;
+            if (metrics.prompt_tokens>0) p->task_input_used+=(double)metrics.prompt_tokens-(double)next->input_estimate;
             const bool over_output=next->output_reserved && metrics.completion_tokens>next->output_reserved;
             if (next->output_reserved && metrics.completion_tokens>0)
                 p->task_output_used+=(double)metrics.completion_tokens-next->output_reserved;
@@ -3121,6 +3316,7 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
             ++id;
             if (!p->task_run || p->task_requests>=p->task_budget ||
                 (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget) ||
+                (p->task_input_budget && p->task_input_used>=p->task_input_budget) ||
                 (p->task_output_budget && p->task_output_used>=p->task_output_budget)) break;
             if (task_complete(task) || *js(task,"error") ||
                 !wir_task_dependencies_done(p->draft_tasks,task) || task_scope_active(p,js(task,"parent"))) continue;
@@ -3137,11 +3333,17 @@ static bool tick_generation_tasks(App *a, PartyRevision revision, bool available
                 p->task_requests>=p->task_budget ? "Task request budget reached. Raise it to resume." :
                 (p->task_token_budget && p->task_reported_tokens>=p->task_token_budget) ?
                 "Reported token budget reached. Raise it to resume." :
+                (p->task_input_budget && p->task_input_used>=p->task_input_budget) ?
+                "Input token budget reached. Raise it to resume." :
                 (p->task_output_budget && p->task_output_used>=p->task_output_budget) ?
                 "Output token budget reached. Raise it to resume." :
                 "Generation tasks paused. Review the failed or blocked tasks.");
             changed=true;
         }
+    }
+    if (p->task_clock_start && !p->task_run && !draft_workers_active(p)) {
+        stop_task_clock(p);
+        checkpoint_needed=changed=true;
     }
     if (changed && p->draft_tasks) {
         if (checkpoint_needed) checkpoint_draft(a);
