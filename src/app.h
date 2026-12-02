@@ -161,9 +161,8 @@ enum { PARTY_PLANNERS = 2, PARTY_SESSION_STEPS = 24 };
 
 typedef enum { DRAFT_IDLE, DRAFT_FILLING, DRAFT_PAUSED } DraftState;
 
-enum { BOOTSTRAP_WORKERS = 4 };
-
-typedef struct {
+typedef struct DraftWorker {
+    struct DraftWorker *next;
     Inference *job;
     Text output, thinking, error;
     int task, count;
@@ -184,8 +183,10 @@ typedef struct {
     Text control_story, output, thinking, error, premise, references, draft_direction, draft_issue, plan_direction;
     bool draft_checkpoint_retry;
     PartyRevision draft_base, observed, wave_base, catalog_base;
+    PartyRevision exploration_base;
+    char exploration_origin[71], exploration_direction[71], exploration_actor[71];
     PartyPlan plans[PARTY_PLANNERS];
-    DraftWorker draft_workers[BOOTSTRAP_WORKERS];
+    DraftWorker *draft_workers;
     int event_actors[PARTY_SESSION_STEPS], event_count, event_next;
     int selected, cursor, steps, party_size, room_count, draft_page, wave_size, next_commit, wave, committed, planned_head;
     DraftState draft_state;
@@ -308,6 +309,7 @@ bool world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_upload_source(App *a, const char *ref, const char *name, const char *data);
 bool phase_expand_on_approach(App *a, const char *name);
+bool phase_explore(App *a, const char *direction);
 bool phase_manual_allowed(App *a);
 bool phase_tick(App *a);
 Json *phase_status(const App *a);

@@ -30,6 +30,12 @@ const Json *wir_replacement_target(const Json *input, const char *ref, const cha
 Json *wir_replacement_edit(const Json *input, const char *ref, const char *replacement,
                            const Json *entry, Text *error);
 bool wir_child_type(const char *parent, const char *child);
+typedef enum { WIR_LEGACY, WIR_COUNTRIES, WIR_WILDERNESS, WIR_COLONIES, WIR_HIERARCHIES } WirHierarchy;
+enum { WIR_PLACE_ROOM = 7 };
+int wir_place_level(const char *type);
+const char *wir_hierarchy_name(WirHierarchy hierarchy);
+const char *wir_hierarchy_type(WirHierarchy hierarchy, int level);
+WirHierarchy wir_hierarchy_for_type(const char *type);
 bool wir_runtime_name(const char *text);
 bool wir_generation_property_schema(const char *type, Text *schema);
 bool wir_generation_properties_valid(const char *type, const Json *properties);
@@ -73,6 +79,8 @@ bool wir_plan_modules(const char *names, unsigned *modules);
 void wir_plan_module_names(unsigned modules, Text *out);
 Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters, unsigned modules,
                         WirPlanIds *ids, Text *error);
+Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, int rooms, int characters,
+                       unsigned modules, WirPlanIds *ids, Text *error);
 Json *wir_economy_plan(const Json *room, WirPlanIds *ids, Text *error);
 int wir_city_room_count(WirCityScale scale);
 Json *wir_city_plan(const Json *settlement, WirCityScale scale, unsigned modules,

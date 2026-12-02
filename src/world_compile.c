@@ -84,26 +84,60 @@ void world_index_close(WorldIndex *index)
 }
 
 enum {
-    WIR_ROOM=6, WIR_CHARACTER, WIR_OBJECT, WIR_NPC, WIR_RULE, WIR_ORGANIZATION,
+    WIR_ROOM=WIR_PLACE_ROOM, WIR_CHARACTER, WIR_OBJECT, WIR_NPC, WIR_RULE, WIR_ORGANIZATION,
     WIR_HISTORY, WIR_CURRENCY, WIR_MARKET, WIR_PRICE, WIR_ENVIRONMENT, WIR_RELATIONSHIP, WIR_MATERIAL
 };
 
-static const char *const entity_types[]={"world","region","settlement","district","building","floor",
+static const char *const entity_types[]={"world","region","settlement","district","street","building","floor",
         "room","character","object","npc","rule","organization","history","currency","market","price",
         "environment","relationship","material"};
+
+static const char *const hierarchy_names[]={"legacy","countries","wilderness","colonies"};
+static const char *const hierarchy_places[WIR_HIERARCHIES][WIR_ROOM+1]={
+    {"world","region","settlement","district","","building","floor","room"},
+    {"world","country","city","district","street","building","floor","room"},
+    {"world","wildland","biome","tract","trail","site","stratum","room"},
+    {"world","colony","outpost","sector","corridor","module","deck","room"}
+};
+
+const char *wir_hierarchy_name(WirHierarchy hierarchy) { return hierarchy_names[hierarchy]; }
+const char *wir_hierarchy_type(WirHierarchy hierarchy, int level) { return hierarchy_places[hierarchy][level]; }
+
+WirHierarchy wir_hierarchy_for_type(const char *type)
+{
+    if (*type)
+        for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h)
+            for (int level=1;level<WIR_ROOM;++level)
+                if (!strcmp(type,hierarchy_places[h][level]) && strcmp(type,hierarchy_places[WIR_LEGACY][level]))
+                    return h;
+    return WIR_LEGACY;
+}
 
 static int entity_rank(const char *type)
 {
     for (size_t i=0;i<sizeof entity_types/sizeof *entity_types;++i)
         if (!strcmp(entity_types[i],type)) return (int)i;
+    if (*type)
+        for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h)
+            for (int level=1;level<WIR_ROOM;++level)
+                if (!strcmp(type,hierarchy_places[h][level])) return level;
     return -1;
+}
+
+int wir_place_level(const char *type)
+{
+    const int level=entity_rank(type);
+    return level<=WIR_ROOM ? level : -1;
 }
 
 bool wir_child_type(const char *parent, const char *child)
 {
     const int upper=entity_rank(parent), lower=entity_rank(child);
     if (upper<0 || lower<0) return false;
-    if (lower<=WIR_ROOM) return lower>upper;
+    if (lower<=WIR_ROOM) {
+        const WirHierarchy a=wir_hierarchy_for_type(parent), b=wir_hierarchy_for_type(child);
+        return lower>upper && (a==WIR_LEGACY || b==WIR_LEGACY || a==b);
+    }
     if (lower<=WIR_NPC) return upper==WIR_ROOM;
     if (lower==WIR_PRICE) return upper==WIR_MARKET;
     return upper<=WIR_ROOM || (lower==WIR_HISTORY && upper==WIR_ORGANIZATION);

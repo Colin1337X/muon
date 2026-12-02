@@ -123,6 +123,7 @@ const Command commands[] = {
     {"autopilot", " [NAME|step|mode event|mode step]", "Configure autonomous party members and scheduling"},
     {"switch", " [NAME]", "Choose a party perspective"},
     {"bootstrap", " [list|new|open|wir|generate|inspect|validate|rebase|accept]", "Build and review world drafts"},
+    {"explore", " [direction]", "Explore an exit or generate the next room in infinite mode"},
     {"place", " ITEM [in|on|under|beside] PLACE", "Place an item relative to a nearby target"},
     {"preferences", " text", "Set workspace-wide writing preferences"},
     {"import", " file", "Import a workspace, chat, character card, or lorebook"},
@@ -2380,6 +2381,12 @@ static void slash_command(App *a, char *line)
     if (a->browser && !strcmp(line, "quit")) { status(a, "Close this tab to leave the workspace."); return; }
     if (phase_command(a,line,arg)) { save(a); return; }
     if (!strcmp(line,"talk") || !strcmp(line,"use")) { rpg_narration(a,!strcmp(line,"talk"),arg); return; }
+    if (!strcmp(line,"explore")) {
+        if (!phase_manual_allowed(a)) return;
+        char onward[]="onward";
+        world_command(a,"go",*arg ? arg : onward);
+        return;
+    }
     const char *const world_commands[] = {"world", "room", "connect", "go", "item",
         "take", "drop", "wear", "remove", "npc", "weather", "say", "map", "inspect", "inventory", "who", "exits",
         "look","examine","character","party","give","knowledge"};

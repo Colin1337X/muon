@@ -322,41 +322,36 @@ static void *worker(void *arg)
 static char *request_body(const char *model, const Json *messages, RequestOptions options)
 {
     Json *body = cJSON_CreateObject();
-    set(body, "model", model);
-    if (!cJSON_AddItemReferenceToObject(body,"messages",(Json *)messages)) abort();
-    put(body, "stream", cJSON_CreateTrue());
+    char *json=nullptr;
+    if (!cJSON_AddStringToObject(body,"model",model) ||
+        !cJSON_AddItemReferenceToObject(body,"messages",(Json *)messages) ||
+        !cJSON_AddTrueToObject(body,"stream")) goto done;
     if (options.include_usage) {
-        Json *stream_options = cJSON_CreateObject();
-        put(stream_options, "include_usage", cJSON_CreateTrue());
-        put(body, "stream_options", stream_options);
+        Json *stream_options=cJSON_AddObjectToObject(body,"stream_options");
+        if (!cJSON_AddTrueToObject(stream_options,"include_usage")) goto done;
     }
-    if (options.slot >= 0) {
-        integer(body, "id_slot", options.slot);
-        put(body, "cache_prompt", cJSON_CreateTrue());
-    }
-    if (options.max_tokens > 0) integer(body, "max_tokens", options.max_tokens);
-    if (options.world_entries > 0) integer(body, "neutrino_world_entries", options.world_entries);
-    if (options.world_output > 0) integer(body, "neutrino_world_output", options.world_output);
-    if (options.world_type && *options.world_type) set(body,"neutrino_world_type",options.world_type);
-    if (options.reasoning_budget_tokens > 0)
-        integer(body, "reasoning_budget_tokens", options.reasoning_budget_tokens);
+    if ((options.slot>=0 && (!cJSON_AddNumberToObject(body,"id_slot",options.slot) ||
+        !cJSON_AddTrueToObject(body,"cache_prompt"))) ||
+        (options.max_tokens>0 && !cJSON_AddNumberToObject(body,"max_tokens",options.max_tokens)) ||
+        (options.world_entries>0 && !cJSON_AddNumberToObject(body,"neutrino_world_entries",options.world_entries)) ||
+        (options.world_output>0 && !cJSON_AddNumberToObject(body,"neutrino_world_output",options.world_output)) ||
+        (options.world_type && *options.world_type && !cJSON_AddStringToObject(body,"neutrino_world_type",options.world_type)) ||
+        (options.reasoning_budget_tokens>0 &&
+         !cJSON_AddNumberToObject(body,"reasoning_budget_tokens",options.reasoning_budget_tokens))) goto done;
     if (options.disable_thinking) {
         Json *template=cJSON_AddObjectToObject(body,"chat_template_kwargs");
-        put(template,"enable_thinking",cJSON_CreateFalse());
+        if (!cJSON_AddFalseToObject(template,"enable_thinking")) goto done;
     }
     if (options.json_schema) {
-        Json *format = cJSON_CreateObject();
-        Json *wrapper = cJSON_CreateObject();
-        set(format, "type", "json_schema");
-        set(wrapper, "name", "compendium_filing");
-        put(wrapper, "strict", cJSON_CreateTrue());
-        put(wrapper, "schema", cJSON_ParseWithOpts(options.json_schema, NULL, 1));
-        put(format, "json_schema", wrapper);
-        put(body, "response_format", format);
+        Json *format=cJSON_AddObjectToObject(body,"response_format");
+        Json *wrapper=cJSON_AddObjectToObject(format,"json_schema");
+        if (!cJSON_AddStringToObject(format,"type","json_schema") ||
+            !cJSON_AddStringToObject(wrapper,"name","compendium_filing") || !cJSON_AddTrueToObject(wrapper,"strict") ||
+            !json_store(wrapper,"schema",cJSON_ParseWithOpts(options.json_schema,nullptr,true))) goto done;
     }
-    char *json = cJSON_PrintUnformatted(body);
+    json=cJSON_PrintUnformatted(body);
+done:
     cJSON_Delete(body);
-    if (!json) abort();
     return json;
 }
 
@@ -370,7 +365,12 @@ static bool initialize_http(void)
 static Inference *new_job(void)
 {
     Inference *j = calloc(1, sizeof(*j));
-    if (!j) abort();
+    if (!j) return nullptr;
+#ifdef _WIN32
+    InitializeSRWLock(&j->lock);
+#else
+    if (pthread_mutex_init(&j->lock,nullptr)) { free(j); return nullptr; }
+#endif
     atomic_init(&j->cancel, false);
     return j;
 }
@@ -378,11 +378,9 @@ static Inference *new_job(void)
 static Inference *launch_job(Inference *j)
 {
 #ifdef _WIN32
-    InitializeSRWLock(&j->lock);
     j->thread = (HANDLE)_beginthreadex(NULL, 0, worker, j, 0, NULL);
     j->started = j->thread != NULL;
 #else
-    if (pthread_mutex_init(&j->lock, NULL)) abort();
     j->started = pthread_create(&j->thread, NULL, worker, j) == 0;
 #endif
     if (j->started) return j;
@@ -395,6 +393,7 @@ Inference *inference_web(const char *mode, const Json *messages)
     if (!initialize_http()) return nullptr;
     const Json *message = cJSON_GetArrayItem(messages, 0);
     Inference *j = new_job();
+    if (!j) return nullptr;
     j->web_request = cJSON_ParseWithOpts(js(message, "content"), nullptr, true);
     j->web_mode = mode;
     return launch_job(j);
@@ -405,6 +404,7 @@ Inference *session_request(const char *url, const char *path, const char *passwo
 {
     if (!initialize_http()) return nullptr;
     Inference *j = new_job();
+    if (!j) return nullptr;
     j->url = copy(url);
     j->session_path = path;
     j->key = copy(password);
@@ -420,22 +420,29 @@ static Inference *start_request(const char *endpoint, const char *key, const cha
         strpbrk(endpoint, "\r\n?#") || strpbrk(key, "\r\n") || (!probe && !*model)) return NULL;
     if (!initialize_http()) return NULL;
     Inference *j = new_job();
+    if (!j) return nullptr;
     j->probe = probe;
     j->from_gateway = from_gateway;
-    Text url = {0};
     size_t len = strlen(endpoint);
     while (len && endpoint[len - 1] == '/') len--;
     const char suffix[] = "/chat/completions";
     const size_t suffix_len = sizeof suffix - 1;
     const bool has_completion_path = len >= suffix_len && !memcmp(endpoint + len - suffix_len, suffix, suffix_len);
     if (probe && has_completion_path) len -= suffix_len;
-    append_n(&url, endpoint, len);
-    if (probe) append(&url, "/status");
-    else if (!has_completion_path) append(&url, suffix);
-    j->url = url.data;
-    j->key = copy(key);
+    const char *tail=probe ? "/status" : has_completion_path ? "" : suffix;
+    const size_t tail_length=strlen(tail), key_length=strlen(key);
+    j->url=len<SIZE_MAX-tail_length ? malloc(len+tail_length+1) : nullptr;
+    j->key=malloc(key_length+1);
+    if (!j->url || !j->key) {
+        if (j->key) *j->key=0;
+        inference_free(j);
+        return nullptr;
+    }
+    memcpy(j->url,endpoint,len);
+    memcpy(j->url+len,tail,tail_length+1);
+    memcpy(j->key,key,key_length+1);
     j->timeout_ms = options.timeout_ms;
-    if (!probe) j->body = request_body(model, messages, options);
+    if (!probe && !(j->body=request_body(model,messages,options))) { inference_free(j); return nullptr; }
     return launch_job(j);
 }
 Inference *inference_request(const char *endpoint, const char *key, const char *model,
@@ -467,6 +474,7 @@ static Inference *request_json(const char *endpoint, const char *key, const char
     if (!initialize_http()) return nullptr;
 #endif
     Inference *j = new_job();
+    if (!j) return nullptr;
     j->probe = j->large_response = true;
     j->timeout_ms = settings ? 7000 : 3500;
     Text url = {0};

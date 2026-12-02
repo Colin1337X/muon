@@ -181,7 +181,8 @@ static bool replay(Json *state, const Json *event)
         if (!link && !strcmp(type, "link")) {
             link = cJSON_CreateObject();
             return json_push(links,link) && cJSON_AddStringToObject(link,"from",name) &&
-                cJSON_AddStringToObject(link,"to",to);
+                cJSON_AddStringToObject(link,"to",to) &&
+                (!*js(event,"exploration") || cJSON_AddStringToObject(link,"exploration",js(event,"exploration")));
         }
     } else if (!strcmp(type, "itemdelete") || !strcmp(type, "npcdelete")) {
         Json *items = at(state, *type == 'i' ? "item" : "npc"), *item = named(items, name);
@@ -560,6 +561,7 @@ static bool natural_action(const Json *story, const char *line, Text *command, J
         {"wear ","wear","item"}, {"remove ","remove","item"}, {"use ","use","item"},
         {"walk into ","go","rooms"}, {"walk to ","go","rooms"}, {"go into ","go","rooms"},
         {"go to ","go","rooms"}, {"enter ","go","rooms"}, {"go ","go","rooms"},
+        {"explore ","go","rooms"},
         {"switch to ","switch","party"}, {"look at ","inspect",nullptr},
         {"examine ","inspect",nullptr}, {"inspect ","inspect",nullptr}
     };
@@ -623,6 +625,12 @@ static bool natural_action(const Json *story, const char *line, Text *command, J
         if (!actions[index].bucket && !entity) entity=natural_name(at(state,"party"),start,len);
         if (!actions[index].bucket && !entity) entity=natural_name(at(state,"npc"),start,len);
         if (entity) format(command,"/%s %s",verb,js(entity,"name"));
+        else if (!strcmp(verb,"go") && cJSON_IsTrue(at(story,"bootstrapInfinite")) &&
+            len && len<=70 && (natural_prefix(line,"explore ") || !memchr(start,' ',len))) {
+            char direction[71];
+            memcpy(direction,start,len); direction[len]=0;
+            if (!strpbrk(direction,"?!.,;\"") && wir_runtime_name(direction)) format(command,"/go %s",direction);
+        }
     }
     cJSON_Delete(state);
     return placement_op ? *placement_op!=nullptr : command->len!=0;
@@ -1013,9 +1021,7 @@ static bool metadata_entity(const char *type)
 
 static bool geographic_scope(const char *type)
 {
-    static const char *const kinds[]={"world","region","settlement","district","building","floor","room"};
-    for (size_t i=0;i<sizeof kinds/sizeof *kinds;++i) if (!strcmp(type,kinds[i])) return true;
-    return false;
+    return wir_place_level(type)>=0;
 }
 
 static int runtime_index(const char *kind)
@@ -1974,7 +1980,17 @@ void world_command(App *a, const char *verb, char *argument)
         else add_event(a, verb, name, text, room, actor);
     } else if (!strcmp(verb, "go")) {
         Json *target = named(rooms, name);
+        if (!target) {
+            const Json *link;
+            cJSON_ArrayForEach(link,at(state,"links")) {
+                if (equal_name(room,js(link,"from")) && equal_name(name,js(link,"exploration"))) {
+                    target=named(rooms,js(link,"to"));
+                    if (target) break;
+                }
+            }
+        }
         if (!target && phase_expand_on_approach(a,name)) { cJSON_Delete(state); return; }
+        if (!target && phase_explore(a,name)) { cJSON_Delete(state); return; }
         if (!target || !linked(state, room, js(target, "name"))) app_status(a, "Choose an exit shown by /world.");
         else add_event(a, "move", js(target, "name"), "", room, actor);
     } else if (!strcmp(verb, "take") || !strcmp(verb, "drop")) {

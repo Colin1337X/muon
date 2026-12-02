@@ -673,7 +673,8 @@ static void neofetch(App *a, const Layout *l, int x, int y, int width, int heigh
         format(&body, "Model  %s\n", *js(server, "model") ? js(server, "model") : ui_model(a));
         format(&body, "Load  %d active · %d queued\n", number(server, "active"), number(server, "queued"));
         if (cJSON_IsTrue(at(server, "pinned_slots"))) append(&body, "Routing  Pinned llama.cpp slots\n");
-        else format(&body, "Workers  %d on the default provider\n", number(server, "workers"));
+        else if (number(server,"workers")) format(&body,"Workers  %d on the default provider\n",number(server,"workers"));
+        else append(&body,"Workers  unlimited on the default provider\n");
     } else if (neo->error.len) format(&body, "%s\n", str(&neo->error));
     if (!tiles) {
         append(&body, "\nSession performance\n");

@@ -868,13 +868,41 @@ static bool player_action_example(void)
     return ok;
 }
 
+static bool hierarchy_profiles(void)
+{
+    static const char *const names[3][WIR_PLACE_ROOM]={
+        {"country","city","district","street","building","floor","room"},
+        {"wildland","biome","tract","trail","site","stratum","room"},
+        {"colony","outpost","sector","corridor","module","deck","room"}
+    };
+    Text error={0};
+    bool ok=true;
+    for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h) {
+        Json *world=cJSON_Parse("{\"ref\":\"world\",\"type\":\"world\",\"name\":\"Horizon\"}");
+        WirPlanIds ids={0};
+        Json *proposal=wir_profile_plan(world,h,3,4,2,0,&ids,&error);
+        const Json *tasks=at(proposal,"tasks");
+        for (int i=0;i<WIR_PLACE_ROOM;++i) {
+            const char *type=names[h-WIR_COUNTRIES][i];
+            const Json *task=cJSON_GetArrayItem(tasks,i+1);
+            ok=ok && wir_place_level(type)==i+1 && !strcmp(js(task,"type"),type);
+        }
+        ok=ok && ids.rooms==WIR_PLACE_ROOM+1 && number(cJSON_GetArrayItem(tasks,ids.rooms-1),"count")==4;
+        cJSON_Delete(proposal); cJSON_Delete(world);
+    }
+    ok=ok && wir_child_type("region","settlement") && !wir_child_type("country","outpost") &&
+        wir_child_type("trail","site") && wir_child_type("corridor","module");
+    release(&error);
+    return ok;
+}
+
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
         !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example()+
-        !snapshot_allocation_example()+!city_plan_example()+!player_action_example();
+        !snapshot_allocation_example()+!city_plan_example()+!player_action_example()+!hierarchy_profiles();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

@@ -166,7 +166,7 @@ Use `sim_plan` for a hypothetical experiment or an ordered set of staged changes
 
 Use `/sim uncertainty` to configure private resolution of unknown simulation inputs. The [Phase III guide](docs/PHASE-III.md) documents the registered inputs, supported predicates, and operator diagnostics.
 
-Use `/bootstrap` to build and commit a branch-aware world from a premise, source files, or a typed specification. The compiler supports hierarchical generation, indexed inspection, journal recovery, and on-demand expansion. See the [World Compiler guide](docs/PHASE-III-2.md) and the [party and autopilot guide](docs/PHASE-III-1.md).
+Use `/bootstrap` to build and commit a branch-aware world from a premise, source files, or a typed specification. Choose `countries`, `wilderness`, or `colonies` with `/bootstrap hierarchy`. Enable `/bootstrap inf` to generate connected rooms as you explore. See the [World Compiler guide](docs/PHASE-III-2.md) and the [party and autopilot guide](docs/PHASE-III-1.md).
 
 The [World Compiler guide](docs/PHASE-III-2.md) covers hierarchical WIR drafts, named checkpoints, source citations, and branch validation.
 
@@ -344,7 +344,7 @@ Open the TUI in a second terminal. Its default server address is `http://127.0.0
 | `NEUTRINO_AGENT_MODEL` | Filing and historian model. Defaults to the narrator model. |
 | `NEUTRINO_RECALL_MODEL` | Recall model. Defaults to the agent model. |
 | `NEUTRINO_RECALL_ENDPOINT`, `NEUTRINO_RECALL_API_KEY` | Optional dedicated recall provider and its bearer credential. |
-| `NEUTRINO_WORKERS` | Parallel upstream requests for the default provider when unpinned. Set 1–4, default 2. A pinned llama.cpp slot or a dedicated recall endpoint runs one request at a time. |
+| `NEUTRINO_WORKERS` | Parallel upstream requests for the default provider when unpinned. Set a positive number (default 2) or `inf` to remove the gateway limit. Pinned llama.cpp slots and dedicated recall endpoints process one request per lane. |
 | `NEUTRINO_PHYSICS_WORKERS` | Startup scheduler setting. Defaults to `auto`. Use `/sim workers auto` or `/sim workers 1–16` to change it for the current TUI or web process. A manual count includes the caller and is limited by independent work units. |
 | `NEUTRINO_STREAM_USAGE` | Optional. Set to `1` if the default upstream provider supports OpenAI-compatible `stream_options.include_usage` and only returns token counts when asked. llama.cpp timing metrics work without this setting. |
 | `NEUTRINO_SERVER_TOKEN` | Optional credential between the TUI and Neutrino's server. Set it in both processes when enabled. |

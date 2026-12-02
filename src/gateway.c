@@ -11,7 +11,6 @@
 #include <string.h>
 
 enum { READY_LIMIT = 16, HEADER_CLIENTS = 4, BODY_CLIENTS = 4,
-       CLIENTS = READY_LIMIT + HEADER_CLIENTS + BODY_CLIENTS,
        HEADER_LIMIT = 16384, BODY_LIMIT = 16 * 1024 * 1024,
        HEADER_TIMEOUT_MS = 5000, BODY_TIMEOUT_MS = 12000 };
 static const char filing_schema[] =
@@ -32,7 +31,8 @@ typedef struct {
     RequestOptions options;
     int lane;
 } Route;
-typedef struct {
+typedef struct Client {
+    struct Client *next;
     Socket socket;
     uint64_t touched, request_started;
     Text request, send, output, thinking, error;
@@ -48,7 +48,7 @@ typedef struct {
     bool stream_usage;
 } Provider;
 struct Gateway {
-    Client clients[CLIENTS];
+    Client *clients;
     Socket listener;
     const char *host, *provider_admin, *token;
     Provider provider;
@@ -75,7 +75,8 @@ static int compiler_source_schema(char *out, size_t size, const char *type, int 
     if (strcmp(type,"source-plan")) return 0;
     return snprintf(out,size,"{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\","
         "\"minItems\":%d,\"maxItems\":%d,\"items\":{\"type\":\"object\",\"properties\":{"
-        "\"type\":{\"enum\":[\"region\",\"settlement\",\"district\",\"building\",\"floor\",\"room\","
+        "\"type\":{\"enum\":[\"region\",\"settlement\",\"country\",\"city\",\"district\",\"street\",\"building\","
+        "\"wildland\",\"biome\",\"tract\",\"trail\",\"site\",\"stratum\",\"colony\",\"outpost\",\"sector\",\"corridor\",\"module\",\"deck\",\"floor\",\"room\","
         "\"character\",\"npc\",\"object\",\"organization\",\"history\",\"material\",\"skip\"]},"
         "\"parent\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":%d},"
         "\"name\":{\"type\":\"string\"}},"
@@ -200,7 +201,7 @@ static void reset_client(Client *c)
     release(&c->output);
     release(&c->thinking);
     release(&c->error);
-    *c = (Client){.socket = BAD_SOCKET};
+    *c = (Client){.socket = BAD_SOCKET,.next=c->next};
 }
 
 static void http_error(Client *c, int status, const char *reason)
@@ -252,9 +253,9 @@ static void respond_json(Client *c, Json *value)
 static void respond_status(Client *c, const Gateway *gateway)
 {
     int active = 0, queued = 0;
-    for (int i = 0; i < CLIENTS; i++) {
-        if (gateway->clients[i].job) active++;
-        if (gateway->clients[i].messages) queued++;
+    for (const Client *peer=gateway->clients;peer;peer=peer->next) {
+        if (peer->job) active++;
+        if (peer->messages) queued++;
     }
     bool pinned = !strcmp(env("NEUTRINO_LLAMA_SLOTS", ""), "1");
     Json *status = cJSON_CreateObject();
@@ -346,8 +347,8 @@ static void parse_headers(Client *c, const char *token, const Gateway *gateway)
     if (c->provider_request && length > 4096) { http_error(c,413,"Body Too Large"); return; }
     if (c->request.len < offset + length) {
         int bodies = 0;
-        for (int i = 0; i < CLIENTS; ++i)
-            if (receiving_request(&gateway->clients[i]) && gateway->clients[i].body_offset) ++bodies;
+        for (Client *peer=gateway->clients;peer;peer=peer->next)
+            if (receiving_request(peer) && peer->body_offset) ++bodies;
         if (bodies >= BODY_CLIENTS) { http_error(c, 503, "Request Intake Busy"); return; }
     }
     c->body_offset = offset;
@@ -370,10 +371,13 @@ static void parse_request(Client *c, const char *token, Gateway *gateway)
         cJSON_Delete(settings);
         return;
     }
-    int ready = 0;
-    for (int i = 0; i < CLIENTS; ++i)
-        if (gateway->clients[i].messages || gateway->clients[i].job) ++ready;
-    if (ready >= READY_LIMIT) { http_error(c, 503, "Gateway Busy"); return; }
+    if (gateway->workers) {
+        size_t ready=0, limit=(size_t)gateway->workers+HEADER_CLIENTS;
+        if (limit<READY_LIMIT) limit=READY_LIMIT;
+        for (Client *peer=gateway->clients;peer;peer=peer->next)
+            if (peer->messages || peer->job) ++ready;
+        if (ready>=limit) { http_error(c,503,"Gateway Busy"); return; }
+    }
     Json *body = cJSON_ParseWithOpts(s + offset, NULL, 1);
     Json *messages = at(body, "messages");
     if (!cJSON_IsArray(messages) || !messages->child ||
@@ -538,36 +542,34 @@ static void pump_client(Client *c, const char *token, Gateway *gateway)
 static void accept_client(Gateway *gateway, Socket incoming)
 {
     if (!nonblocking(incoming)) { close_socket(incoming); return; }
-    Client *free_slot = nullptr, *oldest_header = nullptr;
-    int headers = 0;
-    for (int i = 0; i < CLIENTS; ++i) {
-        Client *client = &gateway->clients[i];
-        if (client->socket == BAD_SOCKET && !client->job) free_slot = client;
-        else if (receiving_request(client) && !client->body_offset) {
+    Client **tail=&gateway->clients, *oldest_header=nullptr;
+    int headers=0;
+    for (;*tail;tail=&(*tail)->next) {
+        Client *client=*tail;
+        if (receiving_request(client) && !client->body_offset) {
             ++headers;
-            if (!oldest_header || client->request_started < oldest_header->request_started)
-                oldest_header = client;
+            if (!oldest_header || client->request_started<oldest_header->request_started) oldest_header=client;
         }
     }
-    if (oldest_header && (!free_slot || headers >= HEADER_CLIENTS)) free_slot = oldest_header;
-    if (!free_slot) { close_socket(incoming); return; }
-    reset_client(free_slot);
-    free_slot->socket = incoming;
-    free_slot->request_started = free_slot->touched = monotonic_ms();
+    Client *client=oldest_header && headers>=HEADER_CLIENTS ? oldest_header : calloc(1,sizeof *client);
+    if (!client) { close_socket(incoming); return; }
+    if (client==oldest_header) reset_client(client);
+    else *tail=client;
+    client->socket=incoming;
+    client->request_started=client->touched=monotonic_ms();
 }
 
-static void dispatch(Client clients[CLIENTS], int workers)
+static void dispatch(Client *clients, int workers)
 {
-    int active[4] = {0};
-    for (int i = 0; i < CLIENTS; i++)
-        if (clients[i].job) active[clients[i].route.lane]++;
+    size_t active[4]={0};
+    for (const Client *c=clients;c;c=c->next)
+        if (c->job) ++active[c->route.lane];
     /* Players go ahead of agents waiting for a shared provider slot. */
     for (int pass = 0; pass < 2; pass++) {
-        for (int i = 0; i < CLIENTS; i++) {
-            Client *c = &clients[i];
+        for (Client *c=clients;c;c=c->next) {
             Route *r = &c->route;
             int limit = r->options.slot >= 0 || r->lane != 0 ? 1 : workers;
-            if (!c->messages || active[r->lane] >= limit ||
+            if (!c->messages || (limit && active[r->lane] >= (size_t)limit) ||
                 ((pass == 0) != (c->route.options.max_tokens == 0 || c->route.options.max_tokens == 1))) continue;
             c->job = r->web_mode ? inference_web(r->web_mode, c->messages) :
                 inference_request(r->endpoint, r->key, r->model, c->messages, r->options);
@@ -780,8 +782,8 @@ static const char *update_provider(Gateway *gateway, const Json *settings)
     if (strlen(model) > 160 || strpbrk(model," \t\r\n")) return "Enter one model ID.";
     if (*key && !provider_key_variable(key))
         return "Use a gateway key variable named NEUTRINO_PROVIDER_KEY_<NAME>.";
-    for (int i = 0; i < CLIENTS; ++i)
-        if (gateway->clients[i].job || gateway->clients[i].messages)
+    for (const Client *peer=gateway->clients;peer;peer=peer->next)
+        if (peer->job || peer->messages)
             return "The gateway has active requests. Try again after they finish.";
     if (*js(settings,"edit_profile") || *js(settings,"delete_profile")) return manage_profile(gateway,settings);
     if (at(settings,"clear_key")) return "Clear a key while editing a profile.";
@@ -862,8 +864,8 @@ static const char *start_model_catalog(Client *c, const Gateway *gateway, const 
     }
     if (!provider_url(provider.endpoint)) return "Enter a valid provider API URL.";
     int active = 0;
-    for (int i = 0; i < CLIENTS; ++i)
-        if (gateway->clients[i].job && gateway->clients[i].model_catalog) ++active;
+    for (const Client *peer=gateway->clients;peer;peer=peer->next)
+        if (peer->job && peer->model_catalog) ++active;
     if (active >= 2) return "The gateway already has model lookups running.";
     c->job = inference_models(provider.endpoint,provider.key);
     if (!c->job) return "Could not start the provider connection test.";
@@ -953,8 +955,13 @@ static Gateway *gateway_open(const ProviderSetup *setup, const char *token, cons
     const char *error = provider_setup(&provider,setup,*admin && !setup->model);
     if (error) { fprintf(stderr,"%s\n",error); return nullptr; }
     const char *configured_workers = env("NEUTRINO_WORKERS", "2");
-    if (strlen(configured_workers) != 1 || configured_workers[0] < '1' || configured_workers[0] > '4') {
-        fputs("NEUTRINO_WORKERS must be a number from 1 to 4.\n", stderr);
+    char *worker_end;
+    errno=0;
+    const long workers=strtol(configured_workers,&worker_end,10);
+    const bool unlimited=!strcmp(configured_workers,"inf") || !strcmp(configured_workers,"infinite") ||
+        !strcmp(configured_workers,"unlimited");
+    if (!unlimited && (errno || *worker_end || workers<1 || workers>INT_MAX)) {
+        fputs("NEUTRINO_WORKERS must be a positive number or inf.\n",stderr);
         return nullptr;
     }
     struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons((unsigned short)*port)};
@@ -980,7 +987,7 @@ static Gateway *gateway_open(const ProviderSetup *setup, const char *token, cons
         socklen_t address_length = sizeof address;
 #endif
         if (listener != BAD_SOCKET && nonblocking(listener) &&
-            !bind(listener, (struct sockaddr *)&address, sizeof address) && !listen(listener, CLIENTS) &&
+            !bind(listener, (struct sockaddr *)&address, sizeof address) && !listen(listener, SOMAXCONN) &&
             !getsockname(listener, (struct sockaddr *)&address, &address_length)) {
             Gateway *gateway = calloc(1,sizeof *gateway);
             if (!gateway) abort();
@@ -989,8 +996,7 @@ static Gateway *gateway_open(const ProviderSetup *setup, const char *token, cons
             gateway->provider_admin = copy(admin);
             gateway->token = copy(token);
             gateway->provider = provider;
-            gateway->workers = configured_workers[0] - '0';
-            for (int i = 0; i < CLIENTS; ++i) gateway->clients[i].socket = BAD_SOCKET;
+            gateway->workers=unlimited ? 0 : (int)workers;
             if (*admin && !open_profiles(gateway,profiles)) {
                 fputs("Could not open the gateway provider profile file. Check its path, format, and active profile key.\n",stderr);
                 gateway_close(gateway);
@@ -1020,18 +1026,28 @@ Gateway *local_gateway_open(const char *password, const char *admin, const char 
 
 void gateway_poll(Gateway *gateway)
 {
-    Client *clients = gateway->clients;
-    for (int i = 0; i < CLIENTS; ++i) pump_client(&clients[i], gateway->token, gateway);
-    Socket incoming = accept(gateway->listener, NULL, NULL);
-    if (incoming != BAD_SOCKET) accept_client(gateway, incoming);
-    dispatch(clients, gateway->workers);
+    Client **slot=&gateway->clients;
+    while (*slot) {
+        Client *client=*slot;
+        pump_client(client,gateway->token,gateway);
+        if (client->socket==BAD_SOCKET && !client->job) { *slot=client->next; free(client); }
+        else slot=&client->next;
+    }
+    Socket incoming=accept(gateway->listener,NULL,NULL);
+    if (incoming!=BAD_SOCKET) accept_client(gateway,incoming);
+    dispatch(gateway->clients,gateway->workers);
 }
 
 void gateway_close(Gateway *gateway)
 {
     if (!gateway) return;
-    for (int i = 0; i < CLIENTS; ++i) discard_socket(&gateway->clients[i]);
-    for (int i = 0; i < CLIENTS; ++i) reset_client(&gateway->clients[i]);
+    for (Client *c=gateway->clients;c;c=c->next) discard_socket(c);
+    while (gateway->clients) {
+        Client *client=gateway->clients;
+        gateway->clients=client->next;
+        reset_client(client);
+        free(client);
+    }
     free(gateway->provider_endpoint);
     free(gateway->provider_model);
     free(gateway->provider_key_env);
