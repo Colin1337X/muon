@@ -534,6 +534,85 @@ static bool natural_prefix(const char *line, const char *prefix)
     return true;
 }
 
+bool world_natural_opening(const Json *story, const char *line, char target[71])
+{
+    if (!cJSON_IsTrue(at(story,"bootstrapInfinite"))) return false;
+    size_t length=strlen(line);
+    char action[240];
+    if (length>=sizeof action || strpbrk(line,"\r\n")) return false;
+    memcpy(action,line,length+1);
+    char *start=trim(action), *end=start+strlen(start);
+    const char marker=*start;
+    while (end>start && strchr(".! \t",end[-1])) *--end=0;
+    if ((marker=='*' || marker=='_') && end>start && end[-1]==marker) {
+        while (*start==marker) ++start;
+        while (end>start && end[-1]==marker) *--end=0;
+        start=trim(start);
+        end=start+strlen(start);
+        while (end>start && strchr(".! \t",end[-1])) *--end=0;
+    }
+    if (natural_prefix(start,"i ")) start=trim(start+2);
+    else if (natural_prefix(start,"please ")) start=trim(start+7);
+    for (;;) {
+        const size_t word=strcspn(start," \t");
+        if (!start[word] || word<=2 || !natural_prefix(start+word-2,"ly")) break;
+        start=trim(start+word);
+    }
+    static const char *const verbs[]={"open ","push open ","pull open ","unlatch ","peer through ","look through "};
+    size_t verb=0;
+    while (verb<sizeof verbs/sizeof *verbs && !natural_prefix(start,verbs[verb])) ++verb;
+    if (verb==sizeof verbs/sizeof *verbs) return false;
+    start=trim(start+strlen(verbs[verb]));
+    if (natural_prefix(start,"the ")) start=trim(start+4);
+    else if (natural_prefix(start,"an ")) start=trim(start+3);
+    else if (natural_prefix(start,"a ")) start=trim(start+2);
+    static const char *const states[]={"unopened ","closed ","shut "};
+    for (size_t i=0;i<sizeof states/sizeof *states;++i)
+        if (natural_prefix(start,states[i])) { start=trim(start+strlen(states[i])); break; }
+    const size_t size=strlen(start);
+    if (!size || size>=71 || !wir_runtime_name(start)) return false;
+    const char *noun=start;
+    for (const char *word=start;*word;) {
+        const size_t n=strcspn(word," ");
+        if (!n || strspn(word,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' ")<n)
+            return false;
+        static const char *const stops[]={"and","or","of","to","at","for","beside","near","with","while","next"};
+        for (size_t i=0;i<sizeof stops/sizeof *stops;++i)
+            if (n==strlen(stops[i]) && natural_prefix(word,stops[i])) return false;
+        noun=word;
+        word+=n;
+        while (*word==' ') ++word;
+    }
+    static const char *const apertures[]={"door","doorway","hatch","gate","portal","entrance","exit","archway","trapdoor"};
+    for (size_t i=0;i<sizeof apertures/sizeof *apertures;++i) {
+        if (strlen(noun)!=strlen(apertures[i]) || !natural_prefix(noun,apertures[i])) continue;
+        memcpy(target,start,size+1);
+        return true;
+    }
+    return false;
+}
+
+static const Json *exploration_destination(const Json *state, const char *name)
+{
+    const Json *link;
+    const char *room=js(state,"room");
+    cJSON_ArrayForEach(link,at(state,"links"))
+        if (equal_name(room,js(link,"from")) && equal_name(name,js(link,"exploration")))
+            return named(at(state,"rooms"),js(link,"to"));
+    return nullptr;
+}
+
+bool world_known_opening(const Json *story, const char *label, Text *destination)
+{
+    Json *state=world_state(story,number(story,"head"));
+    const Json *room=exploration_destination(state,label);
+    if (!room && linked(state,js(state,"room"),label)) room=named(at(state,"rooms"),label);
+    const bool found=room!=nullptr;
+    if (found) append(destination,js(room,"name"));
+    cJSON_Delete(state);
+    return found;
+}
+
 static const Json *natural_name(const Json *items, const char *start, size_t length)
 {
     char name[96];
@@ -1979,18 +2058,10 @@ void world_command(App *a, const char *verb, char *argument)
             app_status(a, "That name already exists on this branch.");
         else add_event(a, verb, name, text, room, actor);
     } else if (!strcmp(verb, "go")) {
-        Json *target = named(rooms, name);
-        if (!target) {
-            const Json *link;
-            cJSON_ArrayForEach(link,at(state,"links")) {
-                if (equal_name(room,js(link,"from")) && equal_name(name,js(link,"exploration"))) {
-                    target=named(rooms,js(link,"to"));
-                    if (target) break;
-                }
-            }
-        }
+        const Json *target = exploration_destination(state,name);
+        if (!target) target=named(rooms,name);
         if (!target && phase_expand_on_approach(a,name)) { cJSON_Delete(state); return; }
-        if (!target && phase_explore(a,name)) { cJSON_Delete(state); return; }
+        if (!target && phase_explore(a,name,nullptr)) { cJSON_Delete(state); return; }
         if (!target || !linked(state, room, js(target, "name"))) app_status(a, "Choose an exit shown by /world.");
         else add_event(a, "move", js(target, "name"), "", room, actor);
     } else if (!strcmp(verb, "take") || !strcmp(verb, "drop")) {

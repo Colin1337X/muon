@@ -19,7 +19,8 @@
 void app_info(App *app, const char *title) { (void)app; (void)title; }
 void app_status(App *app, const char *message) { (void)app; (void)message; }
 bool phase_expand_on_approach(App *app, const char *name) { (void)app; (void)name; return false; }
-bool phase_explore(App *app, const char *direction) { (void)app; (void)direction; return false; }
+bool phase_explore(App *app, const char *direction, const char *action)
+{ (void)app; (void)direction; (void)action; return false; }
 
 static void free_protocol(Preview *p)
 {

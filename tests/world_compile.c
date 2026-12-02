@@ -848,6 +848,23 @@ static bool player_action_example(void)
         ok=ok && matched==(examples[i].command!=nullptr) &&
             (!matched || !strcmp(examples[i].command,str(&command)));
     }
+    char opening[71];
+    ok=ok && !world_natural_opening(story,"*I gently open the unopened door*",opening);
+    put(story,"bootstrapInfinite",cJSON_CreateTrue());
+    static const struct { const char *line, *target; } openings[]={
+        {"*I gently open the unopened door*","door"},
+        {"_I carefully push open the closed service hatch._","service hatch"},
+        {"I peer through the archway.","archway"},
+        {"I open the door?",nullptr},
+        {"I open the chest beside the door.",nullptr},
+        {"I gently open the red box.",nullptr},
+        {"I open the door and wait.",nullptr},
+        {"I tell Mara to open the door.",nullptr}
+    };
+    for (size_t i=0;i<sizeof openings/sizeof *openings;++i) {
+        const bool matched=world_natural_opening(story,openings[i].line,opening);
+        ok=ok && matched==(openings[i].target!=nullptr) && (!matched || !strcmp(opening,openings[i].target));
+    }
     Json *op=cJSON_Parse("{\"action\":\"place\",\"name\":\"Copper Key\",\"relation\":\"on\",\"target\":\"Writing Desk\"}");
     ok=ok && !world_place(story,1,"Copper Key","on","Remote Table") &&
         world_edit(story,1,op) && !world_place(story,1,"Writing Desk","under","Copper Key");

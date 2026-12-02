@@ -24,5 +24,6 @@ const char *credentials_rotate(LocalCredentials *auth, const char *path, const c
 bool password_verify(PasswordVerifier *verifier, const char *password);
 bool password_cached(const PasswordVerifier *verifier, const char *password);
 bool credential_token(Text *token);
+bool system_random_bytes(void *bytes, size_t size);
 
 #endif

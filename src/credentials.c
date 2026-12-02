@@ -1,5 +1,6 @@
 #include "credentials.h"
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -22,8 +23,9 @@ static void wipe(void *data, size_t size)
     while (size--) *p++ = 0;
 }
 
-static bool random_bytes(unsigned char *bytes, size_t size)
+bool system_random_bytes(void *bytes, size_t size)
 {
+    if (size>INT_MAX) return false;
 #ifdef _WIN32
     return BCryptGenRandom(nullptr,bytes,(ULONG)size,BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 #elif defined(__APPLE__)
@@ -87,9 +89,9 @@ static bool create_verifier(PasswordVerifier *verifier, const char *password)
 {
     if (!*password) return true;
     verifier->enabled = true;
-    return random_bytes(verifier->salt,PASSWORD_SALT) &&
+    return system_random_bytes(verifier->salt,PASSWORD_SALT) &&
            derive(password,verifier->salt,PASSWORD_ROUNDS,verifier->hash) &&
-           random_bytes(verifier->cache_salt,PASSWORD_SALT) &&
+           system_random_bytes(verifier->cache_salt,PASSWORD_SALT) &&
            (verifier->cached = derive(password,verifier->cache_salt,1,verifier->cache));
 }
 
@@ -108,7 +110,7 @@ static bool load_verifier(PasswordVerifier *verifier, const Json *root, const ch
     return strlen(encoded) == 2*(PASSWORD_SALT+PASSWORD_HASH) &&
            hex_decode(encoded,verifier->salt,PASSWORD_SALT) &&
            hex_decode(encoded+2*PASSWORD_SALT,verifier->hash,PASSWORD_HASH) &&
-           random_bytes(verifier->cache_salt,PASSWORD_SALT);
+           system_random_bytes(verifier->cache_salt,PASSWORD_SALT);
 }
 
 CredentialStatus credentials_load(LocalCredentials *auth, const char *path)
@@ -224,7 +226,7 @@ bool credential_token(Text *token)
 {
     unsigned char bytes[PASSWORD_HASH];
     char encoded[2*PASSWORD_HASH+1];
-    if (!random_bytes(bytes,sizeof bytes)) { wipe(bytes,sizeof bytes); return false; }
+    if (!system_random_bytes(bytes,sizeof bytes)) { wipe(bytes,sizeof bytes); return false; }
     hex_encode(bytes,sizeof bytes,encoded);
     append(token,encoded);
     wipe(bytes,sizeof bytes);
