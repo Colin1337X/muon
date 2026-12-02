@@ -849,21 +849,36 @@ static bool player_action_example(void)
             (!matched || !strcmp(examples[i].command,str(&command)));
     }
     char opening[71];
-    ok=ok && !world_natural_opening(story,"*I gently open the unopened door*",opening);
+    ok=ok && world_natural_exploration(story,"*I gently open the unopened door*",opening)==EXPLORE_NONE;
     put(story,"bootstrapInfinite",cJSON_CreateTrue());
-    static const struct { const char *line, *target; } openings[]={
-        {"*I gently open the unopened door*","door"},
-        {"_I carefully push open the closed service hatch._","service hatch"},
-        {"I peer through the archway.","archway"},
-        {"I open the door?",nullptr},
-        {"I open the chest beside the door.",nullptr},
-        {"I gently open the red box.",nullptr},
-        {"I open the door and wait.",nullptr},
-        {"I tell Mara to open the door.",nullptr}
+    static const struct { const char *line, *target; ExplorationIntent intent; } openings[]={
+        {"*I gently open the unopened door*","door",EXPLORE_REVEAL},
+        {"_I carefully push open the closed service hatch._","service hatch",EXPLORE_REVEAL},
+        {"I peer through the archway.","archway",EXPLORE_REVEAL},
+        {"I look down the maintenance shaft.","down maintenance shaft",EXPLORE_REVEAL},
+        {"I investigate the unmarked passage.","unmarked passage",EXPLORE_REVEAL},
+        {"*I follow the cable tunnel to see where it leads.*","cable tunnel",EXPLORE_ENTER},
+        {"I crawl slowly through the hatch.","hatch",EXPLORE_ENTER},
+        {"I climb down the maintenance ladder.","down maintenance ladder",EXPLORE_ENTER},
+        {"I climb up the maintenance ladder.","up maintenance ladder",EXPLORE_ENTER},
+        {"I descend the maintenance ladder.","down maintenance ladder",EXPLORE_ENTER},
+        {"I head north.","north",EXPLORE_ENTER},
+        {"I slip around the corner.","corner",EXPLORE_ENTER},
+        {"I push open the old hatch and crawl through.","old hatch",EXPLORE_ENTER},
+        {"I open the door?",nullptr,EXPLORE_NONE},
+        {"I open the chest beside the door.",nullptr,EXPLORE_NONE},
+        {"I gently open the red box.",nullptr,EXPLORE_NONE},
+        {"I quietly open the red cabinet door.",nullptr,EXPLORE_NONE},
+        {"I open the drawer in the door.",nullptr,EXPLORE_NONE},
+        {"I open the door and wait.",nullptr,EXPLORE_NONE},
+        {"I tell Mara to open the door.",nullptr,EXPLORE_NONE},
+        {"I climb the chair.",nullptr,EXPLORE_NONE},
+        {"I walk to the hatch.",nullptr,EXPLORE_NONE},
+        {"I think we should head north.",nullptr,EXPLORE_NONE}
     };
     for (size_t i=0;i<sizeof openings/sizeof *openings;++i) {
-        const bool matched=world_natural_opening(story,openings[i].line,opening);
-        ok=ok && matched==(openings[i].target!=nullptr) && (!matched || !strcmp(opening,openings[i].target));
+        const ExplorationIntent intent=world_natural_exploration(story,openings[i].line,opening);
+        ok=ok && intent==openings[i].intent && (intent==EXPLORE_NONE || !strcmp(opening,openings[i].target));
     }
     Json *op=cJSON_Parse("{\"action\":\"place\",\"name\":\"Copper Key\",\"relation\":\"on\",\"target\":\"Writing Desk\"}");
     ok=ok && !world_place(story,1,"Copper Key","on","Remote Table") &&

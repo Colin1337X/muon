@@ -2704,8 +2704,10 @@ static void submit(App *a)
 {
     if (!*trim_left(str(&a->prompt))) return;
     char *data = copy(trim_left(str(&a->prompt)));
-    char opening[71]={0};
-    if (*data != '/' && a->roleplay && !world_natural_opening(a->story,data,opening)) {
+    char destination[71];
+    const ExplorationIntent exploration=*data!='/' && a->roleplay ?
+        world_natural_exploration(a->story,data,destination) : EXPLORE_NONE;
+    if (*data != '/' && a->roleplay && exploration==EXPLORE_NONE) {
         Text command={0};
         if (world_natural_command(a->story,data,&command)) {
             free(data);
@@ -2732,7 +2734,7 @@ static void submit(App *a)
     a->prompt_history = a->history_count;
     if (*data == '/') slash_command(a, data + 1);
     else if (a->roleplay) {
-        if (!*opening || !phase_explore(a,opening,message))
+        if (exploration==EXPLORE_NONE || !phase_explore(a,destination,message,exploration))
             roleplay_action(a,message,speaker.len ? str(&speaker) : nullptr);
     }
     else begin(a, CONTINUE, data, 0, NULL);

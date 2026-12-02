@@ -173,12 +173,15 @@ typedef struct DraftWorker {
     bool cancelled;
 } DraftWorker;
 
+typedef enum { EXPLORE_NONE, EXPLORE_REVEAL, EXPLORE_ENTER } ExplorationIntent;
+
 typedef struct {
     PartyRevision base;
     Json *rooms;
     Text action;
     size_t target, completed;
     int batch;
+    bool entering;
     char origin[71], direction[71], actor[71];
 } Exploration;
 
@@ -317,7 +320,7 @@ bool world_append_events(Json *story, int head, Json *staged);
 bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_upload_source(App *a, const char *ref, const char *name, const char *data);
 bool phase_expand_on_approach(App *a, const char *name);
-bool phase_explore(App *a, const char *direction, const char *action);
+bool phase_explore(App *a, const char *direction, const char *action, ExplorationIntent intent);
 bool phase_manual_allowed(App *a);
 bool phase_tick(App *a);
 Json *phase_status(const App *a);
@@ -334,8 +337,8 @@ bool world_character_tool(Json *story, int head, const Json *args);
 void world_active_character(const Json *story, int head, Text *out);
 bool world_item_available(const Json *story, const char *name);
 bool world_natural_command(const Json *story, const char *line, Text *command);
-bool world_natural_opening(const Json *story, const char *line, char target[71]);
-bool world_known_opening(const Json *story, const char *label, Text *destination);
+ExplorationIntent world_natural_exploration(const Json *story, const char *line, char target[71]);
+bool world_known_exit(const Json *story, const char *label, Text *destination);
 Json *world_natural_placement(const Json *story, const char *line);
 bool world_edit(Json *story, int head, const Json *args);
 bool world_inspect(const Json *story, int head, const Json *args, Text *out);
