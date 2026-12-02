@@ -178,10 +178,10 @@ typedef enum { EXPLORE_NONE, EXPLORE_REVEAL, EXPLORE_ENTER } ExplorationIntent;
 typedef struct {
     PartyRevision base;
     Json *rooms;
-    Text action;
+    Text action, context;
     size_t target, completed;
     int batch;
-    bool entering;
+    bool entering, deciding;
     char origin[71], direction[71], actor[71];
 } Exploration;
 
@@ -288,6 +288,7 @@ const char *ui_model(const App *app);
 const char *ui_endpoint(const App *app);
 Inference *app_inference(const App *app, const char *role, const Json *messages);
 Inference *app_world_task(const App *app, const Json *messages, const char *type, int count, int output);
+void app_roleplay_action(App *a, const char *message, const char *addressed, bool discovery_checked);
 void app_info(App *app, const char *title);
 void app_status(App *app, const char *message);
 
@@ -321,6 +322,8 @@ bool phase_command(App *a, const char *verb, const char *argument);
 bool phase_upload_source(App *a, const char *ref, const char *name, const char *data);
 bool phase_expand_on_approach(App *a, const char *name);
 bool phase_explore(App *a, const char *direction, const char *action, ExplorationIntent intent);
+bool phase_consider_exploration(App *a, const char *action);
+bool phase_cancel_exploration(App *a);
 bool phase_manual_allowed(App *a);
 bool phase_tick(App *a);
 Json *phase_status(const App *a);
@@ -337,7 +340,7 @@ bool world_character_tool(Json *story, int head, const Json *args);
 void world_active_character(const Json *story, int head, Text *out);
 bool world_item_available(const Json *story, const char *name);
 bool world_natural_command(const Json *story, const char *line, Text *command);
-ExplorationIntent world_natural_exploration(const Json *story, const char *line, char target[71]);
+bool world_discovery_context(const Json *story, int head, Text *out);
 bool world_known_exit(const Json *story, const char *label, Text *destination);
 Json *world_natural_placement(const Json *story, const char *line);
 bool world_edit(Json *story, int head, const Json *args);

@@ -663,6 +663,10 @@ static void messages_for_story(App *a, Json *messages)
     }
     if (p->world_context.len)
         format(&system, "\n\nWorld state before the narrator's tool calls:\n%s", str(&p->world_context));
+    if (cJSON_IsTrue(at(story_pick(p->story,p->parent),"discoveryChecked")))
+        append(&system,"\nThe world compiler found no new route for this action. Resolve it locally in the "
+            "current room using its established objects. Keep earlier rooms in their own locations. Do not "
+            "reveal a hidden room, invent an exit, or move the character to another room in this reply.\n");
     Json *preset = at(p->story, "preset"), *prompt;
     Json *blocks = at(preset, "blocks");
     if (!blocks) blocks = at(preset, "prompts");
@@ -2303,7 +2307,7 @@ static void append_manuscript(App *a, const char *text)
     release(&result);
 }
 
-static void roleplay_action(App *a, const char *message, const char *addressed)
+void app_roleplay_action(App *a, const char *message, const char *addressed, bool discovery_checked)
 {
     if (preview_busy(&a->preview)) { status(a,"A generation is already running. Esc cancels."); return; }
     if (!a->story) show_story(a,story_add(&a->ws,"Untitled story",NULL));
@@ -2315,6 +2319,7 @@ static void roleplay_action(App *a, const char *message, const char *addressed)
     if (!id) { release(&actor); status(a,"Could not allocate the player turn."); return; }
     Json *node = story_pick(a->story,id);
     if (actor.len) set(node,"speaker",str(&actor));
+    if (discovery_checked) cJSON_AddTrueToObject(node,"discoveryChecked");
     if (addressed && *addressed) {
         set(node,"addressed",addressed);
         Text identity={0};
@@ -2350,7 +2355,7 @@ static void rpg_narration(App *a, bool talk, char *argument)
             format(&input,"@%s: %s",name,target);
             const char *message;
             if (world_address(a->story,str(&input),&speaker,&message) && speaker.len)
-                roleplay_action(a,message,str(&speaker));
+                app_roleplay_action(a,message,str(&speaker),false);
             else status(a,"Choose a character present in this room.");
         }
     } else if (!*name) status(a,"Use /use ITEM [| TARGET].");
@@ -2359,7 +2364,7 @@ static void rpg_narration(App *a, bool talk, char *argument)
         format(&input,"I use %s",name);
         if (target && *target) format(&input," on %s",target);
         append(&input,".");
-        roleplay_action(a,str(&input),nullptr);
+        app_roleplay_action(a,str(&input),nullptr,false);
     }
     release(&input);
     release(&speaker);
@@ -2704,10 +2709,7 @@ static void submit(App *a)
 {
     if (!*trim_left(str(&a->prompt))) return;
     char *data = copy(trim_left(str(&a->prompt)));
-    char destination[71];
-    const ExplorationIntent exploration=*data!='/' && a->roleplay ?
-        world_natural_exploration(a->story,data,destination) : EXPLORE_NONE;
-    if (*data != '/' && a->roleplay && exploration==EXPLORE_NONE) {
+    if (*data != '/' && a->roleplay) {
         Text command={0};
         if (world_natural_command(a->story,data,&command)) {
             free(data);
@@ -2734,8 +2736,8 @@ static void submit(App *a)
     a->prompt_history = a->history_count;
     if (*data == '/') slash_command(a, data + 1);
     else if (a->roleplay) {
-        if (exploration==EXPLORE_NONE || !phase_explore(a,destination,message,exploration))
-            roleplay_action(a,message,speaker.len ? str(&speaker) : nullptr);
+        if (speaker.len || !phase_consider_exploration(a,message))
+            app_roleplay_action(a,message,speaker.len ? str(&speaker) : nullptr,false);
     }
     else begin(a, CONTINUE, data, 0, NULL);
     release(&speaker);
@@ -2988,7 +2990,8 @@ static void key_event(App *a, int key)
             else if (preview_busy(&a->preview)) {
                 cancel_preview(&a->preview);
                 status(a, "Cancelling generation…");
-            } else if (a->slash) a->slash = false;
+            } else if (phase_cancel_exploration(a)) return;
+            else if (a->slash) a->slash = false;
             else if (a->view_panel) close_panel(a);
             else a->focus = COMPOSER;
             return;
@@ -3718,7 +3721,7 @@ static int browser_action(App *a, const Json *input, Text *error)
         if (preview_busy(&a->preview)) {
             cancel_preview(&a->preview);
             status(a, "Cancelling generation…");
-        }
+        } else phase_cancel_exploration(a);
     } else if (!strcmp(action, "close")) close_panel(a);
     else { append(error, "Unknown browser action."); return 400; }
     save(a);

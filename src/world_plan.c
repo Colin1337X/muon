@@ -66,6 +66,11 @@ const char *wir_setup_task_group(const char *type)
     "\"required\":[\"kind\",\"text\"],\"additionalProperties\":false}"
 const char *wir_setup_task_schema(const char *type)
 {
+    if (!strcmp(type,"exploration-decision"))
+        return "{\"type\":\"object\",\"properties\":{\"intent\":{\"enum\":[\"narrate\",\"reveal\",\"enter\"]},"
+            "\"exit\":{\"type\":\"string\"},\"evidence\":{\"type\":\"integer\",\"minimum\":0}},"
+            "\"required\":[\"intent\",\"exit\",\"evidence\"],"
+            "\"additionalProperties\":false}";
     if (!strcmp(type,"layout"))
         return "{\"type\":\"object\",\"properties\":{\"size\":" COORDINATES ","
             "\"objects\":{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"object\","

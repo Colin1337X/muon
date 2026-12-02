@@ -848,38 +848,6 @@ static bool player_action_example(void)
         ok=ok && matched==(examples[i].command!=nullptr) &&
             (!matched || !strcmp(examples[i].command,str(&command)));
     }
-    char opening[71];
-    ok=ok && world_natural_exploration(story,"*I gently open the unopened door*",opening)==EXPLORE_NONE;
-    put(story,"bootstrapInfinite",cJSON_CreateTrue());
-    static const struct { const char *line, *target; ExplorationIntent intent; } openings[]={
-        {"*I gently open the unopened door*","door",EXPLORE_REVEAL},
-        {"_I carefully push open the closed service hatch._","service hatch",EXPLORE_REVEAL},
-        {"I peer through the archway.","archway",EXPLORE_REVEAL},
-        {"I look down the maintenance shaft.","down maintenance shaft",EXPLORE_REVEAL},
-        {"I investigate the unmarked passage.","unmarked passage",EXPLORE_REVEAL},
-        {"*I follow the cable tunnel to see where it leads.*","cable tunnel",EXPLORE_ENTER},
-        {"I crawl slowly through the hatch.","hatch",EXPLORE_ENTER},
-        {"I climb down the maintenance ladder.","down maintenance ladder",EXPLORE_ENTER},
-        {"I climb up the maintenance ladder.","up maintenance ladder",EXPLORE_ENTER},
-        {"I descend the maintenance ladder.","down maintenance ladder",EXPLORE_ENTER},
-        {"I head north.","north",EXPLORE_ENTER},
-        {"I slip around the corner.","corner",EXPLORE_ENTER},
-        {"I push open the old hatch and crawl through.","old hatch",EXPLORE_ENTER},
-        {"I open the door?",nullptr,EXPLORE_NONE},
-        {"I open the chest beside the door.",nullptr,EXPLORE_NONE},
-        {"I gently open the red box.",nullptr,EXPLORE_NONE},
-        {"I quietly open the red cabinet door.",nullptr,EXPLORE_NONE},
-        {"I open the drawer in the door.",nullptr,EXPLORE_NONE},
-        {"I open the door and wait.",nullptr,EXPLORE_NONE},
-        {"I tell Mara to open the door.",nullptr,EXPLORE_NONE},
-        {"I climb the chair.",nullptr,EXPLORE_NONE},
-        {"I walk to the hatch.",nullptr,EXPLORE_NONE},
-        {"I think we should head north.",nullptr,EXPLORE_NONE}
-    };
-    for (size_t i=0;i<sizeof openings/sizeof *openings;++i) {
-        const ExplorationIntent intent=world_natural_exploration(story,openings[i].line,opening);
-        ok=ok && intent==openings[i].intent && (intent==EXPLORE_NONE || !strcmp(opening,openings[i].target));
-    }
     Json *op=cJSON_Parse("{\"action\":\"place\",\"name\":\"Copper Key\",\"relation\":\"on\",\"target\":\"Writing Desk\"}");
     ok=ok && !world_place(story,1,"Copper Key","on","Remote Table") &&
         world_edit(story,1,op) && !world_place(story,1,"Writing Desk","under","Copper Key");
@@ -897,6 +865,28 @@ static bool player_action_example(void)
     cJSON_Delete(active); cJSON_Delete(sibling); cJSON_Delete(op); cJSON_Delete(story);
     cJSON_Delete(compound); cJSON_Delete(dialogue);
     release(&command);
+    return ok;
+}
+
+static bool discovery_context_example(void)
+{
+    Json *story=cJSON_Parse("{\"head\":5,\"nodes\":["
+        "{\"id\":1,\"parent\":0,\"role\":\"assistant\",\"content\":\"The coal chute rattles in the cellar.\"},"
+        "{\"id\":2,\"parent\":1,\"role\":\"assistant\",\"content\":\"The cellar ladder is rotten.\"},"
+        "{\"id\":3,\"parent\":2,\"role\":\"assistant\",\"content\":\"The bookcase has wheels set in hidden rails.\"},"
+        "{\"id\":4,\"parent\":3,\"role\":\"user\",\"content\":\"I claim there is a secret tunnel behind the desk.\"},"
+        "{\"id\":5,\"parent\":4,\"role\":\"assistant\",\"content\":\"A draft seeps around the bookcase.\"}],"
+        "\"world\":{\"events\":[{\"at\":1,\"type\":\"room\",\"name\":\"Cellar\"},"
+        "{\"at\":2,\"type\":\"room\",\"name\":\"Library\",\"text\":\"A reading room lined with shelves.\"},"
+        "{\"at\":2,\"type\":\"move\",\"name\":\"Library\"},"
+        "{\"at\":2,\"type\":\"item\",\"name\":\"Bookcase\",\"room\":\"Library\",\"text\":\"Scuffs lead toward a seam in the wall.\"}]}}");
+    Text context={0};
+    const bool ok=world_discovery_context(story,5,&context) && strstr(str(&context),"Room: Library") &&
+        strstr(str(&context),"Scuffs lead toward a seam") && strstr(str(&context),"hidden rails") &&
+        strstr(str(&context),"A draft seeps") && !strstr(str(&context),"coal chute") &&
+        !strstr(str(&context),"cellar ladder") && !strstr(str(&context),"secret tunnel");
+    release(&context);
+    cJSON_Delete(story);
     return ok;
 }
 
@@ -934,7 +924,7 @@ int world_compiler_test(void)
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
         !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example()+
-        !snapshot_allocation_example()+!city_plan_example()+!player_action_example()+!hierarchy_profiles();
+        !snapshot_allocation_example()+!city_plan_example()+!player_action_example()+!discovery_context_example()+!hierarchy_profiles();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

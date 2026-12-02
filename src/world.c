@@ -534,140 +534,6 @@ static bool natural_prefix(const char *line, const char *prefix)
     return true;
 }
 
-static char *exploration_adverbs(char *start)
-{
-    for (;;) {
-        const size_t word=strcspn(start," \t");
-        if (!start[word] || word<=2 || !natural_prefix(start+word-2,"ly")) return start;
-        start=trim(start+word);
-    }
-}
-
-ExplorationIntent world_natural_exploration(const Json *story, const char *line, char target[71])
-{
-    if (!cJSON_IsTrue(at(story,"bootstrapInfinite"))) return EXPLORE_NONE;
-    size_t length=strlen(line);
-    char action[240];
-    if (length>=sizeof action || strpbrk(line,"\r\n?")) return EXPLORE_NONE;
-    memcpy(action,line,length+1);
-    char *start=trim(action), *end=start+strlen(start);
-    const char marker=*start;
-    while (end>start && strchr(".! \t",end[-1])) *--end=0;
-    if ((marker=='*' || marker=='_') && end>start && end[-1]==marker) {
-        while (*start==marker) ++start;
-        while (end>start && end[-1]==marker) *--end=0;
-        start=trim(start);
-        end=start+strlen(start);
-        while (end>start && strchr(".! \t",end[-1])) *--end=0;
-    }
-    if (natural_prefix(start,"i ")) start=trim(start+2);
-    else if (natural_prefix(start,"please ")) start=trim(start+7);
-    start=exploration_adverbs(start);
-    enum { OPENING=1, ROUTE=2, VERTICAL=4, DIRECTION=8, SPACE=OPENING|ROUTE|VERTICAL };
-    static const struct { const char *phrase; unsigned kinds; ExplorationIntent intent; const char *slope; } verbs[]={
-        {"open ",OPENING,EXPLORE_REVEAL,nullptr},{"push open ",OPENING,EXPLORE_REVEAL,nullptr},
-        {"pull open ",OPENING,EXPLORE_REVEAL,nullptr},{"unlatch ",OPENING,EXPLORE_REVEAL,nullptr},
-        {"peek ",SPACE,EXPLORE_REVEAL,nullptr},{"peer ",SPACE,EXPLORE_REVEAL,nullptr},
-        {"look through ",SPACE,EXPLORE_REVEAL,nullptr},{"look down ",SPACE,EXPLORE_REVEAL,"down "},
-        {"look up ",VERTICAL,EXPLORE_REVEAL,"up "},{"look beyond ",SPACE,EXPLORE_REVEAL,nullptr},
-        {"look past ",SPACE,EXPLORE_REVEAL,nullptr},{"scout ",SPACE,EXPLORE_REVEAL,nullptr},
-        {"investigate ",SPACE,EXPLORE_REVEAL,nullptr},{"search for ",OPENING|ROUTE,EXPLORE_REVEAL,nullptr},
-        {"climb ",VERTICAL,EXPLORE_ENTER,"up "},{"ascend ",VERTICAL,EXPLORE_ENTER,"up "},
-        {"descend ",VERTICAL,EXPLORE_ENTER,"down "},{"follow ",SPACE,EXPLORE_ENTER,nullptr},
-        {"take ",ROUTE|VERTICAL|DIRECTION,EXPLORE_ENTER,nullptr},{"cross ",SPACE,EXPLORE_ENTER,nullptr},
-        {"enter ",SPACE,EXPLORE_ENTER,nullptr},{"explore ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},
-        {"go ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},{"head ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},
-        {"walk ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},{"step ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},
-        {"crawl ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},{"squeeze ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},
-        {"slip ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},{"pass ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},
-        {"venture ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},{"continue ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},
-        {"proceed ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr},{"run ",SPACE|DIRECTION,EXPLORE_ENTER,nullptr}
-    };
-    size_t verb=0;
-    while (verb<sizeof verbs/sizeof *verbs && !natural_prefix(start,verbs[verb].phrase)) ++verb;
-    if (verb==sizeof verbs/sizeof *verbs) return EXPLORE_NONE;
-    start=exploration_adverbs(trim(start+strlen(verbs[verb].phrase)));
-    const char *slope=verbs[verb].slope;
-    static const char *const relations[]={"through ","into ","along ","beyond ","past ","behind ","across ","around ","under ","down ","up "};
-    if (verbs[verb].kinds!=OPENING) {
-        for (size_t i=0;i<sizeof relations/sizeof *relations;++i) {
-            if (!natural_prefix(start,relations[i])) continue;
-            if (!strcmp(relations[i],"down ") || !strcmp(relations[i],"up ")) slope=relations[i];
-            start=trim(start+strlen(relations[i]));
-            break;
-        }
-    }
-    if (natural_prefix(start,"the ")) start=trim(start+4);
-    else if (natural_prefix(start,"an ")) start=trim(start+3);
-    else if (natural_prefix(start,"a ")) start=trim(start+2);
-    static const char *const states[]={"unopened ","closed ","shut "};
-    for (size_t i=0;i<sizeof states/sizeof *states;++i)
-        if (natural_prefix(start,states[i])) { start=trim(start+strlen(states[i])); break; }
-    ExplorationIntent intent=verbs[verb].intent;
-    static const char *const motives[]={"to see where it leads","to see what's inside","to see what's on the other side"};
-    static const char *const crossings[]={"and step inside","and step through","and walk through","and go inside",
-        "and go through","and crawl inside","and crawl through","and climb down"};
-    for (char *space=strchr(start,' ');space;space=strchr(space+1,' ')) {
-        if (intent==EXPLORE_REVEAL) {
-            for (size_t i=0;i<sizeof crossings/sizeof *crossings;++i) {
-                if (!equal_name(space+1,crossings[i])) continue;
-                intent=EXPLORE_ENTER;
-                *space=0;
-                break;
-            }
-            if (!*space) break;
-        }
-        for (size_t i=0;i<sizeof motives/sizeof *motives;++i) {
-            if (equal_name(space+1,motives[i])) { *space=0; break; }
-        }
-        if (!*space) break;
-    }
-    const size_t size=strlen(start);
-    if (!size || size>=71 || !wir_runtime_name(start)) return EXPLORE_NONE;
-    const char *noun=start, *qualifier=nullptr;
-    for (const char *word=start;*word;) {
-        const size_t n=strcspn(word," ");
-        if (!n || strspn(word,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' ")<n)
-            return EXPLORE_NONE;
-        static const char *const stops[]={"and","or","of","to","at","for","beside","near","with","while","next","then","in","on","from","into"};
-        for (size_t i=0;i<sizeof stops/sizeof *stops;++i)
-            if (n==strlen(stops[i]) && natural_prefix(word,stops[i])) return EXPLORE_NONE;
-        if (word!=start) qualifier=noun;
-        noun=word;
-        word+=n;
-        while (*word==' ') ++word;
-    }
-    if (qualifier && equal_name(noun,"door")) {
-        static const char *const furniture[]={"cabinet ","cupboard ","refrigerator ","fridge ","oven ","microwave ","locker ","safe "};
-        for (size_t i=0;i<sizeof furniture/sizeof *furniture;++i)
-            if (natural_prefix(qualifier,furniture[i])) return EXPLORE_NONE;
-    }
-    static const struct { const char *noun; unsigned kind; } targets[]={
-        {"door",OPENING},{"doorway",OPENING},{"hatch",OPENING},{"gate",OPENING},{"portal",OPENING},
-        {"entrance",OPENING},{"exit",OPENING},{"archway",OPENING},{"trapdoor",OPENING},{"opening",OPENING},
-        {"gap",OPENING},{"breach",OPENING},{"crevice",OPENING},{"hole",OPENING},
-        {"passage",ROUTE},{"passageway",ROUTE},{"tunnel",ROUTE},{"corridor",ROUTE},{"hallway",ROUTE},
-        {"hall",ROUTE},{"room",ROUTE},{"chamber",ROUTE},{"vent",ROUTE},{"crawlspace",ROUTE},{"duct",ROUTE},
-        {"cave",ROUTE},{"cavern",ROUTE},{"trail",ROUTE},{"path",ROUTE},{"pathway",ROUTE},{"alley",ROUTE},
-        {"road",ROUTE},{"walkway",ROUTE},{"bridge",ROUTE},{"cellar",ROUTE},{"attic",ROUTE},
-        {"basement",ROUTE},{"gallery",ROUTE},{"corner",ROUTE},{"stairway",VERTICAL},{"staircase",VERTICAL},
-        {"stairwell",VERTICAL},{"stairs",VERTICAL},
-        {"ladder",VERTICAL},{"ramp",VERTICAL},{"shaft",VERTICAL},{"north",DIRECTION},{"south",DIRECTION},
-        {"east",DIRECTION},{"west",DIRECTION},{"northeast",DIRECTION},{"northwest",DIRECTION},
-        {"southeast",DIRECTION},{"southwest",DIRECTION},{"upstairs",DIRECTION},{"downstairs",DIRECTION},{"onward",DIRECTION}
-    };
-    for (size_t i=0;i<sizeof targets/sizeof *targets;++i) {
-        if (!(targets[i].kind&verbs[verb].kinds) || (targets[i].kind==DIRECTION && noun!=start) ||
-            strlen(noun)!=strlen(targets[i].noun) || !natural_prefix(noun,targets[i].noun)) continue;
-        if (targets[i].kind!=VERTICAL || !slope) slope="";
-        if (strlen(slope)+size>=71) return EXPLORE_NONE;
-        if (!strcmp(verbs[verb].phrase,"take ") && world_item_available(story,start)) return EXPLORE_NONE;
-        snprintf(target,71,"%s%s",slope,start);
-        return intent;
-    }
-    return EXPLORE_NONE;
-}
-
 static const Json *exploration_destination(const Json *state, const char *name)
 {
     const Json *link;
@@ -687,6 +553,53 @@ bool world_known_exit(const Json *story, const char *label, Text *destination)
     if (found) append(destination,js(room,"name"));
     cJSON_Delete(state);
     return found;
+}
+
+bool world_discovery_context(const Json *story, int head, Text *out)
+{
+    Json *state=world_state(story,head);
+    const char *room=js(state,"room");
+    if (!*room) { cJSON_Delete(state); return false; }
+    describe_world(state,out);
+    const Json *link;
+    cJSON_ArrayForEach(link,at(state,"links")) {
+        if (out->len>=16000) break;
+        if (equal_name(room,js(link,"from")) && *js(link,"exploration"))
+            format(out,"Known route %s leads to %s.\n",js(link,"exploration"),js(link,"to"));
+    }
+    int last_arrival=0;
+    const Json *event;
+    cJSON_ArrayForEach(event,at(state,"events")) {
+        const char *type=js(event,"type");
+        const int anchor=number(event,"at");
+        if (anchor>last_arrival && (!strcmp(type,"character_switch") ||
+            (!strcmp(type,"move") && equal_name(js(state,"active"),js(event,"actor")))))
+            last_arrival=anchor;
+    }
+    Json *path=story_path_tail(story,head,10);
+    const Json *first=path ? path->child : nullptr;
+    int included=0;
+    for (const Json *node=first ? first->prev : nullptr;node && included<3;) {
+        /* A manual move can share the preceding reply's anchor. That reply belongs to the previous room. */
+        if (number(node,"id")<=last_arrival) break;
+        if (!strcmp(js(node,"role"),"assistant")) {
+            Text location={0};
+            world_room(story,number(node,"id"),&location);
+            const bool local=equal_name(room,str(&location));
+            release(&location);
+            if (!local) break;
+            const char *prose=js(node,"content");
+            if (*prose) {
+                format(out,"Recent narration here, newest first: %.1200s\n",prose);
+                ++included;
+            }
+        }
+        if (node==first) break;
+        node=node->prev;
+    }
+    cJSON_Delete(path);
+    cJSON_Delete(state);
+    return true;
 }
 
 static const Json *natural_name(const Json *items, const char *start, size_t length)
@@ -780,12 +693,6 @@ static bool natural_action(const Json *story, const char *line, Text *command, J
         if (!actions[index].bucket && !entity) entity=natural_name(at(state,"party"),start,len);
         if (!actions[index].bucket && !entity) entity=natural_name(at(state,"npc"),start,len);
         if (entity) format(command,"/%s %s",verb,js(entity,"name"));
-        else if (!strcmp(verb,"go") && cJSON_IsTrue(at(story,"bootstrapInfinite")) &&
-            len && len<=70 && (natural_prefix(line,"explore ") || !memchr(start,' ',len))) {
-            char direction[71];
-            memcpy(direction,start,len); direction[len]=0;
-            if (!strpbrk(direction,"?!.,;\"") && wir_runtime_name(direction)) format(command,"/go %s",direction);
-        }
     }
     cJSON_Delete(state);
     return placement_op ? *placement_op!=nullptr : command->len!=0;
