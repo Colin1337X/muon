@@ -983,11 +983,17 @@ static bool branched_hierarchies(void)
     bool ok=wir_child_type("wildland","rural-area") && wir_child_type("rural-area","village") &&
         wir_child_type("rural-area","hamlet") && wir_child_type("street","alley") &&
         wir_place_leaf("alley") && wir_place_leaf("field") && wir_place_leaf("trailhead") &&
-        wir_choose_branch(root,"A rural frontier with towns.")==WIR_BRANCH_RURAL &&
-        wir_choose_branch(root,"A city of narrow alleys.")==WIR_BRANCH_ALLEYS;
-    const WirBranch branches[]={WIR_BRANCH_ALLEYS,WIR_BRANCH_RURAL,WIR_BRANCH_TOWN};
-    const char *const first[]={"alley","market-square","alley"};
-    const char *const second[]={"","field","room"};
+        wir_choose_branch(root,WIR_GENERIC,"A rural frontier with towns.")==WIR_BRANCH_RURAL &&
+        wir_choose_branch(root,WIR_COUNTRIES,"A city of narrow alleys.")==WIR_BRANCH_ALLEYS &&
+        wir_choose_branch(root,WIR_COLONIES,"An orbital station with an airlock.")==WIR_BRANCH_ORBITAL &&
+        wir_choose_branch(root,WIR_AQUATIC,"An underwater town.")==WIR_BRANCH_STANDARD;
+    const WirBranch branches[]={WIR_BRANCH_ALLEYS,WIR_BRANCH_RURAL,WIR_BRANCH_TOWN,WIR_BRANCH_MARKETS,
+        WIR_BRANCH_WATERFRONT,WIR_BRANCH_HIGHLANDS,WIR_BRANCH_WETLANDS,WIR_BRANCH_CAVERNS,WIR_BRANCH_SHIPBOARD,
+        WIR_BRANCH_ORBITAL,WIR_BRANCH_CAMPUS,WIR_BRANCH_NETWORK,WIR_BRANCH_REEFS,WIR_BRANCH_SKYPORTS};
+    const char *const first[]={"alley","market-square","alley","market-stall","quay","summit","boardwalk",
+        "cave-ledge","bridge","airlock","courtyard","access-point","reef-shelf","landing-pad"};
+    const char *const second[]={"","field","room","shop","pier","overlook","bird-hide","cave-pool","engine-room",
+        "observation-port","workshop","sandbox","blue-hole","viewing-deck"};
     for (size_t i=0;i<sizeof branches/sizeof *branches;++i) {
         WirPlanIds ids={0};
         Json *plan=wir_branched_plan(root,WIR_GENERIC,branches[i],3,5,2,WIR_PLAN_LAYOUT,&ids,&error);

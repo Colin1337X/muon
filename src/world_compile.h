@@ -38,10 +38,15 @@ enum { WIR_PLACE_WORLD, WIR_PLACE_MACRO, WIR_PLACE_AREA, WIR_PLACE_REGION, WIR_P
        WIR_PLACE_SECTION, WIR_PLACE_ROOM };
 int wir_place_level(const char *type);
 bool wir_place_leaf(const char *type);
-typedef enum { WIR_BRANCH_STANDARD, WIR_BRANCH_ALLEYS, WIR_BRANCH_RURAL, WIR_BRANCH_TOWN } WirBranch;
+typedef enum { WIR_BRANCH_STANDARD, WIR_BRANCH_ALLEYS, WIR_BRANCH_RURAL, WIR_BRANCH_TOWN,
+    WIR_BRANCH_MARKETS, WIR_BRANCH_WATERFRONT, WIR_BRANCH_HIGHLANDS, WIR_BRANCH_WETLANDS,
+    WIR_BRANCH_CAVERNS, WIR_BRANCH_SHIPBOARD, WIR_BRANCH_ORBITAL, WIR_BRANCH_CAMPUS,
+    WIR_BRANCH_NETWORK, WIR_BRANCH_REEFS, WIR_BRANCH_SKYPORTS, WIR_BRANCH_COUNT } WirBranch;
 bool wir_branch_parse(const char *name, WirBranch *branch);
-WirBranch wir_choose_branch(const Json *scope, const char *premise);
-void wir_branch_context(Text *out);
+void wir_branch_names(Text *out);
+WirBranch wir_choose_branch(const Json *scope, WirHierarchy hierarchy, const char *premise);
+const char *wir_branch_next(WirBranch branch, const char *parent);
+void wir_branch_context(WirHierarchy hierarchy, Text *out);
 bool wir_branch_leaf(const char *type);
 void wir_branch_children(const char *parent, Text *out);
 const char *wir_hierarchy_name(WirHierarchy hierarchy);

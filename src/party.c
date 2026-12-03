@@ -105,7 +105,7 @@ static void hierarchy_choices(const App *a, const WirCatalog *catalog, const Jso
     const WirHierarchy selected=scope_hierarchy(a,catalog,scope);
     format(details,"\nPreferred profile: %s.",wir_hierarchy_name(selected));
     hierarchy_context(details,selected);
-    wir_branch_context(details);
+    wir_branch_context(!scope || !strcmp(js(scope,"type"),"world") ? WIR_GENERIC : selected,details);
     if (hierarchy_preference(a->story)!=WIR_HIERARCHIES || (scope && strcmp(js(scope,"type"),"world"))) return;
     append(details,"\nFor a mixed setting, choose a matching profile for each distinct branch under the world root.");
     for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h) if (h!=selected) {
@@ -2009,7 +2009,12 @@ static void configure_generation_task(App *a, const char *command)
             char name[24];
             args=spaces(args+7);
             if (!value(&args,name,sizeof name) || !wir_branch_parse(name,&branch)) {
-                app_status(a,"Choose branch standard, alleys, rural, or town."); return;
+                Text names={0};
+                append(&names,"Available branches · ");
+                wir_branch_names(&names);
+                app_status(a,str(&names));
+                release(&names);
+                return;
             }
         }
         for (size_t i=0;i<sizeof counts/sizeof *counts && isdigit((unsigned char)*args);++i) {
@@ -2030,8 +2035,7 @@ static void configure_generation_task(App *a, const char *command)
         Text error={0};
         const Json *root=wir_find(document,"entities",ref);
         const WirHierarchy hierarchy=scope_hierarchy(a,draft_catalog(p),root);
-        if (!explicit_branch && (hierarchy==WIR_COUNTRIES || hierarchy==WIR_WILDERNESS || hierarchy==WIR_GENERIC))
-            branch=wir_choose_branch(root,str(&p->premise));
+        if (!explicit_branch) branch=wir_choose_branch(root,hierarchy,str(&p->premise));
         Json *plan=wir_branched_plan(root,hierarchy,branch,counts[0],counts[1],counts[2],modules,&ids,&error);
         if (!plan) app_status(a,str(&error));
         else install_task_plan(a,plan,nullptr,&ids);
@@ -2272,11 +2276,9 @@ static bool expand_on_approach(App *a, const char *name, bool start)
         int next=level+1;
         if (hierarchy==WIR_LEGACY) next=level==WIR_PLACE_WORLD ? WIR_PLACE_AREA :
             level==WIR_PLACE_AREA ? WIR_PLACE_CENTER : level<=WIR_PLACE_DISTRICT ? WIR_PLACE_BUILDING : WIR_PLACE_ROOM;
-        const WirBranch branch=wir_choose_branch(entry,"");
-        const char *candidate=!strcmp(type,"rural-area") ? "town" : !strcmp(type,"farmstead") ? "field" :
-            (branch==WIR_BRANCH_RURAL && wir_child_type(type,"rural-area")) ? "rural-area" :
-            (!strcmp(type,"street") && branch==WIR_BRANCH_ALLEYS) ? "alley" :
-            wir_hierarchy_type(hierarchy,next);
+        const WirBranch branch=wir_choose_branch(entry,hierarchy,"");
+        const char *candidate=!strcmp(type,"farmstead") ? "field" : wir_branch_next(branch,type);
+        if (!candidate) candidate=wir_hierarchy_type(hierarchy,next);
         if (scope) { scope=nullptr; break; }
         scope=entry;
         child=candidate;

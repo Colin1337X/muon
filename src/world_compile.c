@@ -112,7 +112,21 @@ static const struct { const char *name; int level; WirHierarchy family; } branch
     {"town",WIR_PLACE_CENTER,WIR_COUNTRIES},{"village",WIR_PLACE_CENTER,WIR_COUNTRIES},
     {"hamlet",WIR_PLACE_CENTER,WIR_COUNTRIES},{"farmstead",WIR_PLACE_BUILDING,WIR_WILDERNESS},
     {"alley",WIR_ROOM,WIR_COUNTRIES},{"market-square",WIR_ROOM,WIR_COUNTRIES},
-    {"trailhead",WIR_ROOM,WIR_WILDERNESS},{"field",WIR_ROOM,WIR_WILDERNESS}
+    {"trailhead",WIR_ROOM,WIR_WILDERNESS},{"field",WIR_ROOM,WIR_WILDERNESS},
+    {"bazaar",WIR_PLACE_QUARTER,WIR_COUNTRIES},{"market-stall",WIR_ROOM,WIR_COUNTRIES},
+    {"arcade",WIR_PLACE_BUILDING,WIR_COUNTRIES},{"shop",WIR_ROOM,WIR_COUNTRIES},
+    {"harbor",WIR_PLACE_DISTRICT,WIR_COUNTRIES},{"promenade",WIR_PLACE_ROUTE,WIR_COUNTRIES},
+    {"quay",WIR_ROOM,WIR_COUNTRIES},{"pier",WIR_ROOM,WIR_COUNTRIES},
+    {"ridgeline",WIR_PLACE_ROUTE,WIR_WILDERNESS},{"summit",WIR_ROOM,WIR_WILDERNESS},
+    {"overlook",WIR_ROOM,WIR_WILDERNESS},{"marsh",WIR_PLACE_DISTRICT,WIR_WILDERNESS},
+    {"boardwalk",WIR_ROOM,WIR_WILDERNESS},{"bird-hide",WIR_ROOM,WIR_WILDERNESS},
+    {"cave-ledge",WIR_ROOM,WIR_UNDERGROUND},{"cave-pool",WIR_ROOM,WIR_UNDERGROUND},
+    {"bridge",WIR_ROOM,WIR_VESSELS},{"engine-room",WIR_ROOM,WIR_VESSELS},
+    {"airlock",WIR_ROOM,WIR_COLONIES},{"observation-port",WIR_ROOM,WIR_COLONIES},
+    {"courtyard",WIR_ROOM,WIR_FACILITIES},{"workshop",WIR_ROOM,WIR_FACILITIES},
+    {"access-point",WIR_ROOM,WIR_VIRTUAL},{"sandbox",WIR_ROOM,WIR_VIRTUAL},
+    {"reef-shelf",WIR_ROOM,WIR_AQUATIC},{"blue-hole",WIR_ROOM,WIR_AQUATIC},
+    {"landing-pad",WIR_ROOM,WIR_AERIAL},{"viewing-deck",WIR_ROOM,WIR_AERIAL}
 };
 
 bool wir_branch_leaf(const char *type)

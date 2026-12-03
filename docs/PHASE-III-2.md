@@ -26,7 +26,21 @@ Saved catalogs keep their stable IDs and types. A typed draft can skip levels wh
 - **Rural** lets a wildland or country contain a rural area. A rural area can contain towns, villages, hamlets, or farmsteads. The generated plan splits between a town's market squares and a farmstead's fields.
 - **Town** builds outdoor alleys and indoor rooms on separate branches of the same street. A wilderness trail can also end at a playable trailhead.
 
-In a typed draft, use `/bootstrap task hierarchy ROOT branch rural 1 6 2` to plan one outer area, six navigable places, and two characters. Use `alleys`, `town`, or `standard` in place of `rural`. The compiler can also choose a branch from the scope or premise. Branched plans connect their playable locations, and infinite exploration retains branch-specific types such as `alley` and `field`.
+| Additional preset | Playable branches |
+| --- | --- |
+| `markets` | Bazaar stalls and arcade shops |
+| `waterfront` | Quays and piers |
+| `highlands` | Summits and overlooks |
+| `wetlands` | Boardwalks and bird hides |
+| `caverns` | Cave ledges and pools |
+| `shipboard` | Bridges and engine rooms |
+| `orbital` | Airlocks and observation ports |
+| `campus` | Courtyards and workshops |
+| `network` | Access points and sandboxes |
+| `reefs` | Reef shelves and blue holes |
+| `skyports` | Landing pads and viewing decks |
+
+In a typed draft, use `/bootstrap task hierarchy ROOT branch rural 1 6 2` to plan one outer area, six navigable places, and two characters. Substitute any preset name, or use `standard` for the profile's main path. The compiler can also choose a branch from the scope or premise. Branched plans connect their playable locations, and infinite exploration retains branch-specific types such as `alley` and `field`.
 
 `/bootstrap inf` or `/bootstrap rooms infinite` enables ongoing exploration for the story. Create or accept a seed room, then use `/explore north`, `/go north`, or describe what the character does. For natural actions, a short compiler request checks the current room, its objects and exits, and recent narration in that room. A lever linked to a hatch or a bookcase on tracks in front of a hidden staircase can reveal a route. The compiler requires a reference to a supporting scene detail for reveals and concealed mechanisms. Ordinary actions go to the usual narrator. A reveal keeps the character in the current room, while travel enters the first discovered room. `/trace` shows the action, route, and cited clue for a saved discovery.
 

@@ -404,14 +404,59 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
     return wir_profile_plan(root,WIR_LEGACY,regions,rooms,characters,modules,ids,error);
 }
 
+typedef struct {
+    const char *name;
+    WirHierarchy family;
+    const char *scope;
+    const char *cues[5];
+    const char *path[3][12];
+} BranchRecipe;
+
+static const BranchRecipe branch_recipes[WIR_BRANCH_COUNT]={
+    [WIR_BRANCH_STANDARD]={.name="standard"},
+    [WIR_BRANCH_ALLEYS]={"alleys",WIR_COUNTRIES,nullptr,{"alley","alleys","alleyway"},
+        {{"continent","country","province","city","district","neighborhood","street"},{"alley"},{nullptr}}},
+    [WIR_BRANCH_RURAL]={"rural",WIR_WILDERNESS,"rural-area",{"rural","farmland","countryside"},
+        {{"landmass","wildland","rural-area"},{"town","neighborhood","street","market-square"},{"farmstead","field"}}},
+    [WIR_BRANCH_TOWN]={"town",WIR_COUNTRIES,"town",{"town","village","hamlet"},
+        {{"continent","country","province","town","district","neighborhood","street"},{"alley"},{"building","floor","wing","room"}}},
+    [WIR_BRANCH_MARKETS]={"markets",WIR_COUNTRIES,"bazaar",{"bazaar","marketplace","market"},
+        {{"continent","country","province","city","district","bazaar"},{"market-stall"},{"arcade","shop"}}},
+    [WIR_BRANCH_WATERFRONT]={"waterfront",WIR_COUNTRIES,"harbor",{"waterfront","harbor","harbour"},
+        {{"continent","country","province","city","harbor","promenade"},{"quay"},{"pier"}}},
+    [WIR_BRANCH_HIGHLANDS]={"highlands",WIR_WILDERNESS,"ridgeline",{"highlands","ridgeline","summit"},
+        {{"landmass","wildland","ecoregion","biome","tract","range","ridgeline"},{"summit"},{"overlook"}}},
+    [WIR_BRANCH_WETLANDS]={"wetlands",WIR_WILDERNESS,"marsh",{"wetland","marsh","bog"},
+        {{"landmass","wildland","ecoregion","biome","marsh"},{"boardwalk"},{"bird-hide"}}},
+    [WIR_BRANCH_CAVERNS]={"caverns",WIR_UNDERGROUND,"cavern",{"cavern","stalactite","karst"},
+        {{"underworld","cave-system","cavern-zone","cavern","tunnel"},{"cave-ledge"},{"cave-pool"}}},
+    [WIR_BRANCH_SHIPBOARD]={"shipboard",WIR_VESSELS,"vessel",{"shipboard","freighter","icebreaker"},
+        {{"fleet","flotilla","squadron","vessel","superstructure","platform"},{"bridge"},{"engine-room"}}},
+    [WIR_BRANCH_ORBITAL]={"orbital",WIR_COLONIES,nullptr,{"airlock","observatory","docking"},
+        {{"system","colony","territory","outpost","sector","habitat-block","corridor","module","deck"},{"airlock"},{"observation-port"}}},
+    [WIR_BRANCH_CAMPUS]={"campus",WIR_FACILITIES,"campus",{"campus","university","academy"},
+        {{"network","campus","precinct","complex","department","unit","concourse"},{"courtyard"},{"facility","storey","workshop"}}},
+    [WIR_BRANCH_NETWORK]={"network",WIR_VIRTUAL,"subnet",{"subnet","sandbox","gateway"},
+        {{"grid","instance","partition","node","shard","subnet","linkway"},{"access-point"},{"process","layer","sandbox"}}},
+    [WIR_BRANCH_REEFS]={"reefs",WIR_AQUATIC,"reef",{"reef","coral","shoal"},
+        {{"waterscape","basin","waterbody","reef","channel"},{"reef-shelf"},{"formation","depth-band","blue-hole"}}},
+    [WIR_BRANCH_SKYPORTS]={"skyports",WIR_AERIAL,"skyport",{"skyport","landing","airfield"},
+        {{"skyscape","airspace","air-region","skyport","air-sector","skyway"},{"dock","landing-pad"},{"terrace","viewing-deck"}}}
+};
+
 bool wir_branch_parse(const char *name, WirBranch *branch)
 {
-    static const char *const names[]={"standard","alleys","rural","town"};
-    for (size_t i=0;i<sizeof names/sizeof *names;++i) if (!strcmp(name,names[i])) {
-        *branch=(WirBranch)i;
+    for (WirBranch i=WIR_BRANCH_STANDARD;i<WIR_BRANCH_COUNT;++i) if (!strcmp(name,branch_recipes[i].name)) {
+        *branch=i;
         return true;
     }
     return false;
+}
+
+void wir_branch_names(Text *out)
+{
+    for (WirBranch i=WIR_BRANCH_STANDARD;i<WIR_BRANCH_COUNT;++i)
+        format(out,"%s%s",i==WIR_BRANCH_STANDARD ? "" : ", ",branch_recipes[i].name);
 }
 
 static bool branch_word(const char *text, const char *word)
@@ -430,34 +475,75 @@ static bool branch_word(const char *text, const char *word)
     return false;
 }
 
-static WirBranch branch_from_text(const char *text)
+static bool branch_fits(const BranchRecipe *recipe, const char *root)
 {
-    if (branch_word(text,"rural") || branch_word(text,"farmland") || branch_word(text,"countryside")) return WIR_BRANCH_RURAL;
-    if (branch_word(text,"alley") || branch_word(text,"alleys") || branch_word(text,"alleyway")) return WIR_BRANCH_ALLEYS;
-    if (branch_word(text,"town") || branch_word(text,"village") || branch_word(text,"hamlet")) return WIR_BRANCH_TOWN;
+    if (!*root) return true;
+    const char *fork=root;
+    for (const char *const *step=recipe->path[0];*step;++step)
+        if (wir_child_type(fork,*step)) fork=*step;
+    for (size_t lane=1;lane<3 && recipe->path[lane][0];++lane) {
+        const char *last=fork;
+        for (const char *const *step=recipe->path[lane];*step;++step)
+            if (wir_child_type(last,*step)) last=*step;
+        if (!wir_place_leaf(last)) return false;
+    }
+    return !wir_place_leaf(root);
+}
+
+static bool branch_family(const BranchRecipe *recipe, WirHierarchy hierarchy)
+{
+    return hierarchy==WIR_GENERIC || hierarchy==recipe->family ||
+        (recipe==&branch_recipes[WIR_BRANCH_RURAL] && hierarchy==WIR_COUNTRIES);
+}
+
+static WirBranch branch_from_text(const char *text, const char *scope, WirHierarchy hierarchy)
+{
+    for (WirBranch i=WIR_BRANCH_ALLEYS;i<WIR_BRANCH_COUNT;++i) {
+        const BranchRecipe *recipe=&branch_recipes[i];
+        if (!branch_family(recipe,hierarchy)) continue;
+        for (size_t j=0;j<sizeof recipe->cues/sizeof *recipe->cues && recipe->cues[j];++j)
+            if (branch_word(text,recipe->cues[j]) && branch_fits(recipe,scope)) return i;
+    }
     return WIR_BRANCH_STANDARD;
 }
 
-WirBranch wir_choose_branch(const Json *scope, const char *premise)
+WirBranch wir_choose_branch(const Json *scope, WirHierarchy hierarchy, const char *premise)
 {
     const char *type=js(scope,"type");
-    if (!strcmp(type,"rural-area")) return WIR_BRANCH_RURAL;
-    if (!strcmp(type,"town") || !strcmp(type,"village") || !strcmp(type,"hamlet")) return WIR_BRANCH_TOWN;
-    WirBranch branch=branch_from_text(js(scope,"description"));
-    if (branch==WIR_BRANCH_STANDARD) branch=branch_from_text(js(scope,"name"));
-    if (branch==WIR_BRANCH_STANDARD) branch=branch_from_text(premise);
-    if (branch==WIR_BRANCH_RURAL && *type && !wir_child_type(type,"rural-area")) return WIR_BRANCH_STANDARD;
-    if ((branch==WIR_BRANCH_ALLEYS || branch==WIR_BRANCH_TOWN) && *type && !wir_child_type(type,"alley"))
-        return WIR_BRANCH_STANDARD;
+    for (WirBranch i=WIR_BRANCH_ALLEYS;i<WIR_BRANCH_COUNT;++i)
+        if (branch_recipes[i].scope && !strcmp(type,branch_recipes[i].scope)) return i;
+    if (!strcmp(type,"village") || !strcmp(type,"hamlet")) return WIR_BRANCH_TOWN;
+    WirBranch branch=branch_from_text(js(scope,"description"),type,hierarchy);
+    if (branch==WIR_BRANCH_STANDARD) branch=branch_from_text(js(scope,"name"),type,hierarchy);
+    if (branch==WIR_BRANCH_STANDARD) branch=branch_from_text(premise,type,hierarchy);
     return branch;
 }
 
-void wir_branch_context(Text *out)
+const char *wir_branch_next(WirBranch branch, const char *parent)
 {
-    append(out,"\nOptional branches: street → alley or market-square (each navigable), or street → building → floor → wing → room. "
-        "A wildland can branch into rural-area → town/village/hamlet → neighborhood → street → market-square, "
-        "or rural-area → farmstead → field. Wilderness trails may end at a navigable trailhead or clearing. "
-        "Use only branches that fit the local setting. Navigable places can link across branches.");
+    const BranchRecipe *recipe=&branch_recipes[branch];
+    for (size_t lane=0;lane<3;++lane)
+        for (const char *const *step=recipe->path[lane];*step;++step)
+            if (wir_child_type(parent,*step)) return *step;
+    return nullptr;
+}
+
+void wir_branch_context(WirHierarchy hierarchy, Text *out)
+{
+    append(out,"\nUse locally appropriate branches. A rural-area may contain a town, village, hamlet, or farmstead. "
+        "A trail may end at a trailhead. Navigable places can link across branches.");
+    for (WirBranch i=WIR_BRANCH_ALLEYS;i<WIR_BRANCH_COUNT;++i) {
+        const BranchRecipe *recipe=&branch_recipes[i];
+        if (!branch_family(recipe,hierarchy)) continue;
+        const char *fork="";
+        for (const char *const *step=recipe->path[0];*step;++step) fork=*step;
+        format(out,"\n%s at %s:",recipe->name,fork);
+        for (size_t lane=1;lane<3 && recipe->path[lane][0];++lane) {
+            if (lane>1) append(out," or");
+            for (const char *const *step=recipe->path[lane];*step;++step)
+                format(out,"%s %s",step==recipe->path[lane] ? "" : " →",*step);
+        }
+    }
 }
 
 typedef struct { const char *type; char ref[71]; int task; } PathEnd;
@@ -481,23 +567,14 @@ Json *wir_branched_plan(const Json *root, WirHierarchy hierarchy, WirBranch bran
 {
     if (branch==WIR_BRANCH_STANDARD)
         return wir_profile_plan(root,hierarchy,regions,rooms,characters,modules,ids,error);
-    static const char *const city[]={"continent","country","province","city","district","neighborhood","street",nullptr};
-    static const char *const town[]={"continent","country","province","town","district","neighborhood","street",nullptr};
-    static const char *const rural[]={"landmass","wildland","rural-area",nullptr};
-    static const char *const alleys[]={"alley",nullptr};
-    static const char *const indoors[]={"building","floor","wing","room",nullptr};
-    static const char *const rural_town[]={"town","neighborhood","street","market-square",nullptr};
-    static const char *const farmland[]={"farmstead","field",nullptr};
     const char *type=js(root,"type");
     if (!*js(root,"ref") || wir_place_leaf(type) || regions<1 || rooms<1 || characters<1 ||
         ((modules&WIR_PLAN_RELATIONSHIPS) && characters<2)) {
         append(error,"Choose a geographic scope and compatible location and character counts.");
         return nullptr;
     }
-    const char *const *prefix=branch==WIR_BRANCH_RURAL ? rural : branch==WIR_BRANCH_TOWN ? town : city;
-    const char *const *primary=branch==WIR_BRANCH_RURAL ? rural_town : alleys;
-    const char *const *secondary=branch==WIR_BRANCH_RURAL ? farmland : indoors;
-    const bool split=rooms>1 && branch!=WIR_BRANCH_ALLEYS;
+    const BranchRecipe *recipe=&branch_recipes[branch];
+    const bool split=rooms>1 && recipe->path[2][0];
     Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
     *ids=(WirPlanIds){.connects_city=split};
     PathEnd fork={.type=type};
@@ -507,13 +584,13 @@ Json *wir_branched_plan(const Json *root, WirHierarchy hierarchy, WirBranch bran
         if (!add_hierarchy_task(tasks,fork.ref,"rule",1,0)) goto memory;
         fork.task=1;
     }
-    if (!append_path(tasks,&fork,prefix,regions,rooms)) goto memory;
+    if (!append_path(tasks,&fork,recipe->path[0],regions,rooms)) goto memory;
     PathEnd start=fork;
-    if (!append_path(tasks,&start,primary,regions,split ? rooms-rooms/2 : rooms)) goto memory;
+    if (!append_path(tasks,&start,recipe->path[1],regions,split ? rooms-rooms/2 : rooms)) goto memory;
     if (!wir_place_leaf(start.type)) goto invalid;
     ids->rooms=start.task;
     if (split) {
-        if (!append_path(tasks,&fork,secondary,regions,rooms/2)) goto memory;
+        if (!append_path(tasks,&fork,recipe->path[2],regions,rooms/2)) goto memory;
         if (!wir_place_leaf(fork.type)) goto invalid;
     }
     if (!add_starting_room_tasks(tasks,root,start.ref,start.task,characters,modules,ids)) goto memory;
