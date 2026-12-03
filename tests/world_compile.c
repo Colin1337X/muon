@@ -1025,10 +1025,20 @@ static bool neutral_tiers(void)
         !strcmp(js(cJSON_GetArrayItem(tasks,1),"type"),"tier-1") &&
         wir_place_level("tier-10")==10 && !wir_place_leaf("tier-4") && wir_place_leaf("location") &&
         wir_child_type("tier-1","tier-7") && wir_child_type("tier-1","location") &&
-        wir_child_type("country","tier-4") && !wir_child_type("tier-7","tier-4");
-    if (!ok) fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
+        wir_child_type("country","tier-4") && !wir_child_type("tier-7","tier-4") &&
+        wir_place_level("tier-24")==24 && !wir_place_leaf("tier-11") &&
+        wir_child_type("tier-11","tier-24") && wir_child_type("tier-24","location") &&
+        !wir_child_type("tier-24","tier-11") && !wir_child_type("tier-24","character") &&
+        !wir_child_type("location","tier-24") && wir_place_level("tier-024")<0 &&
+        wir_place_level("tier-2147483648")<0;
+    Json *deep=wir_tier_plan(root,24,1,2,1,0,&ids,&error);
+    Json *deep_tasks=deep ? wir_task_plan(world,deep,&error) : nullptr;
+    const bool deep_ok=deep_tasks && !strcmp(js(cJSON_GetArrayItem(deep_tasks,24),"type"),"tier-24") &&
+        !strcmp(js(cJSON_GetArrayItem(deep_tasks,ids.rooms-1),"type"),"location");
+    if (!ok || !deep_ok) fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
+    cJSON_Delete(deep_tasks); cJSON_Delete(deep);
     cJSON_Delete(tasks); cJSON_Delete(plan); cJSON_Delete(world); release(&error);
-    return ok;
+    return ok && deep_ok;
 }
 
 int world_compiler_test(void)

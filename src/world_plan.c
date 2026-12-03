@@ -653,16 +653,19 @@ memory:
 Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int characters,
                    unsigned modules, WirPlanIds *ids, Text *error)
 {
-    const int level=wir_place_level(js(root,"type")), next=level+1;
+    const char *type=js(root,"type");
+    const int level=wir_place_level(type), next=level+1;
     const char *ref=js(root,"ref");
-    if (!*ref || level<0 || depth<1 || depth>=WIR_PLACE_ROOM || areas<1 || rooms<1 || characters<1 ||
+    if (!*ref || level<0 || depth<1 || depth>WIR_TIER_LIMIT || areas<1 || rooms<1 || characters<1 ||
         ((modules&WIR_PLAN_RELATIONSHIPS) && characters<2)) {
         append(error,"Choose a place, a valid tier depth, and compatible counts.");
         return nullptr;
     }
-    const bool subdivide=next<=depth;
+    const bool leaf=wir_place_leaf(type);
+    const bool subdivide=!leaf && next<=depth;
     const int branches=subdivide && areas<rooms ? areas : subdivide ? rooms : 1;
-    if ((uint64_t)branches*(WIR_PLACE_ROOM+1)+(uint64_t)characters*2+32>INT_MAX) {
+    const uint64_t path_tasks=subdivide ? (uint64_t)(depth-next)+1 : 1;
+    if ((uint64_t)branches*path_tasks+(uint64_t)characters*2+32>INT_MAX) {
         append(error,"The tier plan exceeds the supported task index range.");
         return nullptr;
     }
@@ -670,30 +673,35 @@ Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int chara
     Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
     if (!tasks) goto memory;
     int fork=0;
+    char kind[WIR_TIER_NAME_SIZE];
     if (level==WIR_PLACE_WORLD) {
         if (!add_hierarchy_task(tasks,ref,"rule",1,0)) goto memory;
         fork=1;
     }
     if (subdivide) {
-        if (!add_hierarchy_task(tasks,ref,wir_hierarchy_type(WIR_TIERS,next),areas,fork)) goto memory;
-        fork=cJSON_GetArraySize(tasks);
+        wir_tier_name(kind,next);
+        if (!add_hierarchy_task(tasks,ref,kind,areas,fork)) goto memory;
+        ++fork;
     }
+    int count_tasks=fork;
     char starting[71];
     snprintf(starting,sizeof starting,"%s",ref);
-    if (level!=WIR_PLACE_ROOM) for (int branch=0;branch<branches;++branch) {
+    if (!leaf) for (int branch=0;branch<branches;++branch) {
         char parent[71];
         int dependency=fork;
         if (subdivide) snprintf(parent,sizeof parent,"task-%d-%d",fork,branch+1);
         else snprintf(parent,sizeof parent,"%s",ref);
-        for (int tier=next+1;tier<=depth;++tier) {
-            if (!add_hierarchy_task(tasks,parent,wir_hierarchy_type(WIR_TIERS,tier),1,dependency)) goto memory;
-            dependency=cJSON_GetArraySize(tasks);
+        for (int tier=next;tier<depth;) {
+            wir_tier_name(kind,++tier);
+            if (!add_hierarchy_task(tasks,parent,kind,1,dependency)) goto memory;
+            dependency=++count_tasks;
             snprintf(parent,sizeof parent,"task-%d-1",dependency);
         }
         const int count=rooms/branches+(branch<rooms%branches);
         if (!add_hierarchy_task(tasks,parent,"location",count,dependency)) goto memory;
+        ++count_tasks;
         if (!ids->rooms) {
-            ids->rooms=cJSON_GetArraySize(tasks);
+            ids->rooms=count_tasks;
             snprintf(starting,sizeof starting,"task-%d-1",ids->rooms);
         }
     }

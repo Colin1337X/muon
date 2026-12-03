@@ -4,7 +4,7 @@
 
 New plans use neutral tiers by default. `world` contains `tier-1`, `tier-2`, and progressively narrower tiers. Any tier can contain a navigable `location`, so one branch can end sooner than another. Give each scope a meaningful name and description, such as a district or a weather station. Those names carry the setting without changing the hierarchy types.
 
-`/bootstrap tiers N` sets the planned depth from 1 to 10, with four as the default. Top-down tier plans distribute locations across branches and keep them connected. Use `/bootstrap hierarchy tiers` or `/bootstrap hierarchy auto` to switch back to tiers. Named profiles are available through `/bootstrap hierarchy PROFILE` and branch presets remain selectable explicitly.
+`/bootstrap tiers N` sets the planned depth, with four as the default. `/bootstrap tiers max N` sets the story's maximum, which defaults to 10 and can be raised above 10. For example, set `/bootstrap tiers max 30`, then `/bootstrap tiers 24`. `/bootstrap tiers` shows both settings. Lowering the limit caps future planning depth. Saved maps and drafts retain their tiers. Top-down tier plans distribute locations across branches and keep them connected. Use `/bootstrap hierarchy tiers` or `/bootstrap hierarchy auto` to switch back to tiers. Named profiles are available through `/bootstrap hierarchy PROFILE` and branch presets remain selectable explicitly.
 
 | Named profile | Hierarchy beneath the world root |
 | --- | --- |

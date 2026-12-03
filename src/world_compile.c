@@ -148,6 +148,7 @@ const char *wir_hierarchy_type(WirHierarchy hierarchy, int level) { return hiera
 
 WirHierarchy wir_hierarchy_for_type(const char *type)
 {
+    if (wir_tier_number(type)) return WIR_TIERS;
     for (size_t i=0;i<sizeof branch_places/sizeof *branch_places;++i)
         if (!strcmp(type,branch_places[i].name)) return branch_places[i].family;
     if (*type)
@@ -171,22 +172,27 @@ WirHierarchy wir_choose_hierarchy(const WirCatalog *catalog, const Json *scope, 
     return preference;
 }
 
-void wir_geography_schema(Text *out)
+int wir_tier_number(const char *type)
 {
-    for (WirHierarchy h=WIR_LEGACY;h<WIR_HIERARCHIES;++h)
-        for (int level=WIR_PLACE_MACRO;level<=WIR_PLACE_ROOM;++level) {
-            const char *type=wir_hierarchy_type(h,level);
-            if (!*type || (h!=WIR_LEGACY && !strcmp(type,wir_hierarchy_type(WIR_LEGACY,level))) ||
-                (h==WIR_TIERS && level==WIR_ROOM)) continue;
-            format(out,"\"%s\",",type);
-        }
-    for (size_t i=0;i<sizeof branch_places/sizeof *branch_places;++i)
-        format(out,"\"%s\",",branch_places[i].name);
+    if (strncmp(type,"tier-",5) || type[5]<'1' || type[5]>'9') return 0;
+    int tier=0;
+    for (const char *digit=type+5;*digit;++digit) {
+        const int value=*digit-'0';
+        if (value<0 || value>9 || tier>(WIR_TIER_LIMIT-value)/10) return 0;
+        tier=tier*10+value;
+    }
+    return tier;
+}
+
+void wir_tier_name(char out[WIR_TIER_NAME_SIZE], int tier)
+{
+    snprintf(out,WIR_TIER_NAME_SIZE,"tier-%u",(unsigned)tier);
 }
 
 static int entity_rank(const char *type)
 {
     if (!strcmp(type,"room")) return WIR_ROOM;
+    if (wir_tier_number(type)) return WIR_PLACE_SECTION;
     for (size_t i=WIR_CHARACTER;i<sizeof entity_types/sizeof *entity_types;++i)
         if (!strcmp(entity_types[i],type)) return (int)i;
     for (size_t i=0;i<sizeof branch_places/sizeof *branch_places;++i)
@@ -200,6 +206,8 @@ static int entity_rank(const char *type)
 
 int wir_place_level(const char *type)
 {
+    const int tier=wir_tier_number(type);
+    if (tier) return tier;
     const int level=entity_rank(type);
     return level<=WIR_ROOM ? level : -1;
 }
@@ -211,6 +219,12 @@ bool wir_child_type(const char *parent, const char *child)
     const int upper=entity_rank(parent), lower=entity_rank(child);
     if (upper<0 || lower<0) return false;
     if (lower<=WIR_ROOM) {
+        const int parent_tier=wir_tier_number(parent), child_tier=wir_tier_number(child);
+        if (parent_tier || child_tier) {
+            if (upper==WIR_ROOM) return false;
+            if (lower==WIR_ROOM) return true;
+            return (parent_tier ? parent_tier : upper)<(child_tier ? child_tier : lower);
+        }
         const WirHierarchy a=wir_hierarchy_for_type(parent), b=wir_hierarchy_for_type(child);
         const bool rural_boundary=(!strcmp(parent,"rural-area") &&
             (!strcmp(child,"town") || !strcmp(child,"village") || !strcmp(child,"hamlet"))) ||

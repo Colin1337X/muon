@@ -166,7 +166,7 @@ Use `sim_plan` for a hypothetical experiment or an ordered set of staged changes
 
 Use `/sim uncertainty` to configure private resolution of unknown simulation inputs. The [Phase III guide](docs/PHASE-III.md) documents the registered inputs, supported predicates, and operator diagnostics.
 
-Use `/bootstrap` to build and commit a branch-aware world from a premise, source files, or a typed specification. Neutral tiers are the default, and `/bootstrap tiers N` sets their depth. Use `/bootstrap hierarchy PROFILE` to choose a named vocabulary explicitly. Enable `/bootstrap inf` to generate connected rooms as you explore. See the [World Compiler guide](docs/PHASE-III-2.md) and the [party and autopilot guide](docs/PHASE-III-1.md).
+Use `/bootstrap` to build and commit a branch-aware world from a premise, source files, or a typed specification. Neutral tiers are the default. Use `/bootstrap tiers N` for depth and `/bootstrap tiers max N` for its maximum. Use `/bootstrap hierarchy PROFILE` to choose a named vocabulary explicitly. Enable `/bootstrap inf` to generate connected rooms as you explore. See the [World Compiler guide](docs/PHASE-III-2.md) and the [party and autopilot guide](docs/PHASE-III-1.md).
 
 The [World Compiler guide](docs/PHASE-III-2.md) covers hierarchical WIR drafts, named checkpoints, source citations, and branch validation.
 

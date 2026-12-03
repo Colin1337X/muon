@@ -51,10 +51,31 @@ static WirHierarchy scope_hierarchy(const App *a, const WirCatalog *catalog, con
     return wir_choose_hierarchy(catalog,scope,hierarchy_preference(a->story));
 }
 
+static int tier_max(const Json *story)
+{
+    const int maximum=number(story,"bootstrapTierMax");
+    return maximum>0 && maximum<=WIR_TIER_LIMIT ? maximum : WIR_DEFAULT_TIER_MAX;
+}
+
 static int tier_depth(const Json *story)
 {
-    const int depth=number(story,"bootstrapTiers");
-    return depth>0 && depth<WIR_PLACE_ROOM ? depth : WIR_DEFAULT_TIERS;
+    int depth=number(story,"bootstrapTiers");
+    if (depth<1) depth=WIR_DEFAULT_TIERS;
+    const int maximum=tier_max(story);
+    return depth>maximum ? maximum : depth;
+}
+
+static bool within_tier_max(const Json *story, const Json *entries, Text *error)
+{
+    const int maximum=tier_max(story);
+    const Json *entry;
+    cJSON_ArrayForEach(entry,entries) {
+        const int tier=wir_tier_number(js(entry,"type"));
+        if (tier<=maximum) continue;
+        format(error,"Tier %d exceeds the story's maximum of %d.",tier,maximum);
+        return false;
+    }
+    return true;
 }
 
 static const char *exploration_type(const App *a, const WirCatalog *catalog, const Json *origin)
@@ -624,7 +645,7 @@ static void bootstrap_menu(App *a)
         wir_hierarchy_name(scope_hierarchy(a,nullptr,nullptr)),
         infinite_rooms(a->story) ? " · rooms expand during exploration" : "");
     if (scope_hierarchy(a,nullptr,nullptr)==WIR_TIERS)
-        format(&a->info,"Tier depth: %d\n",tier_depth(a->story));
+        format(&a->info,"Tier depth: %d · maximum %d\n",tier_depth(a->story),tier_max(a->story));
     if (infinite_rooms(a->story))
         format(&a->info,"Exploration: %d%% chance to add each extra room\n",exploration_chance(a->story));
     const bool stale=p->draft_stale || (*p->draft_origin && !same_revision(p->draft_base,party_revision(a->story)));
@@ -655,8 +676,10 @@ static void bootstrap_menu(App *a)
         if (infinite_rooms(a->story))
             option(a,"Set extra-room chance (0–99%)","/bootstrap explore chance ",true);
         option(a,"Set hierarchy vocabulary (auto or a named profile)","/bootstrap hierarchy ",true);
-        if (scope_hierarchy(a,nullptr,nullptr)==WIR_TIERS)
+        if (scope_hierarchy(a,nullptr,nullptr)==WIR_TIERS) {
             option(a,"Set tier depth","/bootstrap tiers ",true);
+            option(a,"Set maximum tier depth","/bootstrap tiers max ",true);
+        }
         option(a,"Set party size (auto or a number)","/bootstrap party ",true);
         option(a,"Set optional top-down modules","/bootstrap modules ",true);
         option(a,"Generate a draft","/bootstrap generate",false);
@@ -1613,12 +1636,12 @@ static const Json *regeneration_region(const Json *document, const WirCatalog *c
     const Json *entry=wir_catalog_entity(catalog,selector);
     if (entry) {
         const int level=wir_place_level(js(entry,"type"));
-        return level>=WIR_PLACE_MACRO && level<WIR_PLACE_ROOM ? entry : nullptr;
+        return level>=WIR_PLACE_MACRO && !wir_place_leaf(js(entry,"type")) ? entry : nullptr;
     }
     const Json *match=nullptr;
     cJSON_ArrayForEach(entry,at(document,"entities")) {
         const int level=wir_place_level(js(entry,"type"));
-        if (level<WIR_PLACE_MACRO || level>=WIR_PLACE_ROOM || !same_name(js(entry,"name"),selector)) continue;
+        if (level<WIR_PLACE_MACRO || wir_place_leaf(js(entry,"type")) || !same_name(js(entry,"name"),selector)) continue;
         if (match) return nullptr;
         match=entry;
     }
@@ -1877,7 +1900,7 @@ static bool install_task_plan(App *a, const Json *proposal, const char *scope, c
         }
     }
     Text error={0};
-    Json *tasks=wir_task_plan(document,proposal,&error);
+    Json *tasks=within_tier_max(a->story,at(proposal,"tasks"),&error) ? wir_task_plan(document,proposal,&error) : nullptr;
     if (tasks && ids && !bind_native_plan(tasks,ids)) {
         cJSON_Delete(tasks); tasks=nullptr;
         append(&error,"Could not bind generated world references.");
@@ -2280,19 +2303,23 @@ static bool expand_on_approach(App *a, const char *name, bool start)
     Json *accepted=world_wir(a->story,head);
     const Json *scopes=at(accepted,"entities"), *entry, *scope=nullptr;
     const char *child=nullptr;
+    char tier[WIR_TIER_NAME_SIZE];
     cJSON_ArrayForEach(entry,scopes) {
         if (!same_name(name,js(entry,"name"))) continue;
         const char *type=js(entry,"type");
         const int level=wir_place_level(type);
-        if (level<0 || level>=WIR_PLACE_ROOM) continue;
+        if (level<0 || wir_place_leaf(type)) continue;
         WirHierarchy hierarchy=scope_hierarchy(a,accepted_catalog(a),entry);
         int next=level+1;
         if (hierarchy==WIR_LEGACY) next=level==WIR_PLACE_WORLD ? WIR_PLACE_AREA :
             level==WIR_PLACE_AREA ? WIR_PLACE_CENTER : level<=WIR_PLACE_DISTRICT ? WIR_PLACE_BUILDING : WIR_PLACE_ROOM;
-        if (hierarchy==WIR_TIERS && next>tier_depth(a->story)) next=WIR_PLACE_ROOM;
         const WirBranch branch=hierarchy==WIR_TIERS ? WIR_BRANCH_STANDARD : wir_choose_branch(entry,hierarchy,"");
         const char *candidate=hierarchy!=WIR_TIERS && !strcmp(type,"farmstead") ? "field" : wir_branch_next(branch,type);
-        if (!candidate) candidate=wir_hierarchy_type(hierarchy,next);
+        if (hierarchy==WIR_TIERS && next<=tier_depth(a->story)) {
+            wir_tier_name(tier,next);
+            candidate=tier;
+        } else if (!candidate) candidate=wir_hierarchy_type(hierarchy,
+            hierarchy==WIR_TIERS || next>=WIR_PLACE_ROOM ? WIR_PLACE_ROOM : next);
         if (scope) { scope=nullptr; break; }
         scope=entry;
         child=candidate;
@@ -3138,9 +3165,29 @@ static void bootstrap_command(App *a, const char *arg)
         }
         a->ws.dirty=true;
         app_status(a,"World hierarchy saved.");
+    } else if (!strcmp(arg,"tiers")) {
+        Text summary={0};
+        format(&summary,"Tier depth %d · maximum %d. Use /bootstrap tiers N or /bootstrap tiers max N.",
+            tier_depth(a->story),tier_max(a->story));
+        app_status(a,str(&summary));
+        release(&summary);
+    } else if (!strncmp(arg,"tiers max ",10)) {
+        const int maximum=bounded_number(spaces(arg+10),WIR_TIER_LIMIT);
+        if (!maximum) { app_status(a,"Enter a positive maximum tier depth."); return; }
+        if (!json_store(a->story,"bootstrapTierMax",cJSON_CreateNumber(maximum))) {
+            app_status(a,"Could not save the maximum tier depth."); return;
+        }
+        a->ws.dirty=true;
+        app_status(a,"Maximum tier depth saved.");
     } else if (!strncmp(arg,"tiers ",6)) {
-        const int depth=bounded_number(spaces(arg+6),WIR_PLACE_ROOM-1);
-        if (!depth) { app_status(a,"Choose a tier depth from 1 to 10."); return; }
+        const int depth=bounded_number(spaces(arg+6),tier_max(a->story));
+        if (!depth) {
+            Text note={0};
+            format(&note,"Choose a tier depth from 1 to %d. Use /bootstrap tiers max N to change the maximum.",tier_max(a->story));
+            app_status(a,str(&note));
+            release(&note);
+            return;
+        }
         if (!json_store(a->story,"bootstrapTiers",cJSON_CreateNumber(depth))) {
             app_status(a,"Could not save the tier depth."); return;
         }
@@ -3727,8 +3774,10 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
         return true;
     }
     Text error={0};
-    Json *combined=hierarchy ? wir_compile(result,&error) :
-        draft_shape(result) ? merge_drafts(p->draft,result) : nullptr;
+    Json *combined=nullptr;
+    if (hierarchy) {
+        if (within_tier_max(a->story,at(result,"entities"),&error)) combined=wir_compile(result,&error);
+    } else if (draft_shape(result)) combined=merge_drafts(p->draft,result);
     const bool advances=(!p->draft && !p->room_count && draft_count(result,"rooms")>0) ||
                         (p->room_count>0 && draft_count(result,"rooms")>0) ||
                         (p->party_size>0 && draft_count(result,"characters")>0);
@@ -3886,8 +3935,14 @@ static bool source_plan_prompt(App *a, DraftWorker *worker, Json *task, const Js
             "Direct children may only use these types:",js(scope,"name"),js(scope,"type"));
         const WirCatalog *catalog=draft_catalog(&a->phase);
         const WirHierarchy hierarchy=scope_hierarchy(a,catalog,scope);
-        for (int level=1;level<=WIR_PLACE_ROOM;++level) {
-            if (hierarchy==WIR_TIERS && level>tier_depth(a->story) && level<WIR_PLACE_ROOM) continue;
+        if (hierarchy==WIR_TIERS) {
+            const int level=wir_place_level(js(scope,"type"));
+            if (!wir_place_leaf(js(scope,"type"))) {
+                if (level>=0 && level<tier_depth(a->story))
+                    format(&details," tier-%d through tier-%d,",level+1,tier_depth(a->story));
+                append(&details," location");
+            }
+        } else for (int level=1;level<=WIR_PLACE_ROOM;++level) {
             const char *type=wir_hierarchy_type(hierarchy,level);
             if (*type && wir_child_type(js(scope,"type"),type)) format(&details," %s",type);
         }
@@ -4348,8 +4403,9 @@ static bool commit_generation_task(App *a, const DraftWorker *worker)
             }
         }
     } else if (valid && source_plan) {
-        op=wir_scoped_source_plan(at(p->draft,"wir"),output,js(task,"parent"),at(task,"approvedFacts"),
-                                  worker->task,&plan_error);
+        if (within_tier_max(a->story,entries,&plan_error))
+            op=wir_scoped_source_plan(at(p->draft,"wir"),output,js(task,"parent"),at(task,"approvedFacts"),
+                                      worker->task,&plan_error);
         edits=at(op,"edits");
     } else {
         op=cJSON_CreateObject();
