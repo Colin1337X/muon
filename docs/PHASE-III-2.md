@@ -2,7 +2,23 @@
 
 ## World hierarchies and exploration
 
-`/bootstrap hierarchy countries` selects country → city → district → street → building → floor → room. Countries is the default for new top-down plans. `/bootstrap hierarchy wilderness` selects wildland → biome → tract → trail → site → stratum → room. `/bootstrap hierarchy colonies` selects colony → outpost → sector → corridor → module → deck → room. Use `/bootstrap hierarchy legacy` for the earlier region and settlement vocabulary. Saved catalogs retain their stable IDs and saved entity types.
+`/bootstrap hierarchy auto` is the default for new worlds. When expanding a place, the compiler inherits the vocabulary of its nearest specialized ancestor. For generic or untyped scopes and new worlds it uses the place description, name, and construction premise. Generic vocabulary applies when there are no setting cues. Use `/bootstrap hierarchy PROFILE` to choose a profile by name. Within one world, distinct branches can carry different vocabularies.
+
+| Profile | Hierarchy beneath the world root |
+| --- | --- |
+| Countries | Continent → Country → Province → City → District → Neighborhood → Street → Building → Floor → Wing → Room |
+| Wilderness | Landmass → Wildland → Ecoregion → Biome → Tract → Range → Trail → Site → Stratum → Microhabitat → Clearing |
+| Colonies | System → Colony → Territory → Outpost → Sector → Habitat Block → Corridor → Module → Deck → Bay → Compartment |
+| Facilities | Network → Campus → Precinct → Complex → Department → Unit → Concourse → Facility → Storey → Suite → Work Area |
+| Aquatic | Waterscape → Basin → Waterbody → Reef → Shelf → Shoal → Channel → Formation → Depth Band → Pocket → Dive Site |
+| Underground | Underworld → Cave System → Cavern Zone → Cavern → Grotto → Cluster → Tunnel → Vault → Tier → Alcove → Chamber |
+| Vessels | Fleet → Flotilla → Squadron → Vessel → Superstructure → Division → Gangway → Assembly → Platform → Block → Cabin |
+| Aerial | Skyscape → Airspace → Air Region → Skyport → Air Sector → Flight Zone → Skyway → Dock → Terrace → Berth → Perch |
+| Virtual | Grid → Instance → Partition → Node → Shard → Subnet → Linkway → Process → Layer → Container → Scene |
+| Generic | Domain → Area → Subarea → Hub → Zone → Subzone → Route → Structure → Level → Section → Location |
+| Legacy | Region → Settlement → District → Building → Floor → Room |
+
+Saved catalogs keep their stable IDs and types. A typed draft can skip levels where the setting calls for a simpler layout. The last type in each profile is navigable and supports connections, characters, objects, and layouts. WIR type names are lowercase and use hyphens between words. Detailed city plans add local subdivisions while keeping the requested location and character totals.
 
 `/bootstrap inf` or `/bootstrap rooms infinite` enables ongoing exploration for the story. Create or accept a seed room, then use `/explore north`, `/go north`, or describe what the character does. For natural actions, a short compiler request checks the current room, its objects and exits, and recent narration in that room. A lever linked to a hatch or a bookcase on tracks in front of a hidden staircase can reveal a route. The compiler requires a reference to a supporting scene detail for reveals and concealed mechanisms. Ordinary actions go to the usual narrator. A reveal keeps the character in the current room, while travel enters the first discovered room. `/trace` shows the action, route, and cited clue for a saved discovery.
 

@@ -88,16 +88,23 @@ enum {
     WIR_HISTORY, WIR_CURRENCY, WIR_MARKET, WIR_PRICE, WIR_ENVIRONMENT, WIR_RELATIONSHIP, WIR_MATERIAL
 };
 
-static const char *const entity_types[]={"world","region","settlement","district","street","building","floor",
-        "room","character","object","npc","rule","organization","history","currency","market","price",
+static const char *const entity_types[]={[WIR_CHARACTER]="character","object","npc","rule","organization","history","currency","market","price",
         "environment","relationship","material"};
 
-static const char *const hierarchy_names[]={"legacy","countries","wilderness","colonies"};
+static const char *const hierarchy_names[]={"legacy","countries","wilderness","colonies","facilities","aquatic",
+    "underground","vessels","aerial","virtual","generic"};
 static const char *const hierarchy_places[WIR_HIERARCHIES][WIR_ROOM+1]={
-    {"world","region","settlement","district","","building","floor","room"},
-    {"world","country","city","district","street","building","floor","room"},
-    {"world","wildland","biome","tract","trail","site","stratum","room"},
-    {"world","colony","outpost","sector","corridor","module","deck","room"}
+    {"world","","region","","settlement","district","","","building","floor","","room"},
+    {"world","continent","country","province","city","district","neighborhood","street","building","floor","wing","room"},
+    {"world","landmass","wildland","ecoregion","biome","tract","range","trail","site","stratum","microhabitat","clearing"},
+    {"world","system","colony","territory","outpost","sector","habitat-block","corridor","module","deck","bay","compartment"},
+    {"world","network","campus","precinct","complex","department","unit","concourse","facility","storey","suite","work-area"},
+    {"world","waterscape","basin","waterbody","reef","shelf","shoal","channel","formation","depth-band","pocket","dive-site"},
+    {"world","underworld","cave-system","cavern-zone","cavern","grotto","cluster","tunnel","vault","tier","alcove","chamber"},
+    {"world","fleet","flotilla","squadron","vessel","superstructure","division","gangway","assembly","platform","block","cabin"},
+    {"world","skyscape","airspace","air-region","skyport","air-sector","flight-zone","skyway","dock","terrace","berth","perch"},
+    {"world","grid","instance","partition","node","shard","subnet","linkway","process","layer","container","scene"},
+    {"world","domain","area","subarea","hub","zone","subzone","route","structure","level","section","location"}
 };
 
 const char *wir_hierarchy_name(WirHierarchy hierarchy) { return hierarchy_names[hierarchy]; }
@@ -107,19 +114,80 @@ WirHierarchy wir_hierarchy_for_type(const char *type)
 {
     if (*type)
         for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h)
-            for (int level=1;level<WIR_ROOM;++level)
+            for (int level=1;level<=WIR_ROOM;++level)
                 if (!strcmp(type,hierarchy_places[h][level]) && strcmp(type,hierarchy_places[WIR_LEGACY][level]))
                     return h;
     return WIR_LEGACY;
 }
 
+static WirHierarchy describe_hierarchy(const char *description)
+{
+    static const char *const cues[WIR_GENERIC-WIR_COUNTRIES][18]={
+        [WIR_COUNTRIES-WIR_COUNTRIES]={"country","city","capital","province","continent","kingdom","municipal","town","district","street","urban","metropolis","village","cities"},
+        [WIR_WILDERNESS-WIR_COUNTRIES]={"wilderness","wildland","forest","jungle","swamp","desert","alpine","tundra","savanna","wetland","biome","ravine","mountain","woodland","nature"},
+        [WIR_COLONIES-WIR_COUNTRIES]={"colony","orbital","spacecraft","starship","spaceship","asteroid","lunar","martian","airlock","pressurized","spaceport","terraform","offworld","planetary","habitat","outpost","colonies"},
+        [WIR_FACILITIES-WIR_COUNTRIES]={"campus","laboratory","hospital","university","factory","facility","airport","warehouse","school","museum","industrial","institution","complex","concourse"},
+        [WIR_AQUATIC-WIR_COUNTRIES]={"underwater","pelagic","seabed","oceanic","reef","aquatic","marine","ocean","lake","lagoon","estuary","submarine","archipelago","shoal"},
+        [WIR_UNDERGROUND-WIR_COUNTRIES]={"subterranean","underground","dungeon","catacomb","cavern","cave","mine","tunnel","grotto","karst","bunker","excavation","undercity","sinkhole"},
+        [WIR_VESSELS-WIR_COUNTRIES]={"naval","ship","flotilla","ferry","vessel","sailing","schooner","barge","freighter","icebreaker","fleet","yacht"},
+        [WIR_AERIAL-WIR_COUNTRIES]={"airborne","airship","aerial","skyport","skyscape","airspace","aircraft","zeppelin","balloon","cloud"},
+        [WIR_VIRTUAL-WIR_COUNTRIES]={"virtual","cyberspace","digital","metaverse","datacenter","simulation","server","networked","avatar","synthetic"}
+    };
+    unsigned scores[WIR_GENERIC-WIR_COUNTRIES]={0};
+    while (*description) {
+        while (*description && !isalnum((unsigned char)*description)) ++description;
+        const char *word=description;
+        while (isalnum((unsigned char)*description)) ++description;
+        const size_t length=(size_t)(description-word);
+        if (!length) break;
+        for (size_t i=0;i<sizeof scores/sizeof *scores;++i) for (size_t j=0;j<18 && cues[i][j];++j) {
+            const size_t n=strlen(cues[i][j]);
+            if (length!=n && (length!=n+1 || tolower((unsigned char)word[n])!='s')) continue;
+            size_t k=0;
+            while (k<n && tolower((unsigned char)word[k])==cues[i][j][k]) ++k;
+            if (k==n) scores[i]+=j<5 ? 3 : 1;
+        }
+    }
+    size_t selected=0;
+    for (size_t i=1;i<sizeof scores/sizeof *scores;++i) if (scores[i]>scores[selected]) selected=i;
+    return scores[selected] ? (WirHierarchy)(WIR_COUNTRIES+selected) : WIR_HIERARCHIES;
+}
+
+WirHierarchy wir_choose_hierarchy(const WirCatalog *catalog, const Json *scope, const char *premise,
+                                  WirHierarchy preference)
+{
+    int depth=0;
+    for (const Json *entry=scope;entry && depth<=WIR_PLACE_ROOM;entry=wir_catalog_entity(catalog,js(entry,"parent")),++depth) {
+        const char *type=js(entry,"type");
+        WirHierarchy family=wir_hierarchy_for_type(type);
+        if (family==WIR_GENERIC) continue;
+        if (family!=WIR_LEGACY || !strcmp(type,"region") || !strcmp(type,"settlement")) return family;
+    }
+    if (preference<WIR_HIERARCHIES) return preference;
+    WirHierarchy inferred=describe_hierarchy(js(scope,"description"));
+    if (inferred==WIR_HIERARCHIES) inferred=describe_hierarchy(js(scope,"name"));
+    if (inferred==WIR_HIERARCHIES) inferred=describe_hierarchy(premise);
+    return inferred==WIR_HIERARCHIES ? WIR_GENERIC : inferred;
+}
+
+void wir_geography_schema(Text *out)
+{
+    for (WirHierarchy h=WIR_LEGACY;h<WIR_HIERARCHIES;++h)
+        for (int level=WIR_PLACE_MACRO;level<=WIR_PLACE_ROOM;++level) {
+            const char *type=wir_hierarchy_type(h,level);
+            if (!*type || (h!=WIR_LEGACY && !strcmp(type,wir_hierarchy_type(WIR_LEGACY,level)))) continue;
+            format(out,"\"%s\",",type);
+        }
+}
+
 static int entity_rank(const char *type)
 {
-    for (size_t i=0;i<sizeof entity_types/sizeof *entity_types;++i)
+    if (!strcmp(type,"room")) return WIR_ROOM;
+    for (size_t i=WIR_CHARACTER;i<sizeof entity_types/sizeof *entity_types;++i)
         if (!strcmp(entity_types[i],type)) return (int)i;
     if (*type)
-        for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h)
-            for (int level=1;level<WIR_ROOM;++level)
+        for (WirHierarchy h=WIR_LEGACY;h<WIR_HIERARCHIES;++h)
+            for (int level=WIR_PLACE_WORLD;level<=WIR_ROOM;++level)
                 if (!strcmp(type,hierarchy_places[h][level])) return level;
     return -1;
 }
@@ -130,13 +198,15 @@ int wir_place_level(const char *type)
     return level<=WIR_ROOM ? level : -1;
 }
 
+bool wir_place_leaf(const char *type) { return entity_rank(type)==WIR_ROOM; }
+
 bool wir_child_type(const char *parent, const char *child)
 {
     const int upper=entity_rank(parent), lower=entity_rank(child);
     if (upper<0 || lower<0) return false;
     if (lower<=WIR_ROOM) {
         const WirHierarchy a=wir_hierarchy_for_type(parent), b=wir_hierarchy_for_type(child);
-        return lower>upper && (a==WIR_LEGACY || b==WIR_LEGACY || a==b);
+        return lower>upper && (a==WIR_LEGACY || b==WIR_LEGACY || a==WIR_GENERIC || b==WIR_GENERIC || a==b);
     }
     if (lower<=WIR_NPC) return upper==WIR_ROOM;
     if (lower==WIR_PRICE) return upper==WIR_MARKET;
@@ -702,7 +772,7 @@ static bool compile_start(const Json *start, Json *compiled, const WorldIndex *r
             if (!store_value(resolved,field->string,cJSON_Duplicate(field,false))) return allocation_error(error);
         } else if (!strcmp(field->string,"location")) {
             const Json *room=world_index_find(refs,js(start,"location"),nullptr);
-            if (strcmp(js(room,"type"),"room")) break;
+            if (!wir_place_leaf(js(room,"type"))) break;
             if (!store_value(resolved,"location",cJSON_CreateString(js(room,"name")))) return allocation_error(error);
         } else if (!strcmp(field->string,"weather")) {
             if (!cJSON_IsString(field) || !display_text(field->valuestring) || strlen(field->valuestring)>600) break;
@@ -957,7 +1027,7 @@ Json *wir_compile(const Json *input, Text *error)
     cJSON_ArrayForEach(entry,edges) {
         const Json *from=world_index_find(&refs,js(entry,"from"),nullptr);
         const Json *to=world_index_find(&refs,js(entry,"to"),nullptr);
-        if (!from || !to || from==to || strcmp(js(from,"type"),"room") || strcmp(js(to,"type"),"room")) {
+        if (!from || !to || from==to || !wir_place_leaf(js(from,"type")) || !wir_place_leaf(js(to,"type"))) {
             format(error,"Invalid connection: %s to %s.",js(entry,"from"),js(entry,"to")); goto invalid;
         }
         if (!world_index_add(&connections,js(from,"ref"),js(to,"ref"),entry)) continue;
@@ -1015,7 +1085,7 @@ Json *wir_compile(const Json *input, Text *error)
     cJSON_ArrayForEach(entry,physical) {
         const char *ref=js(entry,"ref");
         const Json *room=world_index_find(&refs,js(entry,"room"),nullptr), *setup=at(entry,"setup");
-        if (!symbolic(ref) || strcmp(js(room,"type"),"room") || !locks_valid(entry,"physical") ||
+        if (!symbolic(ref) || !wir_place_leaf(js(room,"type")) || !locks_valid(entry,"physical") ||
             (setup && !cJSON_IsArray(setup)) || !cJSON_IsArray(at(entry,"min")) ||
             (at(entry,"resolve") && !cJSON_IsBool(at(entry,"resolve"))) ||
             !cJSON_IsArray(at(entry,"max")) || !world_index_add(&layouts,ref,nullptr,entry)) {

@@ -892,10 +892,17 @@ static bool discovery_context_example(void)
 
 static bool hierarchy_profiles(void)
 {
-    static const char *const names[3][WIR_PLACE_ROOM]={
-        {"country","city","district","street","building","floor","room"},
-        {"wildland","biome","tract","trail","site","stratum","room"},
-        {"colony","outpost","sector","corridor","module","deck","room"}
+    static const char *const names[WIR_HIERARCHIES-WIR_COUNTRIES][WIR_PLACE_ROOM]={
+        {"continent","country","province","city","district","neighborhood","street","building","floor","wing","room"},
+        {"landmass","wildland","ecoregion","biome","tract","range","trail","site","stratum","microhabitat","clearing"},
+        {"system","colony","territory","outpost","sector","habitat-block","corridor","module","deck","bay","compartment"},
+        {"network","campus","precinct","complex","department","unit","concourse","facility","storey","suite","work-area"},
+        {"waterscape","basin","waterbody","reef","shelf","shoal","channel","formation","depth-band","pocket","dive-site"},
+        {"underworld","cave-system","cavern-zone","cavern","grotto","cluster","tunnel","vault","tier","alcove","chamber"},
+        {"fleet","flotilla","squadron","vessel","superstructure","division","gangway","assembly","platform","block","cabin"},
+        {"skyscape","airspace","air-region","skyport","air-sector","flight-zone","skyway","dock","terrace","berth","perch"},
+        {"grid","instance","partition","node","shard","subnet","linkway","process","layer","container","scene"},
+        {"domain","area","subarea","hub","zone","subzone","route","structure","level","section","location"}
     };
     Text error={0};
     bool ok=true;
@@ -910,10 +917,59 @@ static bool hierarchy_profiles(void)
             ok=ok && wir_place_level(type)==i+1 && !strcmp(js(task,"type"),type);
         }
         ok=ok && ids.rooms==WIR_PLACE_ROOM+1 && number(cJSON_GetArrayItem(tasks,ids.rooms-1),"count")==4;
+        ok=ok && number(cJSON_GetArrayItem(tasks,WIR_PLACE_AREA),"count")==3;
+        set(world,"type",names[h-WIR_COUNTRIES][WIR_PLACE_CENTER-1]);
+        Json *city=wir_city_plan(world,(WirCityScale){2,2,2,4,2,1},0,&ids,&error);
+        ok=ok && ids.connects_city && !strcmp(js(cJSON_GetArrayItem(at(city,"tasks"),ids.rooms-1),"type"),
+            names[h-WIR_COUNTRIES][WIR_PLACE_ROOM-1]);
+        cJSON_Delete(city);
         cJSON_Delete(proposal); cJSON_Delete(world);
     }
     ok=ok && wir_child_type("region","settlement") && !wir_child_type("country","outpost") &&
-        wir_child_type("trail","site") && wir_child_type("corridor","module");
+        wir_child_type("trail","site") && wir_child_type("corridor","module") &&
+        wir_child_type("city","building") && wir_child_type("stratum","room") && wir_child_type("floor","room");
+    Json *mixed=cJSON_Parse("{\"version\":1,\"entities\":["
+        "{\"ref\":\"world\",\"type\":\"world\",\"name\":\"Horizon\",\"description\":\"A wide world.\"},"
+        "{\"ref\":\"colony\",\"type\":\"colony\",\"name\":\"New Dawn\",\"description\":\"A colony.\",\"parent\":\"world\"},"
+        "{\"ref\":\"wild\",\"type\":\"wildland\",\"name\":\"Silver Wood\",\"description\":\"A forest.\",\"parent\":\"world\"},"
+        "{\"ref\":\"room\",\"type\":\"compartment\",\"name\":\"Lounge\",\"description\":\"A quiet compartment.\",\"parent\":\"colony\"},"
+        "{\"ref\":\"clearing\",\"type\":\"clearing\",\"name\":\"Hilltop\",\"description\":\"A grassy clearing.\",\"parent\":\"wild\"},"
+        "{\"ref\":\"actor\",\"type\":\"character\",\"name\":\"Mara\",\"description\":\"A traveler.\",\"parent\":\"clearing\"}],"
+        "\"connections\":[{\"from\":\"room\",\"to\":\"clearing\"}],\"start\":{\"location\":\"room\"}}");
+    Json *compiled=wir_compile(mixed,&error);
+    WirCatalog *catalog=wir_catalog_open(mixed);
+    ok=ok && compiled && catalog &&
+        wir_choose_hierarchy(catalog,wir_catalog_entity(catalog,"room"),"An alpine forest.",WIR_COUNTRIES)==WIR_COLONIES &&
+        wir_choose_hierarchy(catalog,wir_catalog_entity(catalog,"wild"),"An orbital colony.",WIR_COUNTRIES)==WIR_WILDERNESS &&
+        wir_choose_hierarchy(nullptr,nullptr,"A forest and a lunar colony on the frontier.",WIR_HIERARCHIES)==WIR_COLONIES &&
+        wir_choose_hierarchy(nullptr,nullptr,"A swamp deep in the wilderness.",WIR_HIERARCHIES)==WIR_WILDERNESS &&
+        wir_choose_hierarchy(nullptr,nullptr,"A port city in a large kingdom.",WIR_HIERARCHIES)==WIR_COUNTRIES &&
+        wir_choose_hierarchy(nullptr,nullptr,"An abandoned university campus.",WIR_HIERARCHIES)==WIR_FACILITIES &&
+        wir_choose_hierarchy(nullptr,nullptr,"An underwater refuge on a coral reef.",WIR_HIERARCHIES)==WIR_AQUATIC &&
+        wir_choose_hierarchy(nullptr,nullptr,"A subterranean network of catacombs.",WIR_HIERARCHIES)==WIR_UNDERGROUND &&
+        wir_choose_hierarchy(nullptr,nullptr,"A naval flotilla.",WIR_HIERARCHIES)==WIR_VESSELS &&
+        wir_choose_hierarchy(nullptr,nullptr,"An airborne skyport.",WIR_HIERARCHIES)==WIR_AERIAL &&
+        wir_choose_hierarchy(nullptr,nullptr,"A virtual world in cyberspace.",WIR_HIERARCHIES)==WIR_VIRTUAL &&
+        wir_choose_hierarchy(nullptr,nullptr,"A setting with several places to explore.",WIR_HIERARCHIES)==WIR_GENERIC &&
+        wir_choose_hierarchy(nullptr,nullptr,"An orbital colony.",WIR_WILDERNESS)==WIR_WILDERNESS;
+    Json *story=cJSON_Parse("{\"head\":0,\"nodes\":[]}");
+    Json *events=compiled ? world_bootstrap_events(story,0,compiled,&error) : nullptr;
+    const bool accepted=events && world_append_events(story,0,events);
+    Json *move=cJSON_Parse("{\"action\":\"move\",\"name\":\"Hilltop\"}");
+    Json *projection=accepted ? world_wir(story,0) : nullptr;
+    Text here={0};
+    const Json *entities=at(projection,"entities"), *place;
+    bool typed=false;
+    cJSON_ArrayForEach(place,entities)
+        if (!strcmp(js(place,"name"),"Lounge") && !strcmp(js(place,"type"),"compartment")) { typed=true; break; }
+    const bool moved=accepted && world_edit(story,0,move) && !strcmp(world_room(story,0,&here),"Hilltop");
+    if (!accepted || !typed || !moved)
+        fprintf(stderr,"Mixed hierarchy navigation failed (accepted %d, projected type %d, moved %d): %s\n",
+            accepted,typed,moved,str(&error));
+    ok=ok && accepted && typed && moved;
+    release(&here);
+    cJSON_Delete(projection); cJSON_Delete(move); cJSON_Delete(events); cJSON_Delete(story);
+    wir_catalog_close(catalog); cJSON_Delete(compiled); cJSON_Delete(mixed);
     release(&error);
     return ok;
 }

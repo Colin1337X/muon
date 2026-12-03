@@ -40,7 +40,7 @@ typedef struct Client {
     Inference *job;
     Json *messages;
     Route route;
-    char compiler_schema[1024];
+    char compiler_schema[2048];
     bool closing, provider_request, model_catalog;
 } Client;
 typedef struct {
@@ -73,10 +73,11 @@ static int compiler_source_schema(char *out, size_t size, const char *type, int 
             "\"required\":[\"first\",\"second\",\"reason\"],\"additionalProperties\":false}}},"
             "\"required\":[\"conflicts\"],\"additionalProperties\":false}",facts*(facts-1)/2,facts-1,facts);
     if (strcmp(type,"source-plan")) return 0;
-    return snprintf(out,size,"{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\","
+    Text geography={0};
+    wir_geography_schema(&geography);
+    const int written=snprintf(out,size,"{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"array\","
         "\"minItems\":%d,\"maxItems\":%d,\"items\":{\"type\":\"object\",\"properties\":{"
-        "\"type\":{\"enum\":[\"region\",\"settlement\",\"country\",\"city\",\"district\",\"street\",\"building\","
-        "\"wildland\",\"biome\",\"tract\",\"trail\",\"site\",\"stratum\",\"colony\",\"outpost\",\"sector\",\"corridor\",\"module\",\"deck\",\"floor\",\"room\","
+        "\"type\":{\"enum\":[%s"
         "\"character\",\"npc\",\"object\",\"organization\",\"history\",\"material\",\"skip\"]},"
         "\"parent\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":%d},"
         "\"name\":{\"type\":\"string\"}},"
@@ -84,7 +85,9 @@ static int compiler_source_schema(char *out, size_t size, const char *type, int 
         "\"connections\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
         "\"from\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":%d},"
         "\"to\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":%d}},\"required\":[\"from\",\"to\"],"
-        "\"additionalProperties\":false}}},\"required\":[\"entries\"],\"additionalProperties\":false}",facts,facts,facts,facts,facts);
+        "\"additionalProperties\":false}}},\"required\":[\"entries\"],\"additionalProperties\":false}",facts,facts,str(&geography),facts,facts,facts);
+    release(&geography);
+    return written;
 }
 
 static bool compiler_no_think(const char *model)

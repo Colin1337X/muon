@@ -35,7 +35,7 @@ static const Json *deferred_parent(const Json *tasks, const Json *dependencies, 
 bool wir_task_scope(const char *parent, const char *type, int count)
 {
     if (count<1) return false;
-    if (!strcmp(type,"layout")) return count==1 && !strcmp(parent,"room");
+    if (!strcmp(type,"layout")) return count==1 && wir_place_leaf(parent);
     if (!strcmp(type,"private-knowledge"))
         return !strcmp(parent,"character") || !strcmp(parent,"npc");
     if (wir_knowledge_task_visibility(type)) return wir_child_type(parent,"rule");
@@ -327,7 +327,7 @@ static bool add_economy(Json *tasks, const char *room, int room_task, WirPlanIds
 Json *wir_economy_plan(const Json *room, WirPlanIds *ids, Text *error)
 {
     *ids=(WirPlanIds){0};
-    if (strcmp(js(room,"type"),"room")) { append(error,"Choose a draft room."); return nullptr; }
+    if (!wir_place_leaf(js(room,"type"))) { append(error,"Choose a navigable draft location."); return nullptr; }
     Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
     if (tasks && add_economy(tasks,js(room,"ref"),0,ids)) return plan;
     cJSON_Delete(plan);
@@ -407,7 +407,7 @@ Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, in
                        unsigned modules, WirPlanIds *ids, Text *error)
 {
     const char *type=js(root,"type");
-    if (!*js(root,"ref") || (strcmp(type,"room") && !wir_child_type(type,"room")) ||
+    if (!*js(root,"ref") || (!wir_place_leaf(type) && !wir_child_type(type,"room")) ||
         regions<1 || rooms<1 || characters<1) {
         append(error,"Choose a geographic scope and positive region, room, and character counts.");
         return nullptr;
@@ -429,14 +429,14 @@ Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, in
     for (int level=1;level<=WIR_PLACE_ROOM;++level) {
         const char *child=wir_hierarchy_type(hierarchy,level);
         if (!*child || !wir_child_type(type,child) ||
-            (hierarchy==WIR_LEGACY && level==3 && !(modules&WIR_PLAN_DISTRICTS))) continue;
-        const int count=level==1 ? regions : level==WIR_PLACE_ROOM ? rooms : 1;
+            (hierarchy==WIR_LEGACY && level==WIR_PLACE_DISTRICT && !(modules&WIR_PLAN_DISTRICTS))) continue;
+        const int count=level==WIR_PLACE_AREA ? regions : level==WIR_PLACE_ROOM ? rooms : 1;
         if (!add_hierarchy_task(tasks,parent,child,count,previous)) goto memory;
         previous=cJSON_GetArraySize(tasks);
         snprintf(generated,sizeof generated,"task-%d-1",previous);
         parent=generated;
         type=child;
-        if (!strcmp(child,"room")) ids->rooms=previous;
+        if (wir_place_leaf(child)) ids->rooms=previous;
     }
     if (!add_starting_room_tasks(tasks,root,parent,previous,characters,modules,ids)) goto memory;
     return plan;
@@ -463,41 +463,55 @@ Json *wir_city_plan(const Json *settlement, WirCityScale scale, unsigned modules
     *ids=(WirPlanIds){.connects_city=true};
     const char *scope=js(settlement,"type");
     const WirHierarchy hierarchy=wir_hierarchy_for_type(scope);
-    const char *route=wir_hierarchy_type(hierarchy,4);
-    if (wir_place_level(scope)!=2 || !wir_city_room_count(scale) ||
+    const char *quarter=wir_hierarchy_type(hierarchy,WIR_PLACE_QUARTER);
+    const char *route=wir_hierarchy_type(hierarchy,WIR_PLACE_ROUTE);
+    const char *section=wir_hierarchy_type(hierarchy,WIR_PLACE_SECTION);
+    if (wir_place_level(scope)!=WIR_PLACE_CENTER || !wir_city_room_count(scale) ||
         scale.characters<1 || scale.npcs<0 ||
         ((modules&WIR_PLAN_RELATIONSHIPS) && scale.characters<2)) {
-        append(error,"Choose a city, biome, outpost or legacy settlement with compatible counts.");
+        append(error,"Choose a city, settlement or comparable center in its hierarchy with compatible counts.");
         return nullptr;
     }
     const uint64_t buildings=(uint64_t)scale.districts*(unsigned)scale.buildings;
-    const uint64_t topology=1+(2u+(*route!=0))*(uint64_t)scale.districts+buildings+buildings*(unsigned)scale.floors;
+    const uint64_t topology=1+(2u+(*quarter!=0)+(*route!=0))*(uint64_t)scale.districts+
+        buildings+buildings*(unsigned)scale.floors*(1u+(*section!=0));
     if (topology+(uint64_t)scale.characters*2+32>INT_MAX) {
         append(error,"The city plan exceeds the supported task index range."); return nullptr;
     }
     Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
-    if (!tasks || !add_hierarchy_task(tasks,js(settlement,"ref"),wir_hierarchy_type(hierarchy,3),scale.districts,0))
+    if (!tasks || !add_hierarchy_task(tasks,js(settlement,"ref"),wir_hierarchy_type(hierarchy,WIR_PLACE_DISTRICT),scale.districts,0))
         goto memory;
     int next_id=1;
     for (int district=1;district<=scale.districts;++district) {
         char parent[32];
         snprintf(parent,sizeof parent,"task-1-%d",district);
         int dependency=1;
+        if (*quarter) {
+            if (!add_hierarchy_task(tasks,parent,quarter,1,dependency)) goto memory;
+            dependency=++next_id;
+            snprintf(parent,sizeof parent,"task-%d-1",dependency);
+        }
         if (*route) {
             if (!add_hierarchy_task(tasks,parent,route,1,dependency)) goto memory;
             dependency=++next_id;
             snprintf(parent,sizeof parent,"task-%d-1",dependency);
         }
-        if (!add_hierarchy_task(tasks,parent,wir_hierarchy_type(hierarchy,5),scale.buildings,dependency)) goto memory;
-        const int buildings_task=++next_id, first_rooms=next_id+2;
+        if (!add_hierarchy_task(tasks,parent,wir_hierarchy_type(hierarchy,WIR_PLACE_BUILDING),scale.buildings,dependency)) goto memory;
+        const int buildings_task=++next_id, first_rooms=next_id+2+(*section!=0);
         for (int building=1;building<=scale.buildings;++building) {
             snprintf(parent,sizeof parent,"task-%d-%d",buildings_task,building);
-            if (!add_hierarchy_task(tasks,parent,wir_hierarchy_type(hierarchy,6),scale.floors,buildings_task))
+            if (!add_hierarchy_task(tasks,parent,wir_hierarchy_type(hierarchy,WIR_PLACE_LEVEL),scale.floors,buildings_task))
                 goto memory;
             const int floors_task=++next_id;
             for (int floor=1;floor<=scale.floors;++floor) {
                 snprintf(parent,sizeof parent,"task-%d-%d",floors_task,floor);
-                if (!add_hierarchy_task(tasks,parent,"room",scale.rooms,floors_task)) goto memory;
+                dependency=floors_task;
+                if (*section) {
+                    if (!add_hierarchy_task(tasks,parent,section,1,dependency)) goto memory;
+                    dependency=++next_id;
+                    snprintf(parent,sizeof parent,"task-%d-1",dependency);
+                }
+                if (!add_hierarchy_task(tasks,parent,wir_hierarchy_type(hierarchy,WIR_PLACE_ROOM),scale.rooms,dependency)) goto memory;
                 ++next_id;
             }
         }

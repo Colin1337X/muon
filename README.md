@@ -166,7 +166,7 @@ Use `sim_plan` for a hypothetical experiment or an ordered set of staged changes
 
 Use `/sim uncertainty` to configure private resolution of unknown simulation inputs. The [Phase III guide](docs/PHASE-III.md) documents the registered inputs, supported predicates, and operator diagnostics.
 
-Use `/bootstrap` to build and commit a branch-aware world from a premise, source files, or a typed specification. Choose `countries`, `wilderness`, or `colonies` with `/bootstrap hierarchy`. Enable `/bootstrap inf` to generate connected rooms as you explore. See the [World Compiler guide](docs/PHASE-III-2.md) and the [party and autopilot guide](docs/PHASE-III-1.md).
+Use `/bootstrap` to build and commit a branch-aware world from a premise, source files, or a typed specification. Geographic vocabulary is selected automatically from the place or premise. Use `/bootstrap hierarchy PROFILE` to choose a vocabulary such as `generic`, `aquatic`, or `colonies` explicitly. Enable `/bootstrap inf` to generate connected rooms as you explore. See the [World Compiler guide](docs/PHASE-III-2.md) and the [party and autopilot guide](docs/PHASE-III-1.md).
 
 The [World Compiler guide](docs/PHASE-III-2.md) covers hierarchical WIR drafts, named checkpoints, source citations, and branch validation.
 

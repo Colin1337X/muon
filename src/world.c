@@ -166,7 +166,9 @@ static bool replay(Json *state, const Json *event)
             room = cJSON_CreateObject();
             if (!json_push(rooms,room) || !cJSON_AddStringToObject(room,"name",name)) return false;
         }
-        return json_store(room,"text",cJSON_CreateString(js(event,"text"))) &&
+        const char *kind=js(event,"wirType");
+        return (!wir_place_leaf(kind) || json_store(room,"wirType",cJSON_CreateString(kind))) &&
+            json_store(room,"text",cJSON_CreateString(js(event,"text"))) &&
             (*js(state,"default_room") || json_store(state,"default_room",cJSON_CreateString(name)));
     } else if (!strcmp(type, "roomdelete")) {
         Json *rooms = at(state, "rooms"), *room = named(rooms, name);
@@ -404,7 +406,11 @@ static void describe_world(const Json *state, Text *out)
     if (member) format(out,"Active character: %s — %s\n",js(member,"name"),js(member,"text"));
     if (!*room) return;
     Json *r = named(at(state, "rooms"), room);
-    format(out, "Room: %s\n%s\n", room, js(r, "text"));
+    const char *kind=js(r,"wirType");
+    if (!*kind) kind="room";
+    format(out,"%c",toupper((unsigned char)*kind));
+    for (const char *c=kind+1;*c;++c) format(out,"%c",*c=='-' ? ' ' : *c);
+    format(out, ": %s\n%s\n", room, js(r, "text"));
     if (*js(state, "weather")) format(out, "Weather: %s\n", js(state, "weather"));
     Json *link, *item;
     int count = 0;
@@ -1077,7 +1083,7 @@ static int projection_bucket(const char *verb)
 
 static bool metadata_entity(const char *type)
 {
-    return *type && strcmp(type,"room") && strcmp(type,"character") && strcmp(type,"npc") &&
+    return *type && !wir_place_leaf(type) && strcmp(type,"character") && strcmp(type,"npc") &&
         strcmp(type,"object") && strcmp(type,"link");
 }
 
@@ -1088,7 +1094,7 @@ static bool geographic_scope(const char *type)
 
 static int runtime_index(const char *kind)
 {
-    if (!strcmp(kind,"room")) return PROJ_ROOM;
+    if (wir_place_leaf(kind)) return PROJ_ROOM;
     if (!strcmp(kind,"character")) return PROJ_PARTY;
     if (!strcmp(kind,"npc")) return PROJ_NPC;
     if (!strcmp(kind,"object")) return PROJ_ITEM;
@@ -1165,7 +1171,8 @@ static void project_event(Json *entities, WorldIndex *index, WorldIndex *metadat
     } else if (!strcmp(verb,"room") || !strcmp(verb,"npcplace") || !strcmp(verb,"itemplace") ||
                !strcmp(verb,"character") || !strcmp(verb,"npc") || !strcmp(verb,"item")) {
         if (!entry) {
-            entry=projection_entry(entities,event,types[bucket],ref);
+            const char *kind=js(event,"wirType");
+            entry=projection_entry(entities,event,bucket==PROJ_ROOM && wir_place_leaf(kind) ? kind : types[bucket],ref);
             world_index_set(&index[bucket],name,nullptr,entry);
         } else if (!strcmp(verb,"room") || !strcmp(verb,"npcplace") || !strcmp(verb,"itemplace")) {
             if (*js(event,"text")) set(entry,"description",js(event,"text"));
@@ -1290,6 +1297,7 @@ Json *world_rename_event(const Json *story, int head, const char *ref, const cha
     Json *document=world_wir(story,head), *event=nullptr;
     const Json *entry=wir_find(document,"entities",ref);
     const char *type=js(entry,"type");
+    const char *kind=wir_place_leaf(type) ? "room" : type;
     if (cJSON_IsTrue(at(document,"indexError"))) append(error,"The accepted world index could not be allocated.");
     else if (!entry) append(error,"No accepted entity with that ID on this branch.");
     else if (!strcmp(type,"link")) append(error,"A connection is identified by its endpoints.");
@@ -1306,11 +1314,11 @@ Json *world_rename_event(const Json *story, int head, const char *ref, const cha
                  (actor && (!strcmp(other_type,"character") || !strcmp(other_type,"npc"))))) break;
         }
         if (other) append(error,"That name already identifies another entity in this catalog.");
-        else if (runtime_index(type)<0 || simulation_can_rename(story,head,type,js(entry,"name"),name,error)) {
+        else if (runtime_index(kind)<0 || simulation_can_rename(story,head,kind,js(entry,"name"),name,error)) {
             event=cJSON_CreateObject();
             if (!event || !cJSON_AddStringToObject(event,"type","entity_rename") ||
                 !cJSON_AddStringToObject(event,"name",name) ||
-                !cJSON_AddStringToObject(event,"kind",type) ||
+                !cJSON_AddStringToObject(event,"kind",kind) ||
                 !cJSON_AddStringToObject(event,"target",js(entry,"ref")) ||
                 !cJSON_AddStringToObject(event,"previousName",js(entry,"name"))) {
                 cJSON_Delete(event);
@@ -1331,7 +1339,7 @@ void world_wir_detail(const Json *story, int head, Json *document, const char *r
 void world_entity_detail(const Json *story, int head, Json *entry)
 {
     const Json *log=at(story,"simLog");
-    if (strcmp(js(entry,"type"),"room") || !log || !log->child) return;
+    if (!wir_place_leaf(js(entry,"type")) || !log || !log->child) return;
     Json *state=simulation_state(story,head);
     const Json *settings=at(state,"physics"), *layout=named(at(settings,"rooms3d"),js(entry,"name"));
     if (layout) {

@@ -192,8 +192,10 @@ static bool posting_matches(const WirCatalog *catalog, size_t at, Field field, c
 bool wir_catalog_has_name(const WirCatalog *catalog, const char *name, const char *type)
 {
     if (!catalog) return false;
-    for (size_t i=posting_start(catalog,BY_NAME,name);posting_matches(catalog,i,BY_NAME,name);++i)
-        if (!strcmp(type,js(catalog->entries[catalog->postings[i].ordinal],"type"))) return true;
+    for (size_t i=posting_start(catalog,BY_NAME,name);posting_matches(catalog,i,BY_NAME,name);++i) {
+        const char *kind=js(catalog->entries[catalog->postings[i].ordinal],"type");
+        if (!strcmp(type,kind) || (wir_place_leaf(type) && wir_place_leaf(kind))) return true;
+    }
     return false;
 }
 

@@ -261,8 +261,8 @@ Json *wir_scoped_source_plan(const Json *document, const Json *proposal, const c
         cJSON_ArrayForEach(entry,connections) {
             const int from=source_slot(at(entry,"from"),1,count), to=source_slot(at(entry,"to"),1,count);
             if (from<1 || to<1 || from==to ||
-                strcmp(js(cJSON_GetArrayItem(slots,from-1),"type"),"room") ||
-                strcmp(js(cJSON_GetArrayItem(slots,to-1),"type"),"room")) {
+                !wir_place_leaf(js(cJSON_GetArrayItem(slots,from-1),"type")) ||
+                !wir_place_leaf(js(cJSON_GetArrayItem(slots,to-1),"type"))) {
                 append(error,"Connections must join two distinct room entry numbers."); goto done;
             }
             char first[32], second[32];
