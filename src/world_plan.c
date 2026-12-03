@@ -608,6 +608,8 @@ memory:
 Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, int rooms, int characters,
                        unsigned modules, WirPlanIds *ids, Text *error)
 {
+    if (hierarchy==WIR_TIERS)
+        return wir_tier_plan(root,WIR_DEFAULT_TIERS,regions,rooms,characters,modules,ids,error);
     const char *type=js(root,"type");
     if (!*js(root,"ref") || (!wir_place_leaf(type) && !wir_child_type(type,"room")) ||
         regions<1 || rooms<1 || characters<1) {
@@ -645,6 +647,61 @@ Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, in
 memory:
     cJSON_Delete(plan);
     append(error,"Could not allocate the hierarchical generation plan.");
+    return nullptr;
+}
+
+Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int characters,
+                   unsigned modules, WirPlanIds *ids, Text *error)
+{
+    const int level=wir_place_level(js(root,"type")), next=level+1;
+    const char *ref=js(root,"ref");
+    if (!*ref || level<0 || depth<1 || depth>=WIR_PLACE_ROOM || areas<1 || rooms<1 || characters<1 ||
+        ((modules&WIR_PLAN_RELATIONSHIPS) && characters<2)) {
+        append(error,"Choose a place, a valid tier depth, and compatible counts.");
+        return nullptr;
+    }
+    const bool subdivide=next<=depth;
+    const int branches=subdivide && areas<rooms ? areas : subdivide ? rooms : 1;
+    if ((uint64_t)branches*(WIR_PLACE_ROOM+1)+(uint64_t)characters*2+32>INT_MAX) {
+        append(error,"The tier plan exceeds the supported task index range.");
+        return nullptr;
+    }
+    *ids=(WirPlanIds){.connects_city=branches>1};
+    Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
+    if (!tasks) goto memory;
+    int fork=0;
+    if (level==WIR_PLACE_WORLD) {
+        if (!add_hierarchy_task(tasks,ref,"rule",1,0)) goto memory;
+        fork=1;
+    }
+    if (subdivide) {
+        if (!add_hierarchy_task(tasks,ref,wir_hierarchy_type(WIR_TIERS,next),areas,fork)) goto memory;
+        fork=cJSON_GetArraySize(tasks);
+    }
+    char starting[71];
+    snprintf(starting,sizeof starting,"%s",ref);
+    if (level!=WIR_PLACE_ROOM) for (int branch=0;branch<branches;++branch) {
+        char parent[71];
+        int dependency=fork;
+        if (subdivide) snprintf(parent,sizeof parent,"task-%d-%d",fork,branch+1);
+        else snprintf(parent,sizeof parent,"%s",ref);
+        for (int tier=next+1;tier<=depth;++tier) {
+            if (!add_hierarchy_task(tasks,parent,wir_hierarchy_type(WIR_TIERS,tier),1,dependency)) goto memory;
+            dependency=cJSON_GetArraySize(tasks);
+            snprintf(parent,sizeof parent,"task-%d-1",dependency);
+        }
+        const int count=rooms/branches+(branch<rooms%branches);
+        if (!add_hierarchy_task(tasks,parent,"location",count,dependency)) goto memory;
+        if (!ids->rooms) {
+            ids->rooms=cJSON_GetArraySize(tasks);
+            snprintf(starting,sizeof starting,"task-%d-1",ids->rooms);
+        }
+    }
+    if (!add_starting_room_tasks(tasks,root,starting,ids->rooms,characters,modules,ids)) goto memory;
+    return plan;
+memory:
+    cJSON_Delete(plan);
+    append(error,"Could not allocate the tier plan.");
     return nullptr;
 }
 

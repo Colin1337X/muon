@@ -92,7 +92,7 @@ static const char *const entity_types[]={[WIR_CHARACTER]="character","object","n
         "environment","relationship","material"};
 
 static const char *const hierarchy_names[]={"legacy","countries","wilderness","colonies","facilities","aquatic",
-    "underground","vessels","aerial","virtual","generic"};
+    "underground","vessels","aerial","virtual","generic","tiers"};
 static const char *const hierarchy_places[WIR_HIERARCHIES][WIR_ROOM+1]={
     {"world","","region","","settlement","district","","","building","floor","","room"},
     {"world","continent","country","province","city","district","neighborhood","street","building","floor","wing","room"},
@@ -104,7 +104,8 @@ static const char *const hierarchy_places[WIR_HIERARCHIES][WIR_ROOM+1]={
     {"world","fleet","flotilla","squadron","vessel","superstructure","division","gangway","assembly","platform","block","cabin"},
     {"world","skyscape","airspace","air-region","skyport","air-sector","flight-zone","skyway","dock","terrace","berth","perch"},
     {"world","grid","instance","partition","node","shard","subnet","linkway","process","layer","container","scene"},
-    {"world","domain","area","subarea","hub","zone","subzone","route","structure","level","section","location"}
+    {"world","domain","area","subarea","hub","zone","subzone","route","structure","level","section","location"},
+    {"world","tier-1","tier-2","tier-3","tier-4","tier-5","tier-6","tier-7","tier-8","tier-9","tier-10","location"}
 };
 
 static const struct { const char *name; int level; WirHierarchy family; } branch_places[]={
@@ -157,54 +158,17 @@ WirHierarchy wir_hierarchy_for_type(const char *type)
     return WIR_LEGACY;
 }
 
-static WirHierarchy describe_hierarchy(const char *description)
+WirHierarchy wir_choose_hierarchy(const WirCatalog *catalog, const Json *scope, WirHierarchy preference)
 {
-    static const char *const cues[WIR_GENERIC-WIR_COUNTRIES][18]={
-        [WIR_COUNTRIES-WIR_COUNTRIES]={"country","city","capital","province","continent","kingdom","municipal","town","district","street","urban","metropolis","village","cities"},
-        [WIR_WILDERNESS-WIR_COUNTRIES]={"wilderness","wildland","forest","jungle","swamp","desert","alpine","tundra","savanna","wetland","biome","ravine","mountain","woodland","nature"},
-        [WIR_COLONIES-WIR_COUNTRIES]={"colony","orbital","spacecraft","starship","spaceship","asteroid","lunar","martian","airlock","pressurized","spaceport","terraform","offworld","planetary","habitat","outpost","colonies"},
-        [WIR_FACILITIES-WIR_COUNTRIES]={"campus","laboratory","hospital","university","factory","facility","airport","warehouse","school","museum","industrial","institution","complex","concourse"},
-        [WIR_AQUATIC-WIR_COUNTRIES]={"underwater","pelagic","seabed","oceanic","reef","aquatic","marine","ocean","lake","lagoon","estuary","submarine","archipelago","shoal"},
-        [WIR_UNDERGROUND-WIR_COUNTRIES]={"subterranean","underground","dungeon","catacomb","cavern","cave","mine","tunnel","grotto","karst","bunker","excavation","undercity","sinkhole"},
-        [WIR_VESSELS-WIR_COUNTRIES]={"naval","ship","flotilla","ferry","vessel","sailing","schooner","barge","freighter","icebreaker","fleet","yacht"},
-        [WIR_AERIAL-WIR_COUNTRIES]={"airborne","airship","aerial","skyport","skyscape","airspace","aircraft","zeppelin","balloon","cloud"},
-        [WIR_VIRTUAL-WIR_COUNTRIES]={"virtual","cyberspace","digital","metaverse","datacenter","simulation","server","networked","avatar","synthetic"}
-    };
-    unsigned scores[WIR_GENERIC-WIR_COUNTRIES]={0};
-    while (*description) {
-        while (*description && !isalnum((unsigned char)*description)) ++description;
-        const char *word=description;
-        while (isalnum((unsigned char)*description)) ++description;
-        const size_t length=(size_t)(description-word);
-        if (!length) break;
-        for (size_t i=0;i<sizeof scores/sizeof *scores;++i) for (size_t j=0;j<18 && cues[i][j];++j) {
-            const size_t n=strlen(cues[i][j]);
-            if (length!=n && (length!=n+1 || tolower((unsigned char)word[n])!='s')) continue;
-            size_t k=0;
-            while (k<n && tolower((unsigned char)word[k])==cues[i][j][k]) ++k;
-            if (k==n) scores[i]+=j<5 ? 3 : 1;
-        }
-    }
-    size_t selected=0;
-    for (size_t i=1;i<sizeof scores/sizeof *scores;++i) if (scores[i]>scores[selected]) selected=i;
-    return scores[selected] ? (WirHierarchy)(WIR_COUNTRIES+selected) : WIR_HIERARCHIES;
-}
-
-WirHierarchy wir_choose_hierarchy(const WirCatalog *catalog, const Json *scope, const char *premise,
-                                  WirHierarchy preference)
-{
+    if (preference==WIR_HIERARCHIES || preference==WIR_TIERS) return WIR_TIERS;
     int depth=0;
     for (const Json *entry=scope;entry && depth<=WIR_PLACE_ROOM;entry=wir_catalog_entity(catalog,js(entry,"parent")),++depth) {
         const char *type=js(entry,"type");
         WirHierarchy family=wir_hierarchy_for_type(type);
-        if (family==WIR_GENERIC) continue;
+        if (family==WIR_GENERIC || family==WIR_TIERS) continue;
         if (family!=WIR_LEGACY || !strcmp(type,"region") || !strcmp(type,"settlement")) return family;
     }
-    if (preference<WIR_HIERARCHIES) return preference;
-    WirHierarchy inferred=describe_hierarchy(js(scope,"description"));
-    if (inferred==WIR_HIERARCHIES) inferred=describe_hierarchy(js(scope,"name"));
-    if (inferred==WIR_HIERARCHIES) inferred=describe_hierarchy(premise);
-    return inferred==WIR_HIERARCHIES ? WIR_GENERIC : inferred;
+    return preference;
 }
 
 void wir_geography_schema(Text *out)
@@ -212,7 +176,8 @@ void wir_geography_schema(Text *out)
     for (WirHierarchy h=WIR_LEGACY;h<WIR_HIERARCHIES;++h)
         for (int level=WIR_PLACE_MACRO;level<=WIR_PLACE_ROOM;++level) {
             const char *type=wir_hierarchy_type(h,level);
-            if (!*type || (h!=WIR_LEGACY && !strcmp(type,wir_hierarchy_type(WIR_LEGACY,level)))) continue;
+            if (!*type || (h!=WIR_LEGACY && !strcmp(type,wir_hierarchy_type(WIR_LEGACY,level))) ||
+                (h==WIR_TIERS && level==WIR_ROOM)) continue;
             format(out,"\"%s\",",type);
         }
     for (size_t i=0;i<sizeof branch_places/sizeof *branch_places;++i)
@@ -251,7 +216,7 @@ bool wir_child_type(const char *parent, const char *child)
             (!strcmp(child,"town") || !strcmp(child,"village") || !strcmp(child,"hamlet"))) ||
             (a==WIR_COUNTRIES && upper<=WIR_PLACE_AREA && !strcmp(child,"rural-area"));
         return lower>upper && (rural_boundary || a==WIR_LEGACY || b==WIR_LEGACY ||
-            a==WIR_GENERIC || b==WIR_GENERIC || a==b);
+            a==WIR_GENERIC || b==WIR_GENERIC || a==WIR_TIERS || b==WIR_TIERS || a==b);
     }
     if (lower<=WIR_NPC) return upper==WIR_ROOM;
     if (lower==WIR_PRICE) return upper==WIR_MARKET;

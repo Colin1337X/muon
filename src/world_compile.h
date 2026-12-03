@@ -32,10 +32,11 @@ Json *wir_replacement_edit(const Json *input, const char *ref, const char *repla
 bool wir_child_type(const char *parent, const char *child);
 typedef enum { WIR_LEGACY, WIR_COUNTRIES, WIR_WILDERNESS, WIR_COLONIES, WIR_FACILITIES,
                WIR_AQUATIC, WIR_UNDERGROUND, WIR_VESSELS, WIR_AERIAL, WIR_VIRTUAL,
-               WIR_GENERIC, WIR_HIERARCHIES } WirHierarchy;
+               WIR_GENERIC, WIR_TIERS, WIR_HIERARCHIES } WirHierarchy;
 enum { WIR_PLACE_WORLD, WIR_PLACE_MACRO, WIR_PLACE_AREA, WIR_PLACE_REGION, WIR_PLACE_CENTER,
        WIR_PLACE_DISTRICT, WIR_PLACE_QUARTER, WIR_PLACE_ROUTE, WIR_PLACE_BUILDING, WIR_PLACE_LEVEL,
        WIR_PLACE_SECTION, WIR_PLACE_ROOM };
+enum { WIR_DEFAULT_TIERS=4 };
 int wir_place_level(const char *type);
 bool wir_place_leaf(const char *type);
 typedef enum { WIR_BRANCH_STANDARD, WIR_BRANCH_ALLEYS, WIR_BRANCH_RURAL, WIR_BRANCH_TOWN,
@@ -52,8 +53,7 @@ void wir_branch_children(const char *parent, Text *out);
 const char *wir_hierarchy_name(WirHierarchy hierarchy);
 const char *wir_hierarchy_type(WirHierarchy hierarchy, int level);
 WirHierarchy wir_hierarchy_for_type(const char *type);
-WirHierarchy wir_choose_hierarchy(const WirCatalog *catalog, const Json *scope, const char *premise,
-                                  WirHierarchy preference);
+WirHierarchy wir_choose_hierarchy(const WirCatalog *catalog, const Json *scope, WirHierarchy preference);
 void wir_geography_schema(Text *out);
 bool wir_runtime_name(const char *text);
 bool wir_generation_property_schema(const char *type, Text *schema);
@@ -100,6 +100,8 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
                         WirPlanIds *ids, Text *error);
 Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, int rooms, int characters,
                        unsigned modules, WirPlanIds *ids, Text *error);
+Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int characters,
+                   unsigned modules, WirPlanIds *ids, Text *error);
 Json *wir_branched_plan(const Json *root, WirHierarchy hierarchy, WirBranch branch, int regions, int rooms,
                         int characters, unsigned modules, WirPlanIds *ids, Text *error);
 Json *wir_economy_plan(const Json *room, WirPlanIds *ids, Text *error);

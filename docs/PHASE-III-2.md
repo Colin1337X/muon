@@ -2,9 +2,11 @@
 
 ## World hierarchies and exploration
 
-`/bootstrap hierarchy auto` is the default for new worlds. When expanding a place, the compiler inherits the vocabulary of its nearest specialized ancestor. For generic or untyped scopes and new worlds it uses the place description, name, and construction premise. Generic vocabulary applies when there are no setting cues. Use `/bootstrap hierarchy PROFILE` to choose a profile by name. Within one world, distinct branches can carry different vocabularies.
+New plans use neutral tiers by default. `world` contains `tier-1`, `tier-2`, and progressively narrower tiers. Any tier can contain a navigable `location`, so one branch can end sooner than another. Give each scope a meaningful name and description, such as a district or a weather station. Those names carry the setting without changing the hierarchy types.
 
-| Profile | Hierarchy beneath the world root |
+`/bootstrap tiers N` sets the planned depth from 1 to 10, with four as the default. Top-down tier plans distribute locations across branches and keep them connected. Use `/bootstrap hierarchy tiers` or `/bootstrap hierarchy auto` to switch back to tiers. Named profiles are available through `/bootstrap hierarchy PROFILE` and branch presets remain selectable explicitly.
+
+| Named profile | Hierarchy beneath the world root |
 | --- | --- |
 | Countries | Continent → Country → Province → City → District → Neighborhood → Street → Building → Floor → Wing → Room |
 | Wilderness | Landmass → Wildland → Ecoregion → Biome → Tract → Range → Trail → Site → Stratum → Microhabitat → Clearing |
@@ -40,7 +42,7 @@ Saved catalogs keep their stable IDs and types. A typed draft can skip levels wh
 | `reefs` | Reef shelves and blue holes |
 | `skyports` | Landing pads and viewing decks |
 
-In a typed draft, use `/bootstrap task hierarchy ROOT branch rural 1 6 2` to plan one outer area, six navigable places, and two characters. Substitute any preset name, or use `standard` for the profile's main path. The compiler can also choose a branch from the scope or premise. Branched plans connect their playable locations, and infinite exploration retains branch-specific types such as `alley` and `field`.
+In a typed draft, use `/bootstrap task hierarchy ROOT branch rural 1 6 2` to plan one outer area, six navigable places, and two characters. Substitute any preset name, or use `standard` for the profile's main path. Named profiles can also select a compatible branch from the scope or premise. Branched plans connect their playable locations, and infinite exploration retains existing branch-specific types such as `alley` and `field`.
 
 `/bootstrap inf` or `/bootstrap rooms infinite` enables ongoing exploration for the story. Create or accept a seed room, then use `/explore north`, `/go north`, or describe what the character does. For natural actions, a short compiler request checks the current room, its objects and exits, and recent narration in that room. A lever linked to a hatch or a bookcase on tracks in front of a hidden staircase can reveal a route. The compiler requires a reference to a supporting scene detail for reveals and concealed mechanisms. Ordinary actions go to the usual narrator. A reveal keeps the character in the current room, while travel enters the first discovered room. `/trace` shows the action, route, and cited clue for a saved discovery.
 
@@ -66,7 +68,7 @@ Steps 2 and 3 can be replaced by this standalone command:
 
 Use `/bootstrap list` and `/bootstrap open NAME` to switch saved drafts within a story. `/bootstrap open @default` opens the original checkpoint slot. After restart, reopen a named draft by name. The app checks the base fingerprint before accepting. `/bootstrap rebase` reruns native validation against the current branch and updates the fingerprint only if the draft can still be applied.
 
-For staged construction, set a premise and run `/bootstrap generate top-down Orison` in an empty draft. It creates a world root and reviews a task graph before inference. The graph generates a global rule and three outer areas, then details the first area down to buildings and rooms using the chosen hierarchy. It places the party and a starting object in the first room and connects the generated rooms in order. Use `/bootstrap rooms N` and `/bootstrap party N` first for exact counts. From an existing typed root, use `/bootstrap task hierarchy ROOT [AREAS ROOMS CHARACTERS]`. Run or resume with `/bootstrap task run`. Other areas remain abstract until expanded. Set room and party targets to `auto` before opening a later expansion draft.
+For staged construction, set a premise and run `/bootstrap generate top-down Orison` in an empty draft. It creates a world root and reviews a task graph before inference. The graph generates a global rule and three outer areas. Tier plans distribute locations among those areas. Named plans detail the first area and leave the others for later expansion. The plan places the party and a starting object in the first playable location and connects the generated locations. Use `/bootstrap rooms N` and `/bootstrap party N` first for exact counts. From an existing typed root, use `/bootstrap task hierarchy ROOT [AREAS LOCATIONS CHARACTERS]`. Run or resume with `/bootstrap task run`. Set room and party targets to `auto` before opening a later expansion draft.
 
 Use `/bootstrap generate top-down-setup Orison` or add `setup` after the hierarchy counts to generate a 3D starting room and one private knowledge entry per controllable character. The room layout waits for the starting object, and knowledge waits for character creation. To enable either module on its own in a typed draft, use `/bootstrap task add ROOM_REF layout 1` or `/bootstrap task add CHARACTER_REF private-knowledge 1`. Review each result with `/bootstrap setup REF` before accepting. The layout uses metre-based room dimensions and up to eight axis-aligned boxes for existing uncarried objects. Exact material properties remain unresolved and numerical solvers run on demand. Each knowledge entry is bound to the selected character by the compiler and reaches that character's inference context.
 

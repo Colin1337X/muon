@@ -48,7 +48,13 @@ static WirHierarchy hierarchy_preference(const Json *story)
 
 static WirHierarchy scope_hierarchy(const App *a, const WirCatalog *catalog, const Json *scope)
 {
-    return wir_choose_hierarchy(catalog,scope,str(&a->phase.premise),hierarchy_preference(a->story));
+    return wir_choose_hierarchy(catalog,scope,hierarchy_preference(a->story));
+}
+
+static int tier_depth(const Json *story)
+{
+    const int depth=number(story,"bootstrapTiers");
+    return depth>0 && depth<WIR_PLACE_ROOM ? depth : WIR_DEFAULT_TIERS;
 }
 
 static const char *exploration_type(const App *a, const WirCatalog *catalog, const Json *origin)
@@ -103,15 +109,16 @@ static void hierarchy_context(Text *details, WirHierarchy hierarchy)
 static void hierarchy_choices(const App *a, const WirCatalog *catalog, const Json *scope, Text *details)
 {
     const WirHierarchy selected=scope_hierarchy(a,catalog,scope);
+    if (selected==WIR_TIERS) {
+        format(details,"\nUse neutral geographic types: world, tier-1 through tier-%d, then location. "
+            "Increasing tier numbers mean narrower scopes. Siblings can have different depths, and any "
+            "tier can contain a navigable location directly. Use the place name and description for setting details.",
+            tier_depth(a->story));
+        return;
+    }
     format(details,"\nPreferred profile: %s.",wir_hierarchy_name(selected));
     hierarchy_context(details,selected);
     wir_branch_context(!scope || !strcmp(js(scope,"type"),"world") ? WIR_GENERIC : selected,details);
-    if (hierarchy_preference(a->story)!=WIR_HIERARCHIES || (scope && strcmp(js(scope,"type"),"world"))) return;
-    append(details,"\nFor a mixed setting, choose a matching profile for each distinct branch under the world root.");
-    for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h) if (h!=selected) {
-        format(details,"\nProfile %s:",wir_hierarchy_name(h));
-        hierarchy_context(details,h);
-    }
 }
 
 static bool value(const char **input, char *out, size_t cap)
@@ -616,6 +623,8 @@ static void bootstrap_menu(App *a)
     format(&a->info,"Hierarchy: %s%s%s\n",hierarchy_preference(a->story)==WIR_HIERARCHIES ? "auto · " : "",
         wir_hierarchy_name(scope_hierarchy(a,nullptr,nullptr)),
         infinite_rooms(a->story) ? " · rooms expand during exploration" : "");
+    if (scope_hierarchy(a,nullptr,nullptr)==WIR_TIERS)
+        format(&a->info,"Tier depth: %d\n",tier_depth(a->story));
     if (infinite_rooms(a->story))
         format(&a->info,"Exploration: %d%% chance to add each extra room\n",exploration_chance(a->story));
     const bool stale=p->draft_stale || (*p->draft_origin && !same_revision(p->draft_base,party_revision(a->story)));
@@ -646,6 +655,8 @@ static void bootstrap_menu(App *a)
         if (infinite_rooms(a->story))
             option(a,"Set extra-room chance (0–99%)","/bootstrap explore chance ",true);
         option(a,"Set hierarchy vocabulary (auto or a named profile)","/bootstrap hierarchy ",true);
+        if (scope_hierarchy(a,nullptr,nullptr)==WIR_TIERS)
+            option(a,"Set tier depth","/bootstrap tiers ",true);
         option(a,"Set party size (auto or a number)","/bootstrap party ",true);
         option(a,"Set optional top-down modules","/bootstrap modules ",true);
         option(a,"Generate a draft","/bootstrap generate",false);
@@ -2035,8 +2046,10 @@ static void configure_generation_task(App *a, const char *command)
         Text error={0};
         const Json *root=wir_find(document,"entities",ref);
         const WirHierarchy hierarchy=scope_hierarchy(a,draft_catalog(p),root);
-        if (!explicit_branch) branch=wir_choose_branch(root,hierarchy,str(&p->premise));
-        Json *plan=wir_branched_plan(root,hierarchy,branch,counts[0],counts[1],counts[2],modules,&ids,&error);
+        if (!explicit_branch && hierarchy!=WIR_TIERS) branch=wir_choose_branch(root,hierarchy,str(&p->premise));
+        Json *plan=hierarchy==WIR_TIERS && branch==WIR_BRANCH_STANDARD ?
+            wir_tier_plan(root,tier_depth(a->story),counts[0],counts[1],counts[2],modules,&ids,&error) :
+            wir_branched_plan(root,hierarchy,branch,counts[0],counts[1],counts[2],modules,&ids,&error);
         if (!plan) app_status(a,str(&error));
         else install_task_plan(a,plan,nullptr,&ids);
         cJSON_Delete(plan); release(&error);
@@ -2276,8 +2289,9 @@ static bool expand_on_approach(App *a, const char *name, bool start)
         int next=level+1;
         if (hierarchy==WIR_LEGACY) next=level==WIR_PLACE_WORLD ? WIR_PLACE_AREA :
             level==WIR_PLACE_AREA ? WIR_PLACE_CENTER : level<=WIR_PLACE_DISTRICT ? WIR_PLACE_BUILDING : WIR_PLACE_ROOM;
-        const WirBranch branch=wir_choose_branch(entry,hierarchy,"");
-        const char *candidate=!strcmp(type,"farmstead") ? "field" : wir_branch_next(branch,type);
+        if (hierarchy==WIR_TIERS && next>tier_depth(a->story)) next=WIR_PLACE_ROOM;
+        const WirBranch branch=hierarchy==WIR_TIERS ? WIR_BRANCH_STANDARD : wir_choose_branch(entry,hierarchy,"");
+        const char *candidate=hierarchy!=WIR_TIERS && !strcmp(type,"farmstead") ? "field" : wir_branch_next(branch,type);
         if (!candidate) candidate=wir_hierarchy_type(hierarchy,next);
         if (scope) { scope=nullptr; break; }
         scope=entry;
@@ -3117,13 +3131,21 @@ static void bootstrap_command(App *a, const char *arg)
         WirHierarchy h=WIR_LEGACY;
         while (h<WIR_HIERARCHIES && !same_name(name,wir_hierarchy_name(h))) ++h;
         if (h==WIR_HIERARCHIES && !same_name(name,"auto")) {
-            app_status(a,"Choose auto, generic, countries, wilderness, colonies, facilities, aquatic, underground, vessels, aerial, virtual, or legacy."); return;
+            app_status(a,"Choose tiers, auto, generic, countries, wilderness, colonies, facilities, aquatic, underground, vessels, aerial, virtual, or legacy."); return;
         }
         if (!json_store(a->story,"bootstrapHierarchy",cJSON_CreateString(h==WIR_HIERARCHIES ? "auto" : wir_hierarchy_name(h)))) {
             app_status(a,"Could not save the hierarchy selection."); return;
         }
         a->ws.dirty=true;
         app_status(a,"World hierarchy saved.");
+    } else if (!strncmp(arg,"tiers ",6)) {
+        const int depth=bounded_number(spaces(arg+6),WIR_PLACE_ROOM-1);
+        if (!depth) { app_status(a,"Choose a tier depth from 1 to 10."); return; }
+        if (!json_store(a->story,"bootstrapTiers",cJSON_CreateNumber(depth))) {
+            app_status(a,"Could not save the tier depth."); return;
+        }
+        a->ws.dirty=true;
+        app_status(a,"Tier depth saved.");
     } else if (!strcmp(arg,"explore chance") || !strncmp(arg,"explore chance ",15)) {
         const char *setting=spaces(arg+14);
         char *end;
@@ -3864,16 +3886,13 @@ static bool source_plan_prompt(App *a, DraftWorker *worker, Json *task, const Js
             "Direct children may only use these types:",js(scope,"name"),js(scope,"type"));
         const WirCatalog *catalog=draft_catalog(&a->phase);
         const WirHierarchy hierarchy=scope_hierarchy(a,catalog,scope);
-        if (!strcmp(js(scope,"type"),"world") && hierarchy_preference(a->story)==WIR_HIERARCHIES) {
-            append(&details," choose among the geographic profiles below according to the facts.");
-        } else {
-            for (int level=1;level<=WIR_PLACE_ROOM;++level) {
-                const char *type=wir_hierarchy_type(hierarchy,level);
-                if (*type && wir_child_type(js(scope,"type"),type)) format(&details," %s",type);
-            }
+        for (int level=1;level<=WIR_PLACE_ROOM;++level) {
+            if (hierarchy==WIR_TIERS && level>tier_depth(a->story) && level<WIR_PLACE_ROOM) continue;
+            const char *type=wir_hierarchy_type(hierarchy,level);
+            if (*type && wir_child_type(js(scope,"type"),type)) format(&details," %s",type);
         }
         static const char *const types[]={"character","npc","object","organization","history","material"};
-        wir_branch_children(js(scope,"type"),&details);
+        if (hierarchy!=WIR_TIERS) wir_branch_children(js(scope,"type"),&details);
         for (size_t i=0;i<sizeof types/sizeof *types;++i)
             if (wir_child_type(js(scope,"type"),types[i])) format(&details," %s",types[i]);
         hierarchy_choices(a,catalog,scope,&details);

@@ -892,7 +892,7 @@ static bool discovery_context_example(void)
 
 static bool hierarchy_profiles(void)
 {
-    static const char *const names[WIR_HIERARCHIES-WIR_COUNTRIES][WIR_PLACE_ROOM]={
+    static const char *const names[WIR_GENERIC-WIR_COUNTRIES+1][WIR_PLACE_ROOM]={
         {"continent","country","province","city","district","neighborhood","street","building","floor","wing","room"},
         {"landmass","wildland","ecoregion","biome","tract","range","trail","site","stratum","microhabitat","clearing"},
         {"system","colony","territory","outpost","sector","habitat-block","corridor","module","deck","bay","compartment"},
@@ -906,7 +906,7 @@ static bool hierarchy_profiles(void)
     };
     Text error={0};
     bool ok=true;
-    for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h) {
+    for (WirHierarchy h=WIR_COUNTRIES;h<=WIR_GENERIC;++h) {
         Json *world=cJSON_Parse("{\"ref\":\"world\",\"type\":\"world\",\"name\":\"Horizon\"}");
         WirPlanIds ids={0};
         Json *proposal=wir_profile_plan(world,h,3,4,2,0,&ids,&error);
@@ -939,19 +939,10 @@ static bool hierarchy_profiles(void)
     Json *compiled=wir_compile(mixed,&error);
     WirCatalog *catalog=wir_catalog_open(mixed);
     ok=ok && compiled && catalog &&
-        wir_choose_hierarchy(catalog,wir_catalog_entity(catalog,"room"),"An alpine forest.",WIR_COUNTRIES)==WIR_COLONIES &&
-        wir_choose_hierarchy(catalog,wir_catalog_entity(catalog,"wild"),"An orbital colony.",WIR_COUNTRIES)==WIR_WILDERNESS &&
-        wir_choose_hierarchy(nullptr,nullptr,"A forest and a lunar colony on the frontier.",WIR_HIERARCHIES)==WIR_COLONIES &&
-        wir_choose_hierarchy(nullptr,nullptr,"A swamp deep in the wilderness.",WIR_HIERARCHIES)==WIR_WILDERNESS &&
-        wir_choose_hierarchy(nullptr,nullptr,"A port city in a large kingdom.",WIR_HIERARCHIES)==WIR_COUNTRIES &&
-        wir_choose_hierarchy(nullptr,nullptr,"An abandoned university campus.",WIR_HIERARCHIES)==WIR_FACILITIES &&
-        wir_choose_hierarchy(nullptr,nullptr,"An underwater refuge on a coral reef.",WIR_HIERARCHIES)==WIR_AQUATIC &&
-        wir_choose_hierarchy(nullptr,nullptr,"A subterranean network of catacombs.",WIR_HIERARCHIES)==WIR_UNDERGROUND &&
-        wir_choose_hierarchy(nullptr,nullptr,"A naval flotilla.",WIR_HIERARCHIES)==WIR_VESSELS &&
-        wir_choose_hierarchy(nullptr,nullptr,"An airborne skyport.",WIR_HIERARCHIES)==WIR_AERIAL &&
-        wir_choose_hierarchy(nullptr,nullptr,"A virtual world in cyberspace.",WIR_HIERARCHIES)==WIR_VIRTUAL &&
-        wir_choose_hierarchy(nullptr,nullptr,"A setting with several places to explore.",WIR_HIERARCHIES)==WIR_GENERIC &&
-        wir_choose_hierarchy(nullptr,nullptr,"An orbital colony.",WIR_WILDERNESS)==WIR_WILDERNESS;
+        wir_choose_hierarchy(catalog,wir_catalog_entity(catalog,"room"),WIR_COUNTRIES)==WIR_COLONIES &&
+        wir_choose_hierarchy(catalog,wir_catalog_entity(catalog,"wild"),WIR_COUNTRIES)==WIR_WILDERNESS &&
+        wir_choose_hierarchy(catalog,wir_catalog_entity(catalog,"wild"),WIR_HIERARCHIES)==WIR_TIERS &&
+        wir_choose_hierarchy(nullptr,nullptr,WIR_WILDERNESS)==WIR_WILDERNESS;
     Json *story=cJSON_Parse("{\"head\":0,\"nodes\":[]}");
     Json *events=compiled ? world_bootstrap_events(story,0,compiled,&error) : nullptr;
     const bool accepted=events && world_append_events(story,0,events);
@@ -1015,6 +1006,31 @@ static bool branched_hierarchies(void)
     return ok;
 }
 
+static bool neutral_tiers(void)
+{
+    Json *world=cJSON_Parse("{\"version\":1,\"entities\":[{\"ref\":\"world\",\"type\":\"world\","
+        "\"name\":\"Frontier\",\"description\":\"An orbital colony beside a giant ice cavern.\"}]}");
+    const Json *root=wir_find(world,"entities","world");
+    Text error={0};
+    WirPlanIds ids={0};
+    Json *plan=wir_tier_plan(root,3,3,8,2,WIR_PLAN_LAYOUT,&ids,&error);
+    Json *tasks=plan ? wir_task_plan(world,plan,&error) : nullptr;
+    int locations=0, chains=0;
+    const Json *task;
+    cJSON_ArrayForEach(task,tasks) if (!strcmp(js(task,"type"),"location")) {
+        locations+=number(task,"count");
+        ++chains;
+    }
+    const bool ok=tasks && ids.connects_city && locations==8 && chains==3 &&
+        !strcmp(js(cJSON_GetArrayItem(tasks,1),"type"),"tier-1") &&
+        wir_place_level("tier-10")==10 && !wir_place_leaf("tier-4") && wir_place_leaf("location") &&
+        wir_child_type("tier-1","tier-7") && wir_child_type("tier-1","location") &&
+        wir_child_type("country","tier-4") && !wir_child_type("tier-7","tier-4");
+    if (!ok) fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
+    cJSON_Delete(tasks); cJSON_Delete(plan); cJSON_Delete(world); release(&error);
+    return ok;
+}
+
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
@@ -1022,7 +1038,7 @@ int world_compiler_test(void)
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
         !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example()+
         !snapshot_allocation_example()+!city_plan_example()+!player_action_example()+!discovery_context_example()+
-        !hierarchy_profiles()+!branched_hierarchies();
+        !hierarchy_profiles()+!branched_hierarchies()+!neutral_tiers();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");
