@@ -67,6 +67,9 @@ const char *wir_setup_task_group(const char *type)
     "\"required\":[\"kind\",\"text\"],\"additionalProperties\":false}"
 const char *wir_setup_task_schema(const char *type)
 {
+    if (!strcmp(type,"tier-depth"))
+        return "{\"type\":\"object\",\"properties\":{\"depth\":{\"type\":\"integer\"},"
+            "\"focus\":{\"type\":\"string\"}},\"required\":[\"depth\",\"focus\"],\"additionalProperties\":false}";
     if (!strcmp(type,"exploration-decision"))
         return "{\"type\":\"object\",\"properties\":{\"intent\":{\"enum\":[\"narrate\",\"reveal\",\"enter\"]},"
             "\"exit\":{\"type\":\"string\"},\"evidence\":{\"type\":\"integer\",\"minimum\":0}},"
@@ -213,12 +216,13 @@ Json *wir_task_plan(const Json *document, const Json *proposal, Text *error)
         const int count=exact_count(at(entry,"count"));
         const Json *after=at(entry,"after"), *field;
         if (!cJSON_IsObject(entry) || !*parent || !*type || !count || (after && !cJSON_IsArray(after)) ||
-            cJSON_GetArraySize(entry)!=(after ? 4 : 3)) {
+            (at(entry,"focus") && (!*js(entry,"focus") || strlen(js(entry,"focus"))>160)) ||
+            cJSON_GetArraySize(entry)!=(after ? 4 : 3)+(at(entry,"focus")!=nullptr)) {
             format(error,"Task %d needs parent, type, count, and an optional after array.",id); goto invalid;
         }
         cJSON_ArrayForEach(field,entry) {
             const char *key=field->string;
-            if (strcmp(key,"parent") && strcmp(key,"type") && strcmp(key,"count") && strcmp(key,"after")) {
+            if (strcmp(key,"parent") && strcmp(key,"type") && strcmp(key,"count") && strcmp(key,"after") && strcmp(key,"focus")) {
                 format(error,"Unknown task property in task %d.",id); goto invalid;
             }
         }
@@ -653,6 +657,17 @@ memory:
 Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int characters,
                    unsigned modules, WirPlanIds *ids, Text *error)
 {
+    return wir_tier_plan_choices(root,depth,areas,rooms,characters,modules,nullptr,ids,error);
+}
+
+static bool focus_task(Json *tasks, const char *focus)
+{
+    return !*focus || cJSON_AddStringToObject(tasks->child->prev,"focus",focus);
+}
+
+Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, int characters,
+                           unsigned modules, const Json *choices, WirPlanIds *ids, Text *error)
+{
     const char *type=js(root,"type");
     const int level=wir_place_level(type), next=level+1;
     const char *ref=js(root,"ref");
@@ -664,8 +679,22 @@ Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int chara
     const bool leaf=wir_place_leaf(type);
     const bool subdivide=!leaf && next<=depth;
     const int branches=subdivide && areas<rooms ? areas : subdivide ? rooms : 1;
-    const uint64_t path_tasks=subdivide ? (uint64_t)(depth-next)+1 : 1;
-    if ((uint64_t)branches*path_tasks+(uint64_t)characters*2+32>INT_MAX) {
+    uint64_t path_tasks=(uint64_t)branches*(subdivide ? (uint64_t)(depth-next)+1 : 1);
+    if (choices) {
+        if (!subdivide || !cJSON_IsArray(choices) || cJSON_GetArraySize(choices)!=branches) {
+            append(error,"The tier choices must cover each developed branch."); return nullptr;
+        }
+        path_tasks=0;
+        const Json *entry;
+        cJSON_ArrayForEach(entry,choices) {
+            const int last=exact_count(at(entry,"depth"));
+            if (last<next || last>depth || !*js(entry,"focus") || strlen(js(entry,"focus"))>160) {
+                append(error,"A branch depth or focus is outside the allowed range."); return nullptr;
+            }
+            path_tasks+=(uint64_t)(last-next)+2;
+        }
+    }
+    if (path_tasks+(uint64_t)characters*2+32>INT_MAX) {
         append(error,"The tier plan exceeds the supported task index range.");
         return nullptr;
     }
@@ -678,7 +707,7 @@ Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int chara
         if (!add_hierarchy_task(tasks,ref,"rule",1,0)) goto memory;
         fork=1;
     }
-    if (subdivide) {
+    if (subdivide && !choices) {
         wir_tier_name(kind,next);
         if (!add_hierarchy_task(tasks,ref,kind,areas,fork)) goto memory;
         ++fork;
@@ -686,24 +715,37 @@ Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int chara
     int count_tasks=fork;
     char starting[71];
     snprintf(starting,sizeof starting,"%s",ref);
+    const Json *entry=choices ? choices->child : nullptr;
     if (!leaf) for (int branch=0;branch<branches;++branch) {
         char parent[71];
         int dependency=fork;
-        if (subdivide) snprintf(parent,sizeof parent,"task-%d-%d",fork,branch+1);
+        const char *focus=js(entry,"focus");
+        const int last=entry ? number(entry,"depth") : depth;
+        if (entry) {
+            wir_tier_name(kind,next);
+            if (!add_hierarchy_task(tasks,ref,kind,1,fork) || !focus_task(tasks,focus)) goto memory;
+            dependency=++count_tasks;
+            snprintf(parent,sizeof parent,"task-%d-1",dependency);
+        } else if (subdivide) snprintf(parent,sizeof parent,"task-%d-%d",fork,branch+1);
         else snprintf(parent,sizeof parent,"%s",ref);
-        for (int tier=next;tier<depth;) {
+        for (int tier=next;tier<last;) {
             wir_tier_name(kind,++tier);
-            if (!add_hierarchy_task(tasks,parent,kind,1,dependency)) goto memory;
+            if (!add_hierarchy_task(tasks,parent,kind,1,dependency) || !focus_task(tasks,focus)) goto memory;
             dependency=++count_tasks;
             snprintf(parent,sizeof parent,"task-%d-1",dependency);
         }
         const int count=rooms/branches+(branch<rooms%branches);
-        if (!add_hierarchy_task(tasks,parent,"location",count,dependency)) goto memory;
+        if (!add_hierarchy_task(tasks,parent,"location",count,dependency) || !focus_task(tasks,focus)) goto memory;
         ++count_tasks;
         if (!ids->rooms) {
             ids->rooms=count_tasks;
             snprintf(starting,sizeof starting,"task-%d-1",ids->rooms);
         }
+        if (entry) entry=entry->next;
+    }
+    if (choices && areas>branches) {
+        wir_tier_name(kind,next);
+        if (!add_hierarchy_task(tasks,ref,kind,areas-branches,fork)) goto memory;
     }
     if (!add_starting_room_tasks(tasks,root,starting,ids->rooms,characters,modules,ids)) goto memory;
     return plan;

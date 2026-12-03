@@ -106,6 +106,8 @@ Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, in
                        unsigned modules, WirPlanIds *ids, Text *error);
 Json *wir_tier_plan(const Json *root, int depth, int areas, int rooms, int characters,
                    unsigned modules, WirPlanIds *ids, Text *error);
+Json *wir_tier_plan_choices(const Json *root, int maximum, int areas, int rooms, int characters,
+                           unsigned modules, const Json *choices, WirPlanIds *ids, Text *error);
 Json *wir_branched_plan(const Json *root, WirHierarchy hierarchy, WirBranch branch, int regions, int rooms,
                         int characters, unsigned modules, WirPlanIds *ids, Text *error);
 Json *wir_economy_plan(const Json *room, WirPlanIds *ids, Text *error);

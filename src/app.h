@@ -213,6 +213,12 @@ typedef struct {
     char approach_target[71];
     int approach_actor;
     bool draft_stale, draft_validated, hierarchical_job, planning_job;
+    struct {
+        Json *choices;
+        int areas, rooms, characters, first, maximum, count, batch;
+        unsigned modules;
+        bool retried;
+    } tier_plan;
     bool task_run, approach_review;
     bool cancelled, event_mode, wake, wave_interrupted;
 } PhaseMenu;

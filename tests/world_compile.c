@@ -1035,10 +1035,26 @@ static bool neutral_tiers(void)
     Json *deep_tasks=deep ? wir_task_plan(world,deep,&error) : nullptr;
     const bool deep_ok=deep_tasks && !strcmp(js(cJSON_GetArrayItem(deep_tasks,24),"type"),"tier-24") &&
         !strcmp(js(cJSON_GetArrayItem(deep_tasks,ids.rooms-1),"type"),"location");
-    if (!ok || !deep_ok) fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
+    Json *choices=cJSON_Parse("[{\"depth\":1,\"focus\":\"Open plaza\"},{\"depth\":3,\"focus\":\"Nested archive\"}]");
+    Json *varied=wir_tier_plan_choices(root,4,3,2,1,0,choices,&ids,&error);
+    Json *varied_tasks=varied ? wir_task_plan(world,varied,&error) : nullptr;
+    const Json *entry;
+    int shallow=0,nested=0,spare=0;
+    cJSON_ArrayForEach(entry,varied_tasks) {
+        const char *type=js(entry,"type"), *focus=js(entry,"focus");
+        if (wir_tier_number(type)) {
+            if (!strcmp(focus,"Open plaza")) ++shallow;
+            else if (!strcmp(focus,"Nested archive")) ++nested;
+            else ++spare;
+        }
+    }
+    Json *over=wir_tier_plan_choices(root,2,3,2,1,0,choices,&ids,&error);
+    const bool varied_ok=varied_tasks && shallow==1 && nested==3 && spare==1 && !over;
+    if (!ok || !deep_ok || !varied_ok) fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
+    cJSON_Delete(over); cJSON_Delete(varied_tasks); cJSON_Delete(varied); cJSON_Delete(choices);
     cJSON_Delete(deep_tasks); cJSON_Delete(deep);
     cJSON_Delete(tasks); cJSON_Delete(plan); cJSON_Delete(world); release(&error);
-    return ok && deep_ok;
+    return ok && deep_ok && varied_ok;
 }
 
 int world_compiler_test(void)
