@@ -51,6 +51,12 @@ static WirHierarchy scope_hierarchy(const App *a, const WirCatalog *catalog, con
     return wir_choose_hierarchy(catalog,scope,str(&a->phase.premise),hierarchy_preference(a->story));
 }
 
+static const char *exploration_type(const App *a, const WirCatalog *catalog, const Json *origin)
+{
+    const char *type=js(origin,"type");
+    return wir_branch_leaf(type) ? type : wir_hierarchy_type(scope_hierarchy(a,catalog,origin),WIR_PLACE_ROOM);
+}
+
 static bool infinite_rooms(const Json *story)
 {
     return cJSON_IsTrue(at(story,"bootstrapInfinite"));
@@ -99,6 +105,7 @@ static void hierarchy_choices(const App *a, const WirCatalog *catalog, const Jso
     const WirHierarchy selected=scope_hierarchy(a,catalog,scope);
     format(details,"\nPreferred profile: %s.",wir_hierarchy_name(selected));
     hierarchy_context(details,selected);
+    wir_branch_context(details);
     if (hierarchy_preference(a->story)!=WIR_HIERARCHIES || (scope && strcmp(js(scope,"type"),"world"))) return;
     append(details,"\nFor a mixed setting, choose a matching profile for each distinct branch under the world root.");
     for (WirHierarchy h=WIR_COUNTRIES;h<WIR_HIERARCHIES;++h) if (h!=selected) {
@@ -1996,6 +2003,15 @@ static void configure_generation_task(App *a, const char *command)
         if (!value(&args,ref,sizeof ref) || p->draft_tasks) {
             app_status(a,"Choose a draft root before adding other generation tasks."); return;
         }
+        WirBranch branch=WIR_BRANCH_STANDARD;
+        const bool explicit_branch=!strncmp(args,"branch ",7);
+        if (explicit_branch) {
+            char name[24];
+            args=spaces(args+7);
+            if (!value(&args,name,sizeof name) || !wir_branch_parse(name,&branch)) {
+                app_status(a,"Choose branch standard, alleys, rural, or town."); return;
+            }
+        }
         for (size_t i=0;i<sizeof counts/sizeof *counts && isdigit((unsigned char)*args);++i) {
             if (!value(&args,numeric,sizeof numeric) || !(counts[i]=bounded_number(numeric,INT_MAX))) {
                 app_status(a,"Use positive region, room and character counts."); return;
@@ -2006,7 +2022,7 @@ static void configure_generation_task(App *a, const char *command)
         unsigned modules=0;
         if ((named_modules && !*names) || (!named_modules && *args && strcmp(args,"setup")) ||
             !wir_plan_modules(names,&modules)) {
-            app_status(a,"Use hierarchy ROOT [REGIONS ROOMS CHARACTERS] [setup | modules LIST].");
+            app_status(a,"Use hierarchy ROOT [branch STYLE] [AREAS LOCATIONS CHARACTERS] [setup | modules LIST].");
             return;
         }
         if (!*args) modules=p->task_modules;
@@ -2014,7 +2030,9 @@ static void configure_generation_task(App *a, const char *command)
         Text error={0};
         const Json *root=wir_find(document,"entities",ref);
         const WirHierarchy hierarchy=scope_hierarchy(a,draft_catalog(p),root);
-        Json *plan=wir_profile_plan(root,hierarchy,counts[0],counts[1],counts[2],modules,&ids,&error);
+        if (!explicit_branch && (hierarchy==WIR_COUNTRIES || hierarchy==WIR_WILDERNESS || hierarchy==WIR_GENERIC))
+            branch=wir_choose_branch(root,str(&p->premise));
+        Json *plan=wir_branched_plan(root,hierarchy,branch,counts[0],counts[1],counts[2],modules,&ids,&error);
         if (!plan) app_status(a,str(&error));
         else install_task_plan(a,plan,nullptr,&ids);
         cJSON_Delete(plan); release(&error);
@@ -2254,7 +2272,11 @@ static bool expand_on_approach(App *a, const char *name, bool start)
         int next=level+1;
         if (hierarchy==WIR_LEGACY) next=level==WIR_PLACE_WORLD ? WIR_PLACE_AREA :
             level==WIR_PLACE_AREA ? WIR_PLACE_CENTER : level<=WIR_PLACE_DISTRICT ? WIR_PLACE_BUILDING : WIR_PLACE_ROOM;
-        const char *candidate=wir_hierarchy_type(hierarchy,next);
+        const WirBranch branch=wir_choose_branch(entry,"");
+        const char *candidate=!strcmp(type,"rural-area") ? "town" : !strcmp(type,"farmstead") ? "field" :
+            (branch==WIR_BRANCH_RURAL && wir_child_type(type,"rural-area")) ? "rural-area" :
+            (!strcmp(type,"street") && branch==WIR_BRANCH_ALLEYS) ? "alley" :
+            wir_hierarchy_type(hierarchy,next);
         if (scope) { scope=nullptr; break; }
         scope=entry;
         child=candidate;
@@ -2295,7 +2317,7 @@ static bool start_exploration_batch(App *a, const WirCatalog *catalog, const Jso
     Exploration *exploration=&a->phase.exploration;
     const size_t remaining=exploration->target-exploration->completed;
     exploration->batch=remaining>EXPLORATION_BATCH ? EXPLORATION_BATCH : (int)remaining;
-    const char *type=wir_hierarchy_type(scope_hierarchy(a,catalog,origin),WIR_PLACE_ROOM);
+    const char *type=exploration_type(a,catalog,origin);
     const Json *last=exploration->rooms->child ? exploration->rooms->child->prev : origin;
     Text details={0};
     format(&details,"Rooms needed in this batch: %d\nPlayer's direction or destination: %s\nCurrent room: %s. %.600s",
@@ -2794,7 +2816,7 @@ static void accept_exploration(App *a)
     const WirCatalog *catalog=accepted_catalog(a);
     const Json *origin=wir_catalog_entity(catalog,exploration->origin);
     const Json *parent=wir_catalog_entity(catalog,js(origin,"parent"));
-    const char *type=wir_hierarchy_type(scope_hierarchy(a,catalog,origin),WIR_PLACE_ROOM);
+    const char *type=exploration_type(a,catalog,origin);
     Json *document=exploration_document(exploration,origin,parent,type);
     Json *draft=document ? wir_compile(document,&error) : nullptr;
     Json *staged=draft ? world_bootstrap_events(a->story,head,draft,&error) : nullptr;
@@ -3849,6 +3871,7 @@ static bool source_plan_prompt(App *a, DraftWorker *worker, Json *task, const Js
             }
         }
         static const char *const types[]={"character","npc","object","organization","history","material"};
+        wir_branch_children(js(scope,"type"),&details);
         for (size_t i=0;i<sizeof types/sizeof *types;++i)
             if (wir_child_type(js(scope,"type"),types[i])) format(&details," %s",types[i]);
         hierarchy_choices(a,catalog,scope,&details);

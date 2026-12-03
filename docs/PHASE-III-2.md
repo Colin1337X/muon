@@ -20,6 +20,14 @@
 
 Saved catalogs keep their stable IDs and types. A typed draft can skip levels where the setting calls for a simpler layout. The last type in each profile is navigable and supports connections, characters, objects, and layouts. WIR type names are lowercase and use hyphens between words. Detailed city plans add local subdivisions while keeping the requested location and character totals.
 
+### Branching within a hierarchy
+
+- **Alleys** makes streets lead directly to playable alleys. A street can also connect to a market square or have indoor locations through a building.
+- **Rural** lets a wildland or country contain a rural area. A rural area can contain towns, villages, hamlets, or farmsteads. The generated plan splits between a town's market squares and a farmstead's fields.
+- **Town** builds outdoor alleys and indoor rooms on separate branches of the same street. A wilderness trail can also end at a playable trailhead.
+
+In a typed draft, use `/bootstrap task hierarchy ROOT branch rural 1 6 2` to plan one outer area, six navigable places, and two characters. Use `alleys`, `town`, or `standard` in place of `rural`. The compiler can also choose a branch from the scope or premise. Branched plans connect their playable locations, and infinite exploration retains branch-specific types such as `alley` and `field`.
+
 `/bootstrap inf` or `/bootstrap rooms infinite` enables ongoing exploration for the story. Create or accept a seed room, then use `/explore north`, `/go north`, or describe what the character does. For natural actions, a short compiler request checks the current room, its objects and exits, and recent narration in that room. A lever linked to a hatch or a bookcase on tracks in front of a hidden staircase can reveal a route. The compiler requires a reference to a supporting scene detail for reveals and concealed mechanisms. Ordinary actions go to the usual narrator. A reveal keeps the character in the current room, while travel enters the first discovered room. `/trace` shows the action, route, and cited clue for a saved discovery.
 
 Discovery generates at least one room. By default, each additional connected room has a 25% chance, so longer sequences are progressively rarer. Use `/bootstrap explore chance PERCENT` to adjust the story's setting from 0 to 99. Zero always yields one room. The compiler requests longer sequences in batches and saves the whole route together. When entering, the active character stops in the first room. Use `/go onward` to follow any additional rooms. A failed or cancelled batch leaves the world unchanged, as does switching branches or active characters during discovery. `/bootstrap rooms auto` and numeric room counts disable infinite exploration.

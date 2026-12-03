@@ -1,5 +1,6 @@
 #include "world_compile.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -401,6 +402,130 @@ Json *wir_top_down_plan(const Json *root, int regions, int rooms, int characters
                         WirPlanIds *ids, Text *error)
 {
     return wir_profile_plan(root,WIR_LEGACY,regions,rooms,characters,modules,ids,error);
+}
+
+bool wir_branch_parse(const char *name, WirBranch *branch)
+{
+    static const char *const names[]={"standard","alleys","rural","town"};
+    for (size_t i=0;i<sizeof names/sizeof *names;++i) if (!strcmp(name,names[i])) {
+        *branch=(WirBranch)i;
+        return true;
+    }
+    return false;
+}
+
+static bool branch_word(const char *text, const char *word)
+{
+    const size_t n=strlen(word);
+    while (*text) {
+        while (*text && !isalnum((unsigned char)*text)) ++text;
+        const char *start=text;
+        while (isalnum((unsigned char)*text)) ++text;
+        const size_t length=(size_t)(text-start);
+        if (length!=n && (length!=n+1 || tolower((unsigned char)start[n])!='s')) continue;
+        size_t i=0;
+        while (i<n && tolower((unsigned char)start[i])==word[i]) ++i;
+        if (i==n) return true;
+    }
+    return false;
+}
+
+static WirBranch branch_from_text(const char *text)
+{
+    if (branch_word(text,"rural") || branch_word(text,"farmland") || branch_word(text,"countryside")) return WIR_BRANCH_RURAL;
+    if (branch_word(text,"alley") || branch_word(text,"alleys") || branch_word(text,"alleyway")) return WIR_BRANCH_ALLEYS;
+    if (branch_word(text,"town") || branch_word(text,"village") || branch_word(text,"hamlet")) return WIR_BRANCH_TOWN;
+    return WIR_BRANCH_STANDARD;
+}
+
+WirBranch wir_choose_branch(const Json *scope, const char *premise)
+{
+    const char *type=js(scope,"type");
+    if (!strcmp(type,"rural-area")) return WIR_BRANCH_RURAL;
+    if (!strcmp(type,"town") || !strcmp(type,"village") || !strcmp(type,"hamlet")) return WIR_BRANCH_TOWN;
+    WirBranch branch=branch_from_text(js(scope,"description"));
+    if (branch==WIR_BRANCH_STANDARD) branch=branch_from_text(js(scope,"name"));
+    if (branch==WIR_BRANCH_STANDARD) branch=branch_from_text(premise);
+    if (branch==WIR_BRANCH_RURAL && *type && !wir_child_type(type,"rural-area")) return WIR_BRANCH_STANDARD;
+    if ((branch==WIR_BRANCH_ALLEYS || branch==WIR_BRANCH_TOWN) && *type && !wir_child_type(type,"alley"))
+        return WIR_BRANCH_STANDARD;
+    return branch;
+}
+
+void wir_branch_context(Text *out)
+{
+    append(out,"\nOptional branches: street → alley or market-square (each navigable), or street → building → floor → wing → room. "
+        "A wildland can branch into rural-area → town/village/hamlet → neighborhood → street → market-square, "
+        "or rural-area → farmstead → field. Wilderness trails may end at a navigable trailhead or clearing. "
+        "Use only branches that fit the local setting. Navigable places can link across branches.");
+}
+
+typedef struct { const char *type; char ref[71]; int task; } PathEnd;
+
+static bool append_path(Json *tasks, PathEnd *end, const char *const *types, int areas, int places)
+{
+    for (;*types;++types) {
+        const char *type=*types;
+        if (!wir_child_type(end->type,type)) continue;
+        const int count=wir_place_leaf(type) ? places : wir_place_level(type)==WIR_PLACE_AREA ? areas : 1;
+        if (!add_hierarchy_task(tasks,end->ref,type,count,end->task)) return false;
+        end->task=cJSON_GetArraySize(tasks);
+        snprintf(end->ref,sizeof end->ref,"task-%d-1",end->task);
+        end->type=type;
+    }
+    return true;
+}
+
+Json *wir_branched_plan(const Json *root, WirHierarchy hierarchy, WirBranch branch, int regions, int rooms,
+                        int characters, unsigned modules, WirPlanIds *ids, Text *error)
+{
+    if (branch==WIR_BRANCH_STANDARD)
+        return wir_profile_plan(root,hierarchy,regions,rooms,characters,modules,ids,error);
+    static const char *const city[]={"continent","country","province","city","district","neighborhood","street",nullptr};
+    static const char *const town[]={"continent","country","province","town","district","neighborhood","street",nullptr};
+    static const char *const rural[]={"landmass","wildland","rural-area",nullptr};
+    static const char *const alleys[]={"alley",nullptr};
+    static const char *const indoors[]={"building","floor","wing","room",nullptr};
+    static const char *const rural_town[]={"town","neighborhood","street","market-square",nullptr};
+    static const char *const farmland[]={"farmstead","field",nullptr};
+    const char *type=js(root,"type");
+    if (!*js(root,"ref") || wir_place_leaf(type) || regions<1 || rooms<1 || characters<1 ||
+        ((modules&WIR_PLAN_RELATIONSHIPS) && characters<2)) {
+        append(error,"Choose a geographic scope and compatible location and character counts.");
+        return nullptr;
+    }
+    const char *const *prefix=branch==WIR_BRANCH_RURAL ? rural : branch==WIR_BRANCH_TOWN ? town : city;
+    const char *const *primary=branch==WIR_BRANCH_RURAL ? rural_town : alleys;
+    const char *const *secondary=branch==WIR_BRANCH_RURAL ? farmland : indoors;
+    const bool split=rooms>1 && branch!=WIR_BRANCH_ALLEYS;
+    Json *plan=cJSON_CreateObject(), *tasks=cJSON_AddArrayToObject(plan,"tasks");
+    *ids=(WirPlanIds){.connects_city=split};
+    PathEnd fork={.type=type};
+    snprintf(fork.ref,sizeof fork.ref,"%s",js(root,"ref"));
+    if (!tasks) goto memory;
+    if (!strcmp(type,"world")) {
+        if (!add_hierarchy_task(tasks,fork.ref,"rule",1,0)) goto memory;
+        fork.task=1;
+    }
+    if (!append_path(tasks,&fork,prefix,regions,rooms)) goto memory;
+    PathEnd start=fork;
+    if (!append_path(tasks,&start,primary,regions,split ? rooms-rooms/2 : rooms)) goto memory;
+    if (!wir_place_leaf(start.type)) goto invalid;
+    ids->rooms=start.task;
+    if (split) {
+        if (!append_path(tasks,&fork,secondary,regions,rooms/2)) goto memory;
+        if (!wir_place_leaf(fork.type)) goto invalid;
+    }
+    if (!add_starting_room_tasks(tasks,root,start.ref,start.task,characters,modules,ids)) goto memory;
+    return plan;
+invalid:
+    append(error,"That branch does not fit the selected geographic scope.");
+    cJSON_Delete(plan);
+    return nullptr;
+memory:
+    append(error,"Could not allocate the branched generation plan.");
+    cJSON_Delete(plan);
+    return nullptr;
 }
 
 Json *wir_profile_plan(const Json *root, WirHierarchy hierarchy, int regions, int rooms, int characters,

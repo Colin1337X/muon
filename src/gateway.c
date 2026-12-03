@@ -40,7 +40,7 @@ typedef struct Client {
     Inference *job;
     Json *messages;
     Route route;
-    char compiler_schema[2048];
+    char compiler_schema[2304];
     bool closing, provider_request, model_catalog;
 } Client;
 typedef struct {

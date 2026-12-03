@@ -974,13 +974,49 @@ static bool hierarchy_profiles(void)
     return ok;
 }
 
+static bool branched_hierarchies(void)
+{
+    Json *world=cJSON_Parse("{\"version\":1,\"entities\":[{\"ref\":\"world\",\"type\":\"world\","
+        "\"name\":\"Frontier\",\"description\":\"A wide setting.\"}]}");
+    const Json *root=wir_find(world,"entities","world");
+    Text error={0};
+    bool ok=wir_child_type("wildland","rural-area") && wir_child_type("rural-area","village") &&
+        wir_child_type("rural-area","hamlet") && wir_child_type("street","alley") &&
+        wir_place_leaf("alley") && wir_place_leaf("field") && wir_place_leaf("trailhead") &&
+        wir_choose_branch(root,"A rural frontier with towns.")==WIR_BRANCH_RURAL &&
+        wir_choose_branch(root,"A city of narrow alleys.")==WIR_BRANCH_ALLEYS;
+    const WirBranch branches[]={WIR_BRANCH_ALLEYS,WIR_BRANCH_RURAL,WIR_BRANCH_TOWN};
+    const char *const first[]={"alley","market-square","alley"};
+    const char *const second[]={"","field","room"};
+    for (size_t i=0;i<sizeof branches/sizeof *branches;++i) {
+        WirPlanIds ids={0};
+        Json *plan=wir_branched_plan(root,WIR_GENERIC,branches[i],3,5,2,WIR_PLAN_LAYOUT,&ids,&error);
+        Json *tasks=plan ? wir_task_plan(world,plan,&error) : nullptr;
+        const Json *task,*start=cJSON_GetArrayItem(tasks,ids.rooms-1);
+        int leaves=0,total=0;
+        cJSON_ArrayForEach(task,tasks) if (wir_place_leaf(js(task,"type"))) {
+            if (leaves==1 && strcmp(js(task,"type"),second[i])) ok=false;
+            ++leaves;
+            total+=number(task,"count");
+        }
+        ok=ok && tasks && !strcmp(js(start,"type"),first[i]) && total==5 && leaves==(i ? 2 : 1) &&
+            ids.connects_city==(i!=0);
+        cJSON_Delete(tasks); cJSON_Delete(plan);
+    }
+    if (!ok) fprintf(stderr,"Branched hierarchy plan failed: %s\n",str(&error));
+    release(&error);
+    cJSON_Delete(world);
+    return ok;
+}
+
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
         !indexed_branch_example()+!incremental_batch_example()+!canonical_rename_example()+
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
         !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example()+
-        !snapshot_allocation_example()+!city_plan_example()+!player_action_example()+!discovery_context_example()+!hierarchy_profiles();
+        !snapshot_allocation_example()+!city_plan_example()+!player_action_example()+!discovery_context_example()+
+        !hierarchy_profiles()+!branched_hierarchies();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");
