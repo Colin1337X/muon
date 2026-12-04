@@ -69,7 +69,9 @@ const char *wir_setup_task_schema(const char *type)
 {
     if (!strcmp(type,"tier-depth"))
         return "{\"type\":\"object\",\"properties\":{\"depth\":{\"type\":\"integer\"},"
-            "\"focus\":{\"type\":\"string\"}},\"required\":[\"depth\",\"focus\"],\"additionalProperties\":false}";
+            "\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":70},"
+            "\"description\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":85}},"
+            "\"required\":[\"depth\",\"name\",\"description\"],\"additionalProperties\":false}";
     if (!strcmp(type,"exploration-decision"))
         return "{\"type\":\"object\",\"properties\":{\"intent\":{\"enum\":[\"narrate\",\"reveal\",\"enter\"]},"
             "\"exit\":{\"type\":\"string\"},\"evidence\":{\"type\":\"integer\",\"minimum\":0}},"
