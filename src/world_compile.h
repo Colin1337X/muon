@@ -44,6 +44,7 @@ enum { WIR_DEFAULT_TIER_MAX=10, WIR_TIER_NAME_SIZE=16 };
 int wir_tier_number(const char *type);
 void wir_tier_name(char out[WIR_TIER_NAME_SIZE], int tier);
 const char *wir_display_type(const char *type);
+const Json *wir_catalog_room(const WirCatalog *catalog, const char *name);
 int wir_place_level(const char *type);
 bool wir_place_leaf(const char *type);
 typedef enum { WIR_BRANCH_STANDARD, WIR_BRANCH_ALLEYS, WIR_BRANCH_RURAL, WIR_BRANCH_TOWN,

@@ -51,6 +51,11 @@ static WirHierarchy scope_hierarchy(const App *a, const WirCatalog *catalog, con
     return wir_choose_hierarchy(catalog,scope,hierarchy_preference(a->story));
 }
 
+static int tier_scope_level(const char *type)
+{
+    return !strcmp(type,WIR_DEPTH_X_TYPE) ? 0 : wir_place_level(type);
+}
+
 static int tier_max(const Json *story)
 {
     const int maximum=number(story,"bootstrapTierMax");
@@ -140,7 +145,8 @@ static void hierarchy_choices(const App *a, const WirCatalog *catalog, const Jso
         format(details,"\nUse neutral geographic types: world, tier-1 through tier-%d, then location. "
             "Increasing tier numbers mean narrower scopes. Siblings can have different depths, and any "
             "tier can contain a navigable location directly. Use tier-x for a realm with no meaningful numbered "
-            "depth, such as a pocket universe. Its navigable locations go directly under it. "
+            "depth, such as a pocket universe. Each tier-x starts its own hierarchy at tier-1, "
+            "and may also contain navigable locations directly. "
             "Use the place name and description for setting details.",
             tier_depth(a->story));
         return;
@@ -2021,7 +2027,8 @@ static bool request_tier_choices(App *a, const Json *root)
         p->tier_plan.batch,completed+1,completed+p->tier_plan.batch,p->tier_plan.first,p->tier_plan.maximum);
     const Json *choice=p->tier_plan.choices->child ? p->tier_plan.choices->child->prev : nullptr;
     for (int i=0;choice && i<6;++i) {
-        if (!strcmp(js(choice,"depth"),"X")) format(&details,"\nAlready planned: %s (Depth X)",js(choice,"focus"));
+        if (!strcmp(js(choice,"depth"),"X")) format(&details,"\nAlready planned: %s (Depth X, local depth %d)",
+            js(choice,"focus"),number(choice,"localDepth"));
         else format(&details,"\nAlready planned: %s (tier %d)",js(choice,"focus"),number(choice,"depth"));
         if (choice==p->tier_plan.choices->child) break;
         choice=choice->prev;
@@ -2035,6 +2042,8 @@ static bool request_tier_choices(App *a, const Json *root)
             "Follow any branch order established by the setting and avoid duplicating previously planned branches. "
             "Use the string X when a branch has no assignable geographic depth, for example a separate "
             "pocket universe whose entrance is attached here but whose interior is outside the host hierarchy. "
+            "For X, also give localDepth (integer), the depth of the pocket's own hierarchy, starting fresh at "
+            "tier 1 and subject to the same maximum. Use localDepth 0 if it contains locations directly. "
             "A small or unfamiliar place with an ordinary geographic parent still has a numbered depth. "
             "Return only JSON with an entries array. Each entry has depth (integer or the string X), name (place name, "
             "up to 70 bytes), and description (up to 85 bytes, single line). Use established place names. "
@@ -2053,7 +2062,7 @@ static void start_tier_choices(App *a, const Json *root, const int counts[3], un
     PhaseMenu *p=&a->phase;
     p->tier_plan.choices=cJSON_CreateArray();
     p->tier_plan.areas=counts[0]; p->tier_plan.rooms=counts[1]; p->tier_plan.characters=counts[2];
-    p->tier_plan.first=wir_place_level(js(root,"type"))+1;
+    p->tier_plan.first=tier_scope_level(js(root,"type"))+1;
     p->tier_plan.maximum=tier_max(a->story);
     p->tier_plan.count=counts[0]<counts[1] ? counts[0] : counts[1];
     p->tier_plan.modules=modules;
@@ -2151,7 +2160,7 @@ static void configure_generation_task(App *a, const char *command)
         const WirHierarchy hierarchy=scope_hierarchy(a,draft_catalog(p),root);
         if (!explicit_branch && hierarchy!=WIR_TIERS) branch=wir_choose_branch(root,hierarchy,str(&p->premise));
         if (hierarchy==WIR_TIERS && branch==WIR_BRANCH_STANDARD && tier_automatic(a->story) && root &&
-            wir_place_level(js(root,"type"))>=0 && !wir_place_leaf(js(root,"type"))) {
+            tier_scope_level(js(root,"type"))>=0 && !wir_place_leaf(js(root,"type"))) {
             start_tier_choices(a,root,counts,modules);
             return;
         }
@@ -3119,11 +3128,18 @@ static void bootstrap_command(App *a, const char *arg)
             if (!page) { app_status(a,"Use /bootstrap inspect page N QUERY."); return; }
             offset=(size_t)(page-1)*20;
         }
-        app_info(a,document ? "Draft world hierarchy" : "Accepted world index");
-        WirCatalog *catalog=document ? draft_catalog(p) : accepted_catalog(a);
+        const bool global=!strcmp(query,"global") || !strncmp(query,"global ",7);
+        if (global) query=spaces(query+6);
+        app_info(a,document ? "Draft world hierarchy" : global ? "Accepted world index" : "Local world hierarchy");
+        Json *local=document || global ? nullptr : world_wir_view(a->story,number(a->story,"head"),&a->info);
+        WirCatalog *catalog=document ? draft_catalog(p) : global ? accepted_catalog(a) : wir_catalog_open(local);
         if (!document && !offset)
             world_entity_detail(a->story,number(a->story,"head"),(Json *)wir_catalog_entity(catalog,query));
         wir_catalog_query(catalog,query,offset,&a->info);
+        if (!document && !global) {
+            wir_catalog_close(catalog);
+            cJSON_Delete(local);
+        }
         return;
     }
     if (!strcmp(arg,"discard")) {
@@ -3760,7 +3776,10 @@ static void finish_tier_choices(App *a, Json *result, bool rejected, bool obsole
         const char *name=js(entry,"name"), *description=js(entry,"description");
         const bool unranked=!strcmp(js(entry,"depth"),"X");
         const bool numbered=cJSON_IsNumber(depth) && depth->valuedouble==depth->valueint && depth->valueint>=1;
-        if (!cJSON_IsObject(entry) || cJSON_GetArraySize(entry)!=3 || (!unranked && !numbered) ||
+        Json *local=at(entry,"localDepth");
+        if (!cJSON_IsObject(entry) || cJSON_GetArraySize(entry)!=(local ? 4 : 3) || (!unranked && !numbered) ||
+            (local && (!cJSON_IsNumber(local) || local->valuedouble!=local->valueint ||
+                local->valueint<0 || (numbered && local->valueint))) ||
             !wir_runtime_name(name) || !*spaces(name) ||
             strchr(name,':') || !*spaces(description) || strlen(description)>85 || strpbrk(description,"\r\n")) {
             valid=false;
@@ -3770,6 +3789,8 @@ static void finish_tier_choices(App *a, Json *result, bool rejected, bool obsole
             if (depth->valueint<p->tier_plan.first) cJSON_SetNumberValue(depth,p->tier_plan.first);
             if (depth->valueint>p->tier_plan.maximum) cJSON_SetNumberValue(depth,p->tier_plan.maximum);
         }
+        if (local && local->valueint>p->tier_plan.maximum)
+            cJSON_SetNumberValue(local,p->tier_plan.maximum);
         char focus[161];
         snprintf(focus,sizeof focus,"%s: %s",name,description);
         if (!cJSON_AddStringToObject(entry,"focus",focus)) { valid=false; break; }
@@ -4092,7 +4113,7 @@ static bool source_plan_prompt(App *a, DraftWorker *worker, Json *task, const Js
         const WirCatalog *catalog=draft_catalog(&a->phase);
         const WirHierarchy hierarchy=scope_hierarchy(a,catalog,scope);
         if (hierarchy==WIR_TIERS) {
-            const int level=wir_place_level(js(scope,"type"));
+            const int level=tier_scope_level(js(scope,"type"));
             if (!wir_place_leaf(js(scope,"type"))) {
                 if (level>=0 && level<tier_depth(a->story))
                     format(&details," tier-%d through tier-%d,",level+1,tier_depth(a->story));
@@ -4231,7 +4252,9 @@ static bool entity_task_prompt(App *a, DraftWorker *worker, Json *task, const Js
     const char *branch=js(task,"focus");
     const char *branch_separator=strchr(branch,':');
     const bool branch_root=branch_separator && branch_separator-branch<=70 &&
-        (!strcmp(type,"tier-1") || !strcmp(type,WIR_DEPTH_X_TYPE));
+        (!strcmp(type,WIR_DEPTH_X_TYPE) || (!strcmp(type,"tier-1") &&
+            (strlen(js(scope,"name"))!=(size_t)(branch_separator-branch) ||
+             strncmp(js(scope,"name"),branch,(size_t)(branch_separator-branch)))));
     if (*branch) format(&details,"Assigned branch: %s\n",branch);
     else format(&details,"Premise: %s\n",str(&p->premise));
     if (branch_root) format(&details,"Create one %s entry. Set its name field to '%.*s' exactly. "

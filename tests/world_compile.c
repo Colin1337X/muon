@@ -1071,7 +1071,7 @@ static bool neutral_tiers(void)
         !strcmp(js(cJSON_GetArrayItem(cap_tasks,1),"type"),WIR_DEPTH_X_TYPE) &&
         pocket && strstr(str(&shown),"Depth X") &&
         !wir_tier_number(WIR_DEPTH_X_TYPE) && wir_place_level(WIR_DEPTH_X_TYPE)<0 &&
-        !wir_child_type("location",WIR_DEPTH_X_TYPE) && !wir_child_type(WIR_DEPTH_X_TYPE,"tier-1");
+        !wir_child_type("location",WIR_DEPTH_X_TYPE) && wir_child_type(WIR_DEPTH_X_TYPE,"tier-1");
     if (!ok || !deep_ok || !varied_ok || !unranked_ok)
         fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
     cJSON_Delete(cap_tasks); cJSON_Delete(at_cap); release(&shown);
@@ -1083,6 +1083,55 @@ static bool neutral_tiers(void)
     return ok && deep_ok && varied_ok && unranked_ok;
 }
 
+static bool dimension_perspective(void)
+{
+    Json *input=cJSON_Parse("{\"version\":1,\"entities\":["
+        "{\"ref\":\"world\",\"type\":\"world\",\"name\":\"Surface\",\"description\":\"The outside world.\"},"
+        "{\"ref\":\"port\",\"type\":\"location\",\"parent\":\"world\",\"name\":\"Portal\",\"description\":\"Outside.\"},"
+        "{\"ref\":\"pocket\",\"type\":\"tier-x\",\"parent\":\"world\",\"name\":\"Mirror\",\"description\":\"A pocket universe.\"},"
+        "{\"ref\":\"interior\",\"type\":\"tier-1\",\"parent\":\"pocket\",\"name\":\"Silver Shore\",\"description\":\"An interior tier.\"},"
+        "{\"ref\":\"dock\",\"type\":\"location\",\"parent\":\"interior\",\"name\":\"Dock\",\"description\":\"Inside.\"}],"
+        "\"connections\":[{\"from\":\"port\",\"to\":\"dock\"}]}");
+    Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1}]}");
+    Text error={0}, orientation={0};
+    Json *draft=wir_compile(input,&error);
+    Json *events=draft ? world_bootstrap_events(story,1,draft,&error) : nullptr;
+    Json *choices=cJSON_Parse("[{\"depth\":\"X\",\"focus\":\"Mirror\",\"localDepth\":2}]");
+    WirPlanIds ids={0};
+    Json *plan=wir_tier_plan_choices(wir_find(input,"entities","world"),3,1,1,1,0,choices,&ids,&error);
+    Json *tasks=plan ? wir_task_plan(input,plan,&error) : nullptr;
+    bool ok=tasks && !strcmp(js(cJSON_GetArrayItem(tasks,2),"type"),"tier-1") &&
+        !strcmp(js(cJSON_GetArrayItem(tasks,3),"type"),"tier-2") &&
+        events && world_append_events(story,1,events);
+    Json *move=cJSON_Parse("{\"action\":\"move\",\"name\":\"Dock\"}");
+    Json *new_room=cJSON_Parse("{\"action\":\"room\",\"name\":\"Boathouse\",\"description\":\"A new local room.\"}");
+    for (int inside=0;inside<=2 && ok;++inside) {
+        if (inside==1) ok=world_edit(story,1,move) && world_edit(story,1,new_room);
+        else if (inside==2) { set(move,"name","Portal"); ok=world_edit(story,1,move); }
+        clear(&orientation);
+        Json *document=world_wir_view(story,1,&orientation);
+        WirCatalog *catalog=wir_catalog_open(document);
+        const Json *root=wir_catalog_type(catalog,"world",0), *other=wir_catalog_type(catalog,WIR_DEPTH_X_TYPE,0);
+        const bool local=inside==1;
+        ok=ok && !strcmp(js(root,"name"),local ? "Mirror" : "Surface") &&
+            !strcmp(js(other,"name"),local ? "Surface" : "Mirror") &&
+            (wir_catalog_type(catalog,"tier-1",0)!=nullptr)==local &&
+            (wir_catalog_room(catalog,"Portal")!=nullptr)==!local &&
+            (wir_catalog_room(catalog,"Boathouse")!=nullptr)==local;
+        if (local) ok=ok && strstr(str(&orientation),"Root · Mirror") && strstr(str(&orientation),"Depth X · Outside · Surface");
+        wir_catalog_close(catalog);
+        cJSON_Delete(document);
+    }
+    set(wir_find(input,"entities","pocket"),"parent","interior");
+    Json *cycle=wir_compile(input,&error);
+    ok=ok && !cycle && strstr(str(&error),"cyclic parent chain");
+    if (!ok) fprintf(stderr,"Dimension perspective failed: %s\n",str(&error));
+    cJSON_Delete(cycle); cJSON_Delete(new_room); cJSON_Delete(move); cJSON_Delete(tasks); cJSON_Delete(plan);
+    cJSON_Delete(choices); cJSON_Delete(events); cJSON_Delete(draft); cJSON_Delete(story); cJSON_Delete(input);
+    release(&orientation); release(&error);
+    return ok;
+}
+
 int world_compiler_test(void)
 {
     int failures=!catalog_example()+!source_directory_example()+!task_plan_example()+!draft_disk_recovery()+
@@ -1090,7 +1139,7 @@ int world_compiler_test(void)
         !runtime_rename_example()+!top_down_example()+!ranked_source_example()+!allocation_recovery_example()+
         !generated_setup_example()+!source_plan_example()+!replacement_example()+!material_reference_example()+
         !snapshot_allocation_example()+!city_plan_example()+!player_action_example()+!discovery_context_example()+
-        !hierarchy_profiles()+!branched_hierarchies()+!neutral_tiers();
+        !hierarchy_profiles()+!branched_hierarchies()+!neutral_tiers()+!dimension_perspective();
     Text error={0};
     Json *input=cJSON_Parse(fixture), *draft=wir_compile(input,&error);
     Json *story=cJSON_Parse("{\"head\":1,\"nodes\":[{\"id\":1,\"parent\":0}]}");

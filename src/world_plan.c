@@ -70,7 +70,8 @@ const char *wir_setup_task_schema(const char *type)
     if (!strcmp(type,"tier-depth"))
         return "{\"type\":\"object\",\"properties\":{\"depth\":{\"anyOf\":[{\"type\":\"integer\"},{\"enum\":[\"X\"]}]},"
             "\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":70},"
-            "\"description\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":85}},"
+            "\"description\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":85},"
+            "\"localDepth\":{\"type\":\"integer\"}},"
             "\"required\":[\"depth\",\"name\",\"description\"],\"additionalProperties\":false}";
     if (!strcmp(type,"exploration-decision"))
         return "{\"type\":\"object\",\"properties\":{\"intent\":{\"enum\":[\"narrate\",\"reveal\",\"enter\"]},"
@@ -671,9 +672,10 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
                            unsigned modules, const Json *choices, WirPlanIds *ids, Text *error)
 {
     const char *type=js(root,"type");
-    const int level=wir_place_level(type), next=level+1;
+    const bool pocket=!strcmp(type,WIR_DEPTH_X_TYPE);
+    const int level=pocket ? 0 : wir_place_level(type), next=level+1;
     const char *ref=js(root,"ref");
-    if (!*ref || (level<0 && strcmp(type,WIR_DEPTH_X_TYPE)) || depth<1 || depth>WIR_TIER_LIMIT ||
+    if (!*ref || level<0 || depth<1 || depth>WIR_TIER_LIMIT ||
         areas<1 || rooms<1 || characters<1 ||
         ((modules&WIR_PLAN_RELATIONSHIPS) && characters<2)) {
         append(error,"Choose a place, a valid tier depth, and compatible counts.");
@@ -693,11 +695,15 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
         cJSON_ArrayForEach(entry,choices) {
             const int last=exact_count(at(entry,"depth"));
             const bool unranked=!strcmp(js(entry,"depth"),"X");
+            const Json *local=at(entry,"localDepth");
+            const int interior=number(entry,"localDepth");
             if ((!unranked && (last<(subdivide ? next : depth) || last>depth)) ||
+                (local && (!cJSON_IsNumber(local) || local->valuedouble!=interior ||
+                interior<0 || interior>depth || (!unranked && interior))) ||
                 !*js(entry,"focus") || strlen(js(entry,"focus"))>160) {
                 append(error,"A branch depth or focus is outside the allowed range."); return nullptr;
             }
-            path_tasks+=unranked ? 2 : subdivide ? (uint64_t)(last-next)+2 : 1;
+            path_tasks+=unranked ? (uint64_t)interior+2 : subdivide ? (uint64_t)(last-next)+2 : 1;
         }
     }
     if (path_tasks+(uint64_t)characters*2+32>INT_MAX) {
@@ -709,7 +715,7 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
     if (!tasks) goto memory;
     int fork=0;
     char kind[WIR_TIER_NAME_SIZE];
-    if (level==WIR_PLACE_WORLD) {
+    if (!pocket && level==WIR_PLACE_WORLD) {
         if (!add_hierarchy_task(tasks,ref,"rule",1,0)) goto memory;
         fork=1;
     }
@@ -726,8 +732,8 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
         char parent[71];
         int dependency=fork;
         const char *focus=js(entry,"focus");
-        const int last=entry ? number(entry,"depth") : depth;
         const bool unranked=!strcmp(js(entry,"depth"),"X");
+        const int last=unranked ? number(entry,"localDepth") : entry ? number(entry,"depth") : depth;
         if (entry && (subdivide || unranked)) {
             if (!unranked) wir_tier_name(kind,next);
             if (!add_hierarchy_task(tasks,ref,unranked ? WIR_DEPTH_X_TYPE : kind,1,fork) ||
@@ -736,7 +742,7 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
             snprintf(parent,sizeof parent,"task-%d-1",dependency);
         } else if (subdivide) snprintf(parent,sizeof parent,"task-%d-%d",fork,branch+1);
         else snprintf(parent,sizeof parent,"%s",ref);
-        for (int tier=next;subdivide && !unranked && tier<last;) {
+        for (int tier=unranked ? 0 : next;(subdivide || unranked) && tier<last;) {
             wir_tier_name(kind,++tier);
             if (!add_hierarchy_task(tasks,parent,kind,1,dependency) || !focus_task(tasks,focus)) goto memory;
             dependency=++count_tasks;

@@ -246,6 +246,7 @@ static const char *item_state(const Json *item, const char *nearby)
 }
 static Json *world_state(const Json *story, int head);
 static void describe_world(const Json *state, Text *out);
+static void describe_dimension(const Json *story, int head, const Json *state, Text *out);
 static void inventory_panel(App *a, const char *filter)
 {
     bool held = !strcmp(filter, "held"), worn = !strcmp(filter, "worn"), nearby = !strcmp(filter, "nearby");
@@ -366,6 +367,7 @@ void world_actor_context(const Json *story, int head, const char *name, Text *ou
         append(&room,actor_room(state,name));
         set(state,"active",name);
         set(state,"room",str(&room));
+        describe_dimension(story,head,state,out);
         describe_world(state,out);
         release(&room);
     }
@@ -446,6 +448,7 @@ static void describe_world(const Json *state, Text *out)
 void world_context(const Json *story, int head, Text *out)
 {
     Json *state = world_state(story, head);
+    describe_dimension(story,head,state,out);
     describe_world(state, out);
     const Json *events = at(state, "events");
     int skipped = cJSON_GetArraySize(events) - 10;
@@ -1291,6 +1294,154 @@ Json *world_wir(const Json *story, int head)
     return document;
 }
 
+typedef struct {
+    Json *document;
+    WirCatalog *catalog;
+    const Json *room, *root;
+    int count;
+    bool pockets;
+} DimensionView;
+
+static const Json *dimension_parent(const DimensionView *view, const Json *entry)
+{
+    return wir_catalog_entity(view->catalog,js(entry,"parent"));
+}
+
+static const Json *dimension_root(const DimensionView *view, const Json *entry)
+{
+    const Json *location=wir_catalog_entity(view->catalog,js(entry,"locationRef"));
+    if (location) entry=location;
+    for (int left=view->count;entry && left>0;--left,entry=dimension_parent(view,entry))
+        if (!strcmp(js(entry,"type"),WIR_DEPTH_X_TYPE)) return entry;
+    return nullptr;
+}
+
+static const Json *dimension_host(const DimensionView *view)
+{
+    const Json *entry=dimension_parent(view,view->root);
+    for (int left=view->count;entry && left>0;--left,entry=dimension_parent(view,entry)) {
+        const char *type=js(entry,"type");
+        if (!strcmp(type,"world") || !strcmp(type,WIR_DEPTH_X_TYPE)) return entry;
+    }
+    return nullptr;
+}
+
+static DimensionView dimension_open(const Json *story, int head, const Json *state, bool canonical)
+{
+    DimensionView view={0};
+    const Json *event;
+    cJSON_ArrayForEach(event,at(state,"events"))
+        if (!strcmp(js(event,"wirType"),WIR_DEPTH_X_TYPE)) { view.pockets=true; break; }
+    if (!canonical && !view.pockets) return view;
+    view.document=world_wir(story,head);
+    if (!view.pockets) return view;
+    view.count=cJSON_GetArraySize(at(view.document,"entities"));
+    view.catalog=wir_catalog_open(view.document);
+    view.room=wir_catalog_room(view.catalog,js(state,"room"));
+    view.root=dimension_root(&view,view.room);
+    return view;
+}
+
+static void dimension_close(DimensionView *view)
+{
+    wir_catalog_close(view->catalog);
+    cJSON_Delete(view->document);
+}
+
+static void dimension_orientation(const DimensionView *view, Text *out)
+{
+    if (!view->catalog || !view->room) return;
+    if (view->root) {
+        const Json *host=dimension_host(view);
+        format(out,"Root · %s\nDepth X · Outside%s%s\n",js(view->root,"name"),
+            host ? " · " : "",js(host,"name"));
+    }
+    const Json *entry=dimension_parent(view,view->room);
+    for (int left=view->count;entry && entry!=view->root && left>0 && out->len<8000;
+         --left,entry=dimension_parent(view,entry)) {
+        const int tier=wir_tier_number(js(entry,"type"));
+        if (tier) format(out,"Tier %d · %s\n",tier,js(entry,"name"));
+        else if (!strcmp(js(entry,"type"),"world")) format(out,"Root · %s\n",js(entry,"name"));
+    }
+}
+
+static void describe_dimension(const Json *story, int head, const Json *state, Text *out)
+{
+    DimensionView view=dimension_open(story,head,state,false);
+    dimension_orientation(&view,out);
+    dimension_close(&view);
+}
+
+Json *world_wir_view(const Json *story, int head, Text *orientation)
+{
+    Json *state=world_state(story,head);
+    DimensionView view=dimension_open(story,head,state,true);
+    cJSON_Delete(state);
+    if (orientation) dimension_orientation(&view,orientation);
+    Json *result=nullptr;
+    if (!view.catalog) {
+        if (!view.pockets) {
+            result=view.document;
+            view.document=nullptr;
+        }
+        goto done;
+    }
+    result=cJSON_CreateObject();
+    Json *entities=cJSON_AddArrayToObject(result,"entities");
+    if (!entities) goto failed;
+    const Json *entry;
+    cJSON_ArrayForEach(entry,at(view.document,"entities")) {
+        const char *type=js(entry,"type");
+        if (!strcmp(type,"link")) {
+            const Json *from=wir_catalog_entity(view.catalog,js(entry,"from"));
+            const Json *to=wir_catalog_entity(view.catalog,js(entry,"to"));
+            if (!from || !to || dimension_root(&view,from)!=view.root ||
+                dimension_root(&view,to)!=view.root) continue;
+        } else if (dimension_root(&view,entry)!=view.root &&
+            (strcmp(type,WIR_DEPTH_X_TYPE) || dimension_root(&view,dimension_parent(&view,entry))!=view.root)) continue;
+        Json *copy=cJSON_Duplicate(entry,true);
+        if (!json_push(entities,copy)) goto failed;
+        if (entry==view.root) {
+            if (!json_store(copy,"type",cJSON_CreateString("world"))) goto failed;
+            cJSON_DeleteItemFromObjectCaseSensitive(copy,"parent");
+        }
+    }
+    if (view.root) {
+        const Json *host=dimension_host(&view);
+        Json *outer=cJSON_CreateObject();
+        if (!json_push(entities,outer) ||
+            !cJSON_AddStringToObject(outer,"ref",host ? js(host,"ref") : "@outside") ||
+            !cJSON_AddStringToObject(outer,"type",WIR_DEPTH_X_TYPE) ||
+            !cJSON_AddStringToObject(outer,"name",host ? js(host,"name") : "Outside world") ||
+            !cJSON_AddStringToObject(outer,"description","Beyond this dimension's boundary.")) goto failed;
+    }
+    goto done;
+failed:
+    cJSON_Delete(result);
+    result=nullptr;
+done:
+    dimension_close(&view);
+    return result;
+}
+
+static bool save_room(Json *story, int head, const Json *state, const char *actor,
+                      const char *name, const char *description)
+{
+    DimensionView view=dimension_open(story,head,state,false);
+    const Json *here=wir_catalog_room(view.catalog,actor_room(state,actor));
+    const Json *parent=dimension_root(&view,here) ? dimension_parent(&view,here) : nullptr;
+    Json *event=world_event(head,"room",name,description,"",actor);
+    if ((view.pockets && !view.catalog) || !event ||
+        (parent && (!cJSON_AddStringToObject(event,"wirType","location") ||
+                     !cJSON_AddStringToObject(event,"nwcParent",js(parent,"ref"))))) {
+        cJSON_Delete(event);
+        dimension_close(&view);
+        return false;
+    }
+    dimension_close(&view);
+    return json_push(world_array(world_object(story),"events"),event);
+}
+
 Json *world_rename_event(const Json *story, int head, const char *ref, const char *name, Text *error)
 {
     if (!valid_name(name)) { append(error,"Enter a valid world name of up to 70 bytes."); return nullptr; }
@@ -1417,7 +1568,7 @@ bool world_inspect(const Json *story, int head, const Json *args, Text *out)
     if (at(args,"query")) {
         const char *query=js(args,"query");
         if (!cJSON_IsString(at(args,"query")) || strlen(query)>120) return false;
-        Json *accepted=world_wir(story,head);
+        Json *accepted=world_wir_view(story,head,out);
         WirCatalog *catalog=wir_catalog_open(accepted);
         if (!offset) world_entity_detail(story,head,(Json *)wir_catalog_entity(catalog,query));
         wir_catalog_query(catalog,query,(size_t)offset,out);
@@ -1426,6 +1577,8 @@ bool world_inspect(const Json *story, int head, const Json *args, Text *out)
         return true;
     }
     Json *state = world_state(story,head), *item;
+    DimensionView view=dimension_open(story,head,state,false);
+    dimension_orientation(&view,out);
     format(out,"Current room: %s\n",*js(state,"room") ? js(state,"room") : "none");
     if (*js(state,"weather")) format(out,"Weather: %s\n",js(state,"weather"));
     if (*js(state,"active")) format(out,"Active character: %s\n",js(state,"active"));
@@ -1433,9 +1586,18 @@ bool world_inspect(const Json *story, int head, const Json *args, Text *out)
     size_t index = 0, shown = 0;
     for (size_t bucket=0; bucket<sizeof buckets/sizeof *buckets; ++bucket) {
         cJSON_ArrayForEach(item,at(state,buckets[bucket])) {
+            if (view.catalog) {
+                const char *room=bucket==0 ? js(item,"name") : bucket==1 ? js(item,"from") :
+                    bucket==3 ? actor_room(state,js(item,"name")) : js(item,"room");
+                const Json *place=wir_catalog_room(view.catalog,room);
+                if (dimension_root(&view,place)!=view.root &&
+                    (bucket!=1 || dimension_root(&view,wir_catalog_room(view.catalog,js(item,"to")))!=view.root))
+                    continue;
+            }
             if (index++ < (size_t)offset) continue;
             if (shown++ == 64) {
                 format(out,"Next offset: %zu.\n",index-1);
+                dimension_close(&view);
                 cJSON_Delete(state);
                 return true;
             }
@@ -1450,6 +1612,7 @@ bool world_inspect(const Json *story, int head, const Json *args, Text *out)
             }
         }
     }
+    dimension_close(&view);
     cJSON_Delete(state);
     return true;
 }
@@ -1508,7 +1671,8 @@ bool world_edit(Json *story, int head, const Json *args)
             type = !strcmp(action,"npc") ? "npcplace" : "itemplace";
     } else if (!strcmp(action,"remove_npc") && named(at(state,"npc"),name)) type = "npcdelete";
     else if (!strcmp(action,"remove_item") && named(at(state,"item"),name)) type = "itemdelete";
-    bool valid = type && save_event(story,head,type,name,description,room,actor);
+    const bool valid=type && (!strcmp(type,"room") && !place ? save_room(story,head,state,actor,name,description) :
+        save_event(story,head,type,name,description,room,actor));
     cJSON_Delete(state);
     return valid;
 }
@@ -1715,6 +1879,7 @@ static void world_panel(App *a, bool log)
         }
         if (!a->info.len) append(&a->info, "No world actions on this branch.");
     } else {
+        describe_dimension(a->story,number(a->story,"head"),state,&a->info);
         describe_world(state, &a->info);
         if (!a->info.len) append(&a->info, "Create the starting room with /room NAME | DESCRIPTION.\n");
         append(&a->info, "\n/room  /connect  /go  /item  /take  /drop  /wear  /remove  /npc\n"
@@ -1849,6 +2014,8 @@ static void world_map(App *a, const char *destination)
     }
     app_info(a,"World map");
     format(&a->info,"You are here: %s\n\n",rooms[start].name);
+    DimensionView view=dimension_open(a->story,number(a->story,"head"),world,false);
+    dimension_orientation(&view,&a->info);
     if (end >= 0) {
         if (rooms[end].distance < 0) format(&a->info,"No route to %s.\n",rooms[end].name);
         else if (end == start) format(&a->info,"You are already at %s.\n",rooms[end].name);
@@ -1864,16 +2031,20 @@ static void world_map(App *a, const char *destination)
             format(&a->info,"\n\nNext move: /go %s\n",rooms[rooms[1].queue].name);
         }
     } else for (int i = 0; i < count; ++i) {
+        if (view.catalog && dimension_root(&view,wir_catalog_room(view.catalog,rooms[i].name))!=view.root) continue;
         format(&a->info,"%s%s",i == start ? "● " : "○ ",rooms[i].name);
         if (rooms[i].distance < 0) append(&a->info," (unreachable)");
         int exits = 0;
         cJSON_ArrayForEach(item,at(world,"links")) {
             const char *left = js(item,"from"), *right = js(item,"to");
-            if (equal_name(left,rooms[i].name)) format(&a->info,"%s%s",exits++ ? ", " : " → ",right);
-            else if (equal_name(right,rooms[i].name)) format(&a->info,"%s%s",exits++ ? ", " : " → ",left);
+            const char *next=equal_name(left,rooms[i].name) ? right : equal_name(right,rooms[i].name) ? left : nullptr;
+            if (!next) continue;
+            const bool outside=view.catalog && dimension_root(&view,wir_catalog_room(view.catalog,next))!=view.root;
+            format(&a->info,"%s%s%s",exits++ ? ", " : " → ",outside ? "Depth X · " : "",next);
         }
         append(&a->info,"\n");
     }
+    dimension_close(&view);
 done:
     free(rooms);
     cJSON_Delete(world);
@@ -2024,7 +2195,11 @@ void world_command(App *a, const char *verb, char *argument)
     Json *state = world_state(a->story,number(a->story,"head")), *rooms = at(state,"rooms");
     if (room_cmd) {
         if (named(rooms,name)) app_status(a,"A room with that name already exists.");
-        else if (add_event(a,"room",name,text,"","")) app_status(a,"Room created");
+        else if (save_room(a->story,number(a->story,"head"),state,js(state,"active"),name,text)) {
+            simulation_follow_room(a->story,number(a->story,"head"));
+            a->ws.dirty=true;
+            app_status(a,"Room created");
+        } else app_status(a,"Could not save the room.");
         cJSON_Delete(state);
         return;
     }

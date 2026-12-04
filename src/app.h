@@ -320,6 +320,7 @@ void world_actor_reference(const Json *story, int head, const char *name, Text *
 bool world_place(Json *story, int head, const char *name, const char *relation, const char *target);
 Json *world_bootstrap_events(const Json *story, int head, const Json *draft, Text *error);
 Json *world_wir(const Json *story, int head);
+Json *world_wir_view(const Json *story, int head, Text *orientation);
 Json *world_rename_event(const Json *story, int head, const char *ref, const char *name, Text *error);
 void world_wir_detail(const Json *story, int head, Json *document, const char *ref);
 void world_entity_detail(const Json *story, int head, Json *entry);

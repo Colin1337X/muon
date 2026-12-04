@@ -212,6 +212,14 @@ const Json *wir_catalog_child(const WirCatalog *catalog, const char *parent, siz
     return nth_posting(catalog,BY_PARENT,parent,index);
 }
 
+const Json *wir_catalog_room(const WirCatalog *catalog, const char *name)
+{
+    for (size_t i=0;;++i) {
+        const Json *entry=nth_posting(catalog,BY_NAME,name,i);
+        if (!entry || wir_place_leaf(js(entry,"type"))) return entry;
+    }
+}
+
 const Json *wir_catalog_type(const WirCatalog *catalog, const char *type, size_t index)
 {
     return nth_posting(catalog,BY_TYPE,type,index);

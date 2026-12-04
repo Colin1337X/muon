@@ -165,6 +165,7 @@ WirHierarchy wir_choose_hierarchy(const WirCatalog *catalog, const Json *scope, 
     int depth=0;
     for (const Json *entry=scope;entry && depth<=WIR_PLACE_ROOM;entry=wir_catalog_entity(catalog,js(entry,"parent")),++depth) {
         const char *type=js(entry,"type");
+        if (!strcmp(type,WIR_DEPTH_X_TYPE)) return WIR_TIERS;
         WirHierarchy family=wir_hierarchy_for_type(type);
         if (family==WIR_GENERIC || family==WIR_TIERS) continue;
         if (family!=WIR_LEGACY || !strcmp(type,"region") || !strcmp(type,"settlement")) return family;
@@ -225,8 +226,8 @@ bool wir_child_type(const char *parent, const char *child)
     const int upper=entity_rank(parent), lower=entity_rank(child);
     if (upper<0 || lower<0) return false;
     if (lower<=WIR_ROOM) {
-        if (!strcmp(parent,WIR_DEPTH_X_TYPE)) return lower==WIR_ROOM;
         if (!strcmp(child,WIR_DEPTH_X_TYPE)) return upper<WIR_ROOM;
+        if (!strcmp(parent,WIR_DEPTH_X_TYPE)) return lower==WIR_ROOM || wir_tier_number(child)>0;
         const int parent_tier=wir_tier_number(parent), child_tier=wir_tier_number(child);
         if (parent_tier || child_tier) {
             if (upper==WIR_ROOM) return false;
@@ -250,6 +251,17 @@ static bool symbolic(const char *ref)
     if (!*ref || strlen(ref)>70) return false;
     for (; *ref; ++ref) if (!isalnum((unsigned char)*ref) && *ref!='_' && *ref!='-') return false;
     return true;
+}
+
+static bool dimension_ancestry_valid(const WorldIndex *refs, const Json *dimension)
+{
+    const Json *slow=dimension, *fast=dimension;
+    do {
+        slow=world_index_find(refs,js(slow,"parent"),nullptr);
+        fast=world_index_find(refs,js(fast,"parent"),nullptr);
+        fast=world_index_find(refs,js(fast,"parent"),nullptr);
+    } while (fast && slow && fast!=slow);
+    return !fast || !slow;
 }
 
 static bool display_text(const char *text)
@@ -982,6 +994,9 @@ Json *wir_compile(const Json *input, Text *error)
             (*parent && (!owner || !wir_child_type(js(owner,"type"),type))) ||
             ((local || rank==WIR_PRICE) && !owner)) {
             format(error,"Invalid parent for %s: %s.",ref,parent); goto invalid;
+        }
+        if (!strcmp(type,WIR_DEPTH_X_TYPE) && !dimension_ancestry_valid(&refs,entry)) {
+            format(error,"Dimension %s has a cyclic parent chain.",ref); goto invalid;
         }
         const Json *fact=world_index_find(&evidence,js(entry,"fact"),nullptr);
         if (at(entry,"fact") && !fact) { format(error,"Unknown source fact for %s.",ref); goto invalid; }
