@@ -1050,11 +1050,37 @@ static bool neutral_tiers(void)
     }
     Json *over=wir_tier_plan_choices(root,2,3,2,1,0,choices,&ids,&error);
     const bool varied_ok=varied_tasks && shallow==1 && nested==3 && spare==1 && !over;
-    if (!ok || !deep_ok || !varied_ok) fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
+    Json *unranked=cJSON_Parse("[{\"depth\":1,\"focus\":\"Open plaza\"},"
+        "{\"depth\":\"X\",\"focus\":\"Pocket universe\"}]");
+    Json *mixed=wir_tier_plan_choices(root,1,2,2,1,0,unranked,&ids,&error);
+    Json *mixed_tasks=mixed ? wir_task_plan(world,mixed,&error) : nullptr;
+    Json *pocket_world=cJSON_Parse("{\"version\":1,\"entities\":["
+        "{\"ref\":\"world\",\"type\":\"world\",\"name\":\"World\",\"description\":\"A world.\"},"
+        "{\"ref\":\"edge\",\"type\":\"tier-1\",\"parent\":\"world\",\"name\":\"The Edge\",\"description\":\"An edge.\"},"
+        "{\"ref\":\"pocket\",\"type\":\"tier-x\",\"parent\":\"edge\",\"name\":\"Elsewhere\",\"description\":\"A pocket universe.\"},"
+        "{\"ref\":\"entry\",\"type\":\"location\",\"parent\":\"pocket\",\"name\":\"Portal Landing\",\"description\":\"A landing.\"}]}");
+    Json *pocket=wir_compile(pocket_world,&error);
+    Text shown={0};
+    wir_inspect_page(pocket_world,"type tier-x",0,&shown);
+    Json *edge=wir_find(pocket_world,"entities","edge");
+    Json *at_cap=wir_tier_plan_choices(edge,1,2,2,1,0,unranked,&ids,&error);
+    Json *cap_tasks=at_cap ? wir_task_plan(pocket_world,at_cap,&error) : nullptr;
+    const bool unranked_ok=mixed_tasks && !strcmp(js(cJSON_GetArrayItem(mixed_tasks,3),"type"),WIR_DEPTH_X_TYPE) &&
+        !strcmp(js(cJSON_GetArrayItem(mixed_tasks,4),"parent"),"task-4-1") &&
+        cap_tasks && !strcmp(js(cJSON_GetArrayItem(cap_tasks,0),"parent"),"edge") &&
+        !strcmp(js(cJSON_GetArrayItem(cap_tasks,1),"type"),WIR_DEPTH_X_TYPE) &&
+        pocket && strstr(str(&shown),"Depth X") &&
+        !wir_tier_number(WIR_DEPTH_X_TYPE) && wir_place_level(WIR_DEPTH_X_TYPE)<0 &&
+        !wir_child_type("location",WIR_DEPTH_X_TYPE) && !wir_child_type(WIR_DEPTH_X_TYPE,"tier-1");
+    if (!ok || !deep_ok || !varied_ok || !unranked_ok)
+        fprintf(stderr,"Neutral tier plan failed: %s\n",str(&error));
+    cJSON_Delete(cap_tasks); cJSON_Delete(at_cap); release(&shown);
+    cJSON_Delete(pocket); cJSON_Delete(pocket_world);
+    cJSON_Delete(mixed_tasks); cJSON_Delete(mixed); cJSON_Delete(unranked);
     cJSON_Delete(over); cJSON_Delete(varied_tasks); cJSON_Delete(varied); cJSON_Delete(choices);
     cJSON_Delete(deep_tasks); cJSON_Delete(deep);
     cJSON_Delete(tasks); cJSON_Delete(plan); cJSON_Delete(world); release(&error);
-    return ok && deep_ok && varied_ok;
+    return ok && deep_ok && varied_ok && unranked_ok;
 }
 
 int world_compiler_test(void)

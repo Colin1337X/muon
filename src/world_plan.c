@@ -68,7 +68,7 @@ const char *wir_setup_task_group(const char *type)
 const char *wir_setup_task_schema(const char *type)
 {
     if (!strcmp(type,"tier-depth"))
-        return "{\"type\":\"object\",\"properties\":{\"depth\":{\"type\":\"integer\"},"
+        return "{\"type\":\"object\",\"properties\":{\"depth\":{\"anyOf\":[{\"type\":\"integer\"},{\"enum\":[\"X\"]}]},"
             "\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":70},"
             "\"description\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":85}},"
             "\"required\":[\"depth\",\"name\",\"description\"],\"additionalProperties\":false}";
@@ -673,27 +673,31 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
     const char *type=js(root,"type");
     const int level=wir_place_level(type), next=level+1;
     const char *ref=js(root,"ref");
-    if (!*ref || level<0 || depth<1 || depth>WIR_TIER_LIMIT || areas<1 || rooms<1 || characters<1 ||
+    if (!*ref || (level<0 && strcmp(type,WIR_DEPTH_X_TYPE)) || depth<1 || depth>WIR_TIER_LIMIT ||
+        areas<1 || rooms<1 || characters<1 ||
         ((modules&WIR_PLAN_RELATIONSHIPS) && characters<2)) {
         append(error,"Choose a place, a valid tier depth, and compatible counts.");
         return nullptr;
     }
     const bool leaf=wir_place_leaf(type);
-    const bool subdivide=!leaf && next<=depth;
-    const int branches=subdivide && areas<rooms ? areas : subdivide ? rooms : 1;
+    const bool subdivide=!leaf && level>=0 && next<=depth;
+    const bool branchable=subdivide || choices;
+    const int branches=branchable ? (areas<rooms ? areas : rooms) : 1;
     uint64_t path_tasks=(uint64_t)branches*(subdivide ? (uint64_t)(depth-next)+1 : 1);
     if (choices) {
-        if (!subdivide || !cJSON_IsArray(choices) || cJSON_GetArraySize(choices)!=branches) {
+        if (leaf || level<0 || !cJSON_IsArray(choices) || cJSON_GetArraySize(choices)!=branches) {
             append(error,"The tier choices must cover each developed branch."); return nullptr;
         }
         path_tasks=0;
         const Json *entry;
         cJSON_ArrayForEach(entry,choices) {
             const int last=exact_count(at(entry,"depth"));
-            if (last<next || last>depth || !*js(entry,"focus") || strlen(js(entry,"focus"))>160) {
+            const bool unranked=!strcmp(js(entry,"depth"),"X");
+            if ((!unranked && (last<(subdivide ? next : depth) || last>depth)) ||
+                !*js(entry,"focus") || strlen(js(entry,"focus"))>160) {
                 append(error,"A branch depth or focus is outside the allowed range."); return nullptr;
             }
-            path_tasks+=(uint64_t)(last-next)+2;
+            path_tasks+=unranked ? 2 : subdivide ? (uint64_t)(last-next)+2 : 1;
         }
     }
     if (path_tasks+(uint64_t)characters*2+32>INT_MAX) {
@@ -723,14 +727,16 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
         int dependency=fork;
         const char *focus=js(entry,"focus");
         const int last=entry ? number(entry,"depth") : depth;
-        if (entry) {
-            wir_tier_name(kind,next);
-            if (!add_hierarchy_task(tasks,ref,kind,1,fork) || !focus_task(tasks,focus)) goto memory;
+        const bool unranked=!strcmp(js(entry,"depth"),"X");
+        if (entry && (subdivide || unranked)) {
+            if (!unranked) wir_tier_name(kind,next);
+            if (!add_hierarchy_task(tasks,ref,unranked ? WIR_DEPTH_X_TYPE : kind,1,fork) ||
+                !focus_task(tasks,focus)) goto memory;
             dependency=++count_tasks;
             snprintf(parent,sizeof parent,"task-%d-1",dependency);
         } else if (subdivide) snprintf(parent,sizeof parent,"task-%d-%d",fork,branch+1);
         else snprintf(parent,sizeof parent,"%s",ref);
-        for (int tier=next;tier<last;) {
+        for (int tier=next;subdivide && !unranked && tier<last;) {
             wir_tier_name(kind,++tier);
             if (!add_hierarchy_task(tasks,parent,kind,1,dependency) || !focus_task(tasks,focus)) goto memory;
             dependency=++count_tasks;
@@ -745,7 +751,7 @@ Json *wir_tier_plan_choices(const Json *root, int depth, int areas, int rooms, i
         }
         if (entry) entry=entry->next;
     }
-    if (choices && areas>branches) {
+    if (choices && subdivide && areas>branches) {
         wir_tier_name(kind,next);
         if (!add_hierarchy_task(tasks,ref,kind,areas-branches,fork)) goto memory;
     }

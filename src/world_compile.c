@@ -148,7 +148,7 @@ const char *wir_hierarchy_type(WirHierarchy hierarchy, int level) { return hiera
 
 WirHierarchy wir_hierarchy_for_type(const char *type)
 {
-    if (wir_tier_number(type)) return WIR_TIERS;
+    if (wir_tier_number(type) || !strcmp(type,WIR_DEPTH_X_TYPE)) return WIR_TIERS;
     for (size_t i=0;i<sizeof branch_places/sizeof *branch_places;++i)
         if (!strcmp(type,branch_places[i].name)) return branch_places[i].family;
     if (*type)
@@ -189,10 +189,15 @@ void wir_tier_name(char out[WIR_TIER_NAME_SIZE], int tier)
     snprintf(out,WIR_TIER_NAME_SIZE,"tier-%u",(unsigned)tier);
 }
 
+const char *wir_display_type(const char *type)
+{
+    return !strcmp(type,WIR_DEPTH_X_TYPE) ? "Depth X" : type;
+}
+
 static int entity_rank(const char *type)
 {
     if (!strcmp(type,"room")) return WIR_ROOM;
-    if (wir_tier_number(type)) return WIR_PLACE_SECTION;
+    if (wir_tier_number(type) || !strcmp(type,WIR_DEPTH_X_TYPE)) return WIR_PLACE_SECTION;
     for (size_t i=WIR_CHARACTER;i<sizeof entity_types/sizeof *entity_types;++i)
         if (!strcmp(entity_types[i],type)) return (int)i;
     for (size_t i=0;i<sizeof branch_places/sizeof *branch_places;++i)
@@ -206,6 +211,7 @@ static int entity_rank(const char *type)
 
 int wir_place_level(const char *type)
 {
+    if (!strcmp(type,WIR_DEPTH_X_TYPE)) return -1;
     const int tier=wir_tier_number(type);
     if (tier) return tier;
     const int level=entity_rank(type);
@@ -219,6 +225,8 @@ bool wir_child_type(const char *parent, const char *child)
     const int upper=entity_rank(parent), lower=entity_rank(child);
     if (upper<0 || lower<0) return false;
     if (lower<=WIR_ROOM) {
+        if (!strcmp(parent,WIR_DEPTH_X_TYPE)) return lower==WIR_ROOM;
+        if (!strcmp(child,WIR_DEPTH_X_TYPE)) return upper<WIR_ROOM;
         const int parent_tier=wir_tier_number(parent), child_tier=wir_tier_number(child);
         if (parent_tier || child_tier) {
             if (upper==WIR_ROOM) return false;
@@ -1136,13 +1144,13 @@ invalid:
 void wir_render_entry(const Json *input, const Json *entry, const Json *parent, bool details, Text *out)
 {
     const char *ref=js(entry,"ref");
-    format(out,"%s · %s · %s%s%s\n",ref,js(entry,"type"),js(entry,"name"),
+    format(out,"%s · %s · %s%s%s\n",ref,wir_display_type(js(entry,"type")),js(entry,"name"),
            parent ? " · in " : "",js(parent,"name"));
     if (!details) return;
     const Json *source=at(entry,"provenance");
     if (*js(entry,"description")) format(out,"  %s\n",js(entry,"description"));
     const int rank=entity_rank(js(entry,"type"));
-    if (rank>=0 && rank<=WIR_NPC) {
+    if (rank>=0 && rank<=WIR_NPC && strcmp(js(entry,"type"),WIR_DEPTH_X_TYPE)) {
         int detail=rank<2 ? 0 : rank<4 ? 1 : rank<6 ? 2 : 3;
         if (rank==WIR_ROOM) {
             const Json *layout;

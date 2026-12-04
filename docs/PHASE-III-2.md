@@ -6,6 +6,8 @@ New plans use neutral tiers by default. `world` contains `tier-1`, `tier-2`, and
 
 In `/bootstrap tiers auto` mode, the compiler asks the model how far each branch should go based on its setting. Auto is the default for stories without a fixed depth. The native planner caps each proposed depth at `/bootstrap tiers max N`, which defaults to 10, then shows the task graph for review. Use `/bootstrap tiers N` to give all branches a fixed depth. `/bootstrap tiers` shows the current mode and maximum. Lowering the limit caps future planning depth. Saved maps and drafts retain their tiers. Top-down tier plans distribute locations across branches and keep them connected. Use `/bootstrap hierarchy tiers` or `/bootstrap hierarchy auto` to switch back to tiers. Named profiles are available through `/bootstrap hierarchy PROFILE` and branch presets remain selectable explicitly.
 
+Automatic planning uses **Depth X** for branches outside their host's numbered hierarchy, such as a pocket universe reached through a portal. These branches can attach to a numbered tier at any depth and contain playable locations. In typed drafts, their type is `tier-x`.
+
 | Named profile | Hierarchy beneath the world root |
 | --- | --- |
 | Countries | Continent → Country → Province → City → District → Neighborhood → Street → Building → Floor → Wing → Room |

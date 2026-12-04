@@ -39,9 +39,11 @@ enum { WIR_PLACE_WORLD, WIR_PLACE_MACRO, WIR_PLACE_AREA, WIR_PLACE_REGION, WIR_P
        WIR_PLACE_SECTION, WIR_PLACE_ROOM };
 enum { WIR_DEFAULT_TIERS=4 };
 #define WIR_TIER_LIMIT (INT_MAX-1)
+#define WIR_DEPTH_X_TYPE "tier-x"
 enum { WIR_DEFAULT_TIER_MAX=10, WIR_TIER_NAME_SIZE=16 };
 int wir_tier_number(const char *type);
 void wir_tier_name(char out[WIR_TIER_NAME_SIZE], int tier);
+const char *wir_display_type(const char *type);
 int wir_place_level(const char *type);
 bool wir_place_leaf(const char *type);
 typedef enum { WIR_BRANCH_STANDARD, WIR_BRANCH_ALLEYS, WIR_BRANCH_RURAL, WIR_BRANCH_TOWN,

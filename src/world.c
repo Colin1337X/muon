@@ -1089,7 +1089,7 @@ static bool metadata_entity(const char *type)
 
 static bool geographic_scope(const char *type)
 {
-    return wir_place_level(type)>=0;
+    return wir_place_level(type)>=0 || !strcmp(type,WIR_DEPTH_X_TYPE);
 }
 
 static int runtime_index(const char *kind)
