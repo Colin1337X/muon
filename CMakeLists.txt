@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(neutrino VERSION 0.22.3 LANGUAGES C)
+project(neutrino VERSION 0.22.4 LANGUAGES C)
 add_compile_definitions(NEUTRINO_VERSION="${PROJECT_VERSION}")
 
 if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
