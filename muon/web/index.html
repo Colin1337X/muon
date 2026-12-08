@@ -34,6 +34,8 @@
           <button type="button" data-upload="preset">Attach preset</button>
           <button type="button" data-upload="bootstrap-source">Add world draft source</button>
           <button type="button" data-download="export">Download workspace</button>
+          <button type="button" data-download="export-user">Download user data</button>
+          <button type="button" data-upload="import-user">Restore user data</button>
           <a href="./README.md">Muon guide</a>
         </div>
       </details>
@@ -90,13 +92,21 @@
       <label for="provider">Inference</label>
       <select id="provider">
         <option value="none">Off</option>
+        <option value="gemma-e2b">Gemma 4 E2B · recommended for Roleplay</option>
         <option value="webllm">WebLLM · on this device</option>
         <option value="api">OpenAI-compatible API</option>
         <option value="wasm">Custom WASM file</option>
       </select>
-      <fieldset data-provider="webllm api">
+      <fieldset data-provider="gemma-e2b">
+        <p>Downloads about 3 GB on first setup. Requires WebGPU with shader-f16.</p>
+        <label for="e2b-source">Hosted HauhauCS E2B directory (optional)</label>
+        <input id="e2b-source" type="url" placeholder="Use the catalog download by default">
+      </fieldset>
+      <fieldset data-provider="webllm api gemma-e2b">
+        <div id="model-id-fields">
         <label for="model-id">Model ID</label>
         <input id="model-id" autocomplete="off">
+        </div>
         <label for="max-tokens">Maximum output tokens</label>
         <input id="max-tokens" type="number" min="16" max="32768" value="2048">
       </fieldset>
@@ -127,7 +137,10 @@
         <p id="wasm-name"></p>
       </fieldset>
       <p id="model-feedback" role="status"></p>
-      <div class="panel-actions"><button id="apply-model" type="submit" class="primary">Save model settings</button></div>
+      <div class="panel-actions">
+        <button id="apply-model" type="submit" class="primary">Save model settings</button>
+        <button id="cancel-model" type="button" hidden>Cancel loading</button>
+      </div>
     </form>
   </dialog>
   <input id="upload" type="file" hidden>

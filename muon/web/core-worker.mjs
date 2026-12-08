@@ -4,6 +4,7 @@ import {rayTracer} from "./rays.mjs";
 import {research} from "./research.mjs";
 import {openStorage} from "./storage.mjs";
 import {requestedRoleplayTool, rollDice} from "./gemma-tools.mjs";
+import {backupModel, parseUserData} from "./user-data.mjs";
 
 const routes = ["state", "history", "action", "import", "lore", "preset", "export", "trace", "candidate"];
 const encoder = new TextEncoder();
@@ -14,6 +15,8 @@ let model;
 let inference;
 let queue = Promise.resolve();
 let refreshTimer;
+let modelSetup;
+let restoring = false;
 
 function serial(run) {
     const result = queue.then(run);
@@ -151,7 +154,8 @@ function scheduleTick() {
 
 async function boot(demo) {
     storage = await openStorage();
-    inference = createInference(storage, progress => self.postMessage({progress}));
+    inference = createInference(storage, progress => self.postMessage({progress}),
+        setupProgress => self.postMessage({setupProgress}));
     model = JSON.parse(await storage.settings() ?? '{"type":"none"}');
     await inference.configure(model);
     core = await loadCore({
@@ -204,20 +208,63 @@ async function route(name, payload) {
     }
 }
 
-self.onmessage = ({data: {id, name, payload}}) => {
-    // Model changes are separate from the WASM queue. An outstanding research
-    // job can still enter the core when it needs the HTML reader.
-    const result = name === "configure" ? (async () => {
-        const {key, ...saved} = payload.options;
-        await inference.configure({...saved, key}, payload.file);
-        await storage.saveSettings(saved);
+async function configure({options, file, preload}) {
+    if (!core || modelSetup || restoring) throw new Error("Finish the current setup or restore first.");
+    const controller = modelSetup = new AbortController();
+    const {key, ...saved} = options;
+    try {
+        await inference.configure({...saved, key}, file, {
+            preload, signal: controller.signal, persist: () => storage.saveSettings(saved)
+        });
         model = saved;
         return model;
-    })() : serial(() => {
+    } finally { modelSetup = undefined; }
+}
+
+async function restoreUser(file) {
+    if (!core || modelSetup || restoring) throw new Error("Finish the current setup or restore first.");
+    if (!(file instanceof Blob) || file.size > 32 * 1024 * 1024) throw new Error("User data backups are limited to 32 MiB.");
+    restoring = true;
+    try {
+        const saved = parseUserData(await file.text());
+        const wasm = saved.model.type === "wasm";
+        const next = wasm ? {type: "none"} : saved.model;
+        await inference.configure(next, null, {persist: () => serial(async () => {
+            await storage.saveSettings(next);
+            try {
+                await route("action", {action: "restore-user-workspace", workspace: saved.workspace});
+            } catch (error) {
+                await storage.saveSettings(model);
+                throw error;
+            }
+        })});
+        model = next;
+        let notice = wasm ? "User data restored. Reattach the custom WASM model in Model settings." : "";
+        try { await storage.clearPages(); }
+        catch { notice += (notice ? " " : "User data restored. ") + "Old draft pagefiles could not be removed."; }
+        return {model, notice};
+    } finally { restoring = false; }
+}
+
+function request(name, payload) {
+    // Setup and restore can wait for inference without holding the WASM queue.
+    if (name === "cancel-model") {
+        modelSetup?.abort(new Error("Model loading cancelled."));
+        return Promise.resolve();
+    }
+    if (name === "configure") return configure(payload);
+    if (name === "import-user") return restoreUser(payload);
+    return serial(async () => {
         if (name === "boot") return boot(payload.demo);
         if (!core) throw new Error("Muon has not started.");
         if (name === "page") return storage.page(payload.key, payload.value);
+        if (name === "export-user") return JSON.stringify({format: "muon-user-data", version: 1,
+            workspace: JSON.parse(await route("export")), model: backupModel(model)});
         return route(name, payload);
     });
+}
+
+self.onmessage = ({data: {id, name, payload}}) => {
+    const result = request(name, payload);
     result.then(value => self.postMessage({id, value}), error => self.postMessage({id, error: error.message}));
 };

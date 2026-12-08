@@ -109,6 +109,7 @@ dialog h2 { font: 1.6rem Georgia, serif; }
 #connection p, #elevation p, #passwords p { color: var(--muted); margin-block: .15rem; }
 #model-form { display: grid; gap: .45rem; }
 #model-form fieldset { display: grid; gap: .45rem; border: 0; margin: .35rem 0; padding: 0; min-inline-size: 0; }
+#model-id-fields { display: grid; gap: .45rem; }
 #model-form label:has(input[type="checkbox"]) { display: flex; align-items: center; gap: .45rem; }
 #model-form select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding: .45rem; }
 #model-form p { margin: 0; overflow-wrap: anywhere; color: var(--muted); }

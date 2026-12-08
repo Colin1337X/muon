@@ -1,7 +1,8 @@
-import {gemmaRoleplay} from "./gemma-tools.mjs";
+import {gemmaRoleplay, visibleGemmaText} from "./gemma-tools.mjs";
 
 const WEBLLM = new URL("./vendor/webllm/index.mjs", import.meta.url).href;
 export const DEFAULT_MODEL = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
+export const GEMMA_E2B = "gemma-4-E2B-it-q4f16_1-MLC";
 const MIB = 1024 ** 2;
 
 export function checkedURL(value) {
@@ -43,6 +44,27 @@ export function customModelRecord(options) {
         record.buffer_size_required_bytes = bufferMiB * MIB;
     }
     return record;
+}
+
+export function gemmaPreset(source, maxTokens = 2048) {
+    const options = {type: "webllm", preset: "gemma-e2b", model: GEMMA_E2B, maxTokens, gemmaTools: true};
+    if (!source) return options;
+    const directory = checkedURL(source);
+    if (!directory.pathname.endsWith("/")) directory.pathname += "/";
+    return {...options, weights: directory.href, manifest: "mlc-model-manifest.json",
+        library: new URL("gemma4-e2b-q4f16_1-webgpu.wasm", directory).href,
+        gpuFeatures: ["shader-f16"], bufferMiB: 384};
+}
+
+async function validateGPU(record, signal) {
+    const adapter = await navigator.gpu?.requestAdapter({powerPreference: "high-performance"});
+    signal?.throwIfAborted();
+    if (!adapter) throw new Error("Chrome could not find a WebGPU adapter. Enable graphics acceleration or select another inference provider.");
+    const missing = (record.required_features ?? []).filter(feature => !adapter.features.has(feature));
+    if (missing.length) throw new Error("This GPU lacks the WebGPU feature " + missing.join(", ") + " required by this preset.");
+    const bytes = record.buffer_size_required_bytes ?? 0;
+    if (Math.min(adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize) < bytes)
+        throw new Error("This preset requires a WebGPU storage buffer of at least " + Math.ceil(bytes / MIB) + " MiB.");
 }
 
 function modelLoadError(error, custom) {
@@ -119,11 +141,12 @@ async function apiComplete(config, request, signal, onDelta) {
     return metrics;
 }
 
-export function createInference(storage, progress) {
+export function createInference(storage, progress, setupProgress = progress) {
     let config = {type: "none"};
     let localQueue = Promise.resolve();
     let webllm;
     let engine;
+    let engineOptions;
     let wasmWorker;
 
     function serial(run) {
@@ -132,27 +155,50 @@ export function createInference(storage, progress) {
         return result;
     }
 
-    async function getEngine(options) {
+    async function unloadEngine() {
+        const previous = engine;
+        engine = engineOptions = null;
+        if (previous) await previous.unload();
+    }
+
+    async function getEngine(options, signal, setup = false) {
+        signal?.throwIfAborted();
         if (!navigator.gpu) throw new Error("WebLLM requires a browser with WebGPU.");
         const library = await (webllm ??= import(WEBLLM).catch(error => {
             webllm = undefined;
             throw error;
         }));
-        if (engine) return engine;
+        if (engine && engineOptions === options) return engine;
         const custom = customModelRecord(options);
         const models = custom ? [custom] : library.prebuiltAppConfig.model_list;
-        if (!models.some(model => model.model_id === options.model)) throw new Error("Unknown WebLLM model ID.");
+        const record = models.find(model => model.model_id === options.model);
+        if (!record) throw new Error("Unknown WebLLM model ID.");
+        if (setup) {
+            setupProgress("Checking WebGPU support…");
+            await validateGPU(record, signal);
+        }
+        await unloadEngine();
+        signal?.throwIfAborted();
         const local = new library.MLCEngine({
             appConfig: {model_list: models, cacheBackend: "opfs", opfsAccessMode: "auto"},
-            initProgressCallback: update => progress(update.text)
+            initProgressCallback: update => (setup ? setupProgress : progress)(update.text)
         });
+        let stopping;
+        const abort = () => { stopping = local.unload().catch(() => {}); };
+        signal?.addEventListener("abort", abort, {once: true});
         try {
             await local.reload(options.model);
+            signal?.throwIfAborted();
         } catch (error) {
+            await stopping;
             await local.unload().catch(() => {});
+            signal?.throwIfAborted();
             throw modelLoadError(error, custom);
+        } finally {
+            signal?.removeEventListener("abort", abort);
         }
         engine = local;
+        engineOptions = options;
         return engine;
     }
 
@@ -191,11 +237,14 @@ export function createInference(storage, progress) {
     }
 
     return {
-        async configure(next, file) {
+        async configure(next, file, {preload = false, signal, persist} = {}) {
             return serial(async () => {
+                signal?.throwIfAborted();
                 if (next.type === "api") completionURL(next.endpoint);
                 if (next.type === "webllm") customModelRecord(next);
-                if (engine) { await engine.unload(); engine = null; }
+                if (preload) {
+                    await getEngine(next, signal, true);
+                } else await unloadEngine();
                 if (wasmWorker) { wasmWorker.terminate(); wasmWorker = null; }
                 if (file && next.type === "wasm") {
                     await wasmLoad(file, AbortSignal.timeout(30000));
@@ -203,7 +252,14 @@ export function createInference(storage, progress) {
                 }
                 if (next.type === "wasm" && !file && !await storage.model())
                     throw new Error("Choose a custom WASM model file.");
-                config = next;
+                try {
+                    signal?.throwIfAborted();
+                    await persist?.();
+                    config = next;
+                } catch (error) {
+                    if (preload) await unloadEngine().catch(() => {});
+                    throw error;
+                }
             });
         },
         async complete(job, signal, onDelta, {dispatch, trace, cue} = {}) {
@@ -223,7 +279,7 @@ export function createInference(storage, progress) {
                     return wasmMessage({request: {...request, model: options.model, role: job.role, schema}}, signal, onDelta);
                 }
                 if (options.type !== "webllm") throw new Error("Choose a model in Model settings first.");
-                const local = await getEngine(options);
+                const local = await getEngine(options, signal);
                 signal.throwIfAborted();
                 const abort = () => local.interruptGenerate();
                 signal.addEventListener("abort", abort, {once: true});
@@ -231,13 +287,20 @@ export function createInference(storage, progress) {
                     if (options.gemmaTools && dispatch && !schema)
                         return await gemmaRoleplay(local, request, signal, onDelta, dispatch, trace, cue);
                     if (schema) request.response_format = {type: "json_object", schema: JSON.stringify(schema)};
+                    const draft = /^(?:narrator-bootstrap|world-compiler)(?:\/|$)/.test(job.role);
+                    if (draft) request.temperature = 0.2;
                     const stream = await local.chat.completions.create({...request, stream: true,
                         stream_options: {include_usage: true}});
                     const metrics = {clean: false};
+                    let body = "";
                     for await (const packet of stream) {
                         signal.throwIfAborted();
-                        responseFields(packet, onDelta, metrics);
+                        responseFields(packet, draft ? text => {
+                            body += text;
+                            if (body.length > 2 * 1024 * 1024) throw new Error("The world draft exceeded 2 MiB.");
+                        } : onDelta, metrics);
                     }
+                    if (draft) onDelta(visibleGemmaText(body));
                     return metrics;
                 } finally {
                     signal.removeEventListener("abort", abort);

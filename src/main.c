@@ -3698,6 +3698,22 @@ static Json *browser_state(const App *a)
 static int browser_action(App *a, const Json *input, Text *error)
 {
     const char *action = js(input, "action");
+#ifdef MUON_BROWSER
+    if (!strcmp(action, "restore-user-workspace")) {
+        if (session_busy(a) || a->phase.task_run) {
+            append(error, "Finish generation and close any candidate review before restoring user data.");
+            return 409;
+        }
+        Json *source = at(input, "workspace");
+        if (!cJSON_IsArray(at(source, "records")) || !workspace_replace(&a->ws, cJSON_Duplicate(source, true))) {
+            append(error, "The saved workspace could not be validated or written.");
+            return 400;
+        }
+        rebind_workspace(a);
+        status(a, "User data restored.");
+        return 200;
+    }
+#endif
     if (!strcmp(action, "submit") && cJSON_IsString(at(input, "text"))) {
         const char *text = js(input, "text");
         if (strlen(text) > EDIT_LIMIT) { append(error, "Input exceeds the 2 MiB limit."); return 413; }

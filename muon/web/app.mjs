@@ -1,5 +1,5 @@
 import {call, captureWorkerEvents} from "./client.mjs";
-import {DEFAULT_MODEL} from "./inference.mjs";
+import {DEFAULT_MODEL, gemmaPreset} from "./inference.mjs";
 
 const byId = id => document.getElementById(id);
 const workspace = byId("workspace");
@@ -13,6 +13,7 @@ let feedback = "", progress = "", state, commands = [], revision = 0, mutating =
 let editorId = null, libraryKey = "", messageKey = "", panelKey = "", toolMode;
 let earlier = null, uploadKind, mutation = Promise.resolve(), streamText = "";
 let model = {type: "none"};
+let modelLoading = false;
 const checkingPages = new Set();
 let paging = false;
 let pageAgain = false;
@@ -459,7 +460,8 @@ byId("latest").onclick = () => {
     content.scrollTop = content.scrollHeight;
 };
 document.querySelectorAll("[data-download]").forEach(node => {
-    node.onclick = () => download(node.dataset.download, "muon-workspace.json");
+    node.onclick = () => download(node.dataset.download,
+        node.dataset.download === "export-user" ? "muon-user-data.json" : "muon-workspace.json");
 });
 const upload = byId("upload");
 document.querySelectorAll("[data-upload]").forEach(node => {
@@ -474,6 +476,25 @@ document.querySelectorAll("[data-upload]").forEach(node => {
 upload.onchange = async () => {
     const file = upload.files[0];
     if (!file) return;
+    if (uploadKind === "import-user") {
+        if (!window.confirm("Restore this backup and replace the current workspace, unsaved drafts, and model settings?")) return;
+        ++revision;
+        mutating = true;
+        try {
+            const restored = await call("import-user", file);
+            model = restored.model;
+            drafts.clear();
+            checkingPages.clear();
+            editorId = null;
+            earlier = null;
+            byId("api-key").value = "";
+            feedback = restored.notice || "User data restored.";
+            drawer("library", false);
+        } catch (error) { alertText(error); }
+        finally { mutating = false; }
+        await refresh();
+        return;
+    }
     if (uploadKind !== "bootstrap-source") {
         if (await mutate(uploadKind, file)) drawer("library", false);
         return;
@@ -492,12 +513,16 @@ function providerFields() {
         section.hidden = section.disabled = !section.dataset.provider.split(" ").includes(provider);
     }
     byId("model-id").required = provider === "api" || provider === "webllm";
+    byId("model-id-fields").hidden = provider === "gemma-e2b";
+    byId("model-id").disabled = provider === "gemma-e2b";
     byId("endpoint").required = provider === "api";
     byId("model-id").placeholder = provider === "webllm" ? DEFAULT_MODEL : "Model name from your API";
+    byId("apply-model").textContent = provider === "gemma-e2b" ? "Validate and load model" : "Save model settings";
 }
 
 function openModel() {
-    byId("provider").value = model.type;
+    byId("provider").value = model.preset === "gemma-e2b" ? model.preset : model.type;
+    byId("e2b-source").value = model.preset === "gemma-e2b" ? model.weights ?? "" : "";
     byId("model-id").value = model.model ?? "";
     byId("endpoint").value = model.endpoint ?? "";
     byId("weights").value = model.weights ?? "";
@@ -517,15 +542,32 @@ function openModel() {
 }
 
 byId("models").onclick = openModel;
-byId("model-close").onclick = () => modelDialog.close();
+function cancelModelLoad() { call("cancel-model").catch(alertText); }
+byId("model-close").onclick = () => { if (!modelLoading) modelDialog.close(); };
+byId("cancel-model").onclick = cancelModelLoad;
+modelDialog.addEventListener("cancel", event => {
+    if (!modelLoading) return;
+    event.preventDefault();
+    cancelModelLoad();
+});
 byId("provider").onchange = () => {
     if (byId("provider").value === "webllm" && !byId("model-id").value) byId("model-id").value = DEFAULT_MODEL;
     providerFields();
 };
 byId("model-form").onsubmit = async event => {
     event.preventDefault();
+    if (modelLoading) return;
     const type = byId("provider").value;
-    const options = {type};
+    const preload = type === "gemma-e2b";
+    let options = {type};
+    if (preload) {
+        try {
+            options = gemmaPreset(byId("e2b-source").value.trim(), byId("max-tokens").valueAsNumber || 2048);
+        } catch (error) {
+            byId("model-feedback").textContent = error.message;
+            return;
+        }
+    }
     const file = type === "wasm" ? byId("wasm-model").files[0] : undefined;
     if (type === "api" || type === "webllm") {
         options.model = byId("model-id").value.trim();
@@ -544,23 +586,32 @@ byId("model-form").onsubmit = async event => {
     });
     if (type === "wasm") options.filename = file?.name || model.filename;
     byId("apply-model").disabled = true;
-    byId("model-feedback").textContent = "Saving model settings…";
+    modelLoading = true;
+    byId("model-close").disabled = byId("provider").disabled = true;
+    byId("cancel-model").hidden = !preload;
+    byId("model-feedback").textContent = preload ? "Checking the model…": "Saving model settings…";
     try {
-        model = await call("configure", {options, file});
+        model = await call("configure", {options, file, preload});
         if (type !== "api") byId("api-key").value = "";
-        feedback = "Model settings saved.";
+        feedback = preload ? "Gemma 4 E2B is loaded and ready." : "Model settings saved.";
         modelDialog.close();
         await refresh();
     } catch (error) {
         byId("model-feedback").textContent = error.message;
     } finally {
-        byId("apply-model").disabled = false;
+        modelLoading = false;
+        byId("model-close").disabled = byId("provider").disabled = byId("apply-model").disabled = false;
+        byId("cancel-model").hidden = true;
     }
 };
 
 let refreshQueued = false;
 captureWorkerEvents(event => {
     if (event.fatal) return alertText(new Error(event.fatal));
+    if (event.setupProgress !== undefined) {
+        if (modelLoading) byId("model-feedback").textContent = event.setupProgress;
+        return;
+    }
     if (event.progress !== undefined) progress = event.progress;
     if (!refreshQueued) {
         refreshQueued = true;

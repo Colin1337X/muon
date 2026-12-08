@@ -14,12 +14,15 @@ The same files can be served on an HTTPS static host. Use the same browser profi
 
 Saved edits, branches, revisions, and the world state live in OPFS. The core streams saves into alternating OPFS slots and commits the new slot after the write completes. **Files → Download workspace** makes a portable JSON backup without model credentials.
 
+Use **Download user data** for a backup of the saved workspace, including personas and preferences, and the active model settings. **Restore user data** replaces the current workspace and settings after confirmation. API keys, model files, cached weights, and unsaved drafts stay outside the backup. Reattach a standalone WASM model after restoring its backup.
+
 When inactive manuscript drafts would push Muon's draft cache over its device-based RAM budget, Muon writes them to OPFS pagefiles and reads them back when you reopen the scene. One active draft and an 80-message transcript page stay available for editing and reading. Browser JavaScript, the live WASM workspace heap, and WebGPU model memory are subject to the device's own limits. OPFS does not act as system swap for those heaps. WebLLM caches its downloaded model artifacts in OPFS.
 
 ## Inference
 
 | Mode | Setup |
 | --- | --- |
+| Gemma 4 E2B | In **Model**, choose **Gemma 4 E2B** and select **Validate and load model**. Muon checks WebGPU and loads the catalog model before saving. The first setup downloads about 3 GB and can be cancelled. |
 | WebLLM | Enter a catalog model ID or configure a custom MLC package. Muon includes a pinned, artifact-capable WebLLM runtime and loads it on demand. Weights download on first use. |
 | API | Use an OpenAI-compatible chat-completions URL or a base ending in `/v1`. Enter the model ID and, if required, a bearer key. Enable streaming for SSE or disable it for a JSON completion. The endpoint must allow the app's browser origin via CORS. |
 | Custom WASM | Upload a self-contained `.wasm` model implementing the ABI below. Muon keeps the module in OPFS and runs it in a dedicated worker. |
@@ -32,6 +35,8 @@ Enter the model directory URL and the matching WASM library URL. For artifact pa
 
 For the HauhauCS Gemma 4 E2B and E4B `q4f16_1` packages, enter `mlc-model-manifest.json`, `shader-f16`, and `384` MiB in the corresponding Model fields.
 
+The E2B preset also accepts a hosted copy of the HauhauCS package. In that case, supply just its model directory URL and keep the matching WASM file in that directory.
+
 | Model directory | Matching WASM library |
 | --- | --- |
 | `gemma4-e2b-q4f16_1-MLC` | `gemma4-e2b-q4f16_1-webgpu.wasm` |
@@ -41,9 +46,11 @@ See the [bundled runtime notice](vendor/webllm/NOTICE.md) for the runtime pin an
 
 ### Gemma 4 roleplay tools
 
-1. Enable **Gemma 4 roleplay tools** in **Model** and create a Roleplay story.
+1. Load the **Gemma 4 E2B** preset or enable **Gemma 4 roleplay tools** on a compatible custom model. Create a Roleplay story.
 2. Choose **Build world**, enter a premise, and choose **Generate a draft**. Review the result, then choose **Accept this draft**. For exact room and party sizes, set the counts under **More world-building options** before generating.
 3. Ask where you are or write a turn such as “I roll two six-sided dice to see how the repair goes.” Muon validates the model’s tool arguments before dispatch. The turn shows the actual roll or lookup, and **Prompt trace** shows the full result.
+
+Automatic bootstrap retries an invalid draft up to twice with validation feedback and a smaller scope. If all attempts fail, shorten the premise and generate again. Muon keeps the last valid draft available for review.
 
 If `/stats on` is active, the story uses Neutrino’s existing simulation tool protocol. The Muon composer accepts text.
 
