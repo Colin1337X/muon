@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef MUON_BROWSER
+#include <emscripten.h>
+#endif
 
 const char *const operation_names[OP_COUNT] = {
     "Continue", "Rewrite", "Expand", "Describe", "Draft", "Brainstorm",
@@ -3540,14 +3543,17 @@ static void restore_terminal(void)
     terminal_close();
 }
 
-static Json *browser_messages(const App *a, int limit)
+static Json *browser_path(const App *a, int head, int limit)
 {
     Json *result = cJSON_CreateArray();
     if (!a->roleplay) return result;
-    Json *path = story_path_tail(a->story, number(a->story, "head"), limit), *node;
+    Json *path = story_path_tail(a->story, head, limit), *node;
     cJSON_ArrayForEach(node, path) {
         Json *entry = cJSON_CreateObject();
         integer(entry, "id", number(node, "id"));
+#ifdef MUON_BROWSER
+        integer(entry, "parent", number(node, "parent"));
+#endif
         set(entry, "role", js(node, "role"));
         set(entry, "speaker", js(node, "speaker"));
         put(entry, "text", cJSON_CreateStringReference(js(node,"content")));
@@ -3555,6 +3561,11 @@ static Json *browser_messages(const App *a, int limit)
     }
     cJSON_Delete(path);
     return result;
+}
+
+static Json *browser_messages(const App *a, int limit)
+{
+    return browser_path(a, number(a->story, "head"), limit);
 }
 
 static Json *browser_library(const App *a)
@@ -3662,6 +3673,15 @@ static int browser_action(App *a, const Json *input, Text *error)
     if (!strcmp(action, "submit") && cJSON_IsString(at(input, "text"))) {
         const char *text = js(input, "text");
         if (strlen(text) > EDIT_LIMIT) { append(error, "Input exceeds the 2 MiB limit."); return 413; }
+#ifdef MUON_BROWSER
+        char name[32];
+        const char *start = trim_left(text);
+        if (*start == '/' && sscanf(start + 1, "%31s", name) == 1) {
+            const char *local[] = {"login", "admin", "sync", "server", "quit", "model"};
+            for (size_t i = 0; i < sizeof local / sizeof *local; ++i)
+                if (!strcmp(name, local[i])) { status(a, "Use Muon's browser controls."); return 200; }
+        }
+#endif
         prompt_set(a, text);
         submit(a);
     } else if (!strcmp(action,"bootstrap-source") &&
@@ -3765,7 +3785,12 @@ static int browser_workspace_response(App *a, BrowserRoute route, const Text *in
         attach_story_data(a, route == BROWSER_LORE ? "lore" : "preset", str(input));
         save(a);
     }
-    Json *value = route == BROWSER_EXPORT ? workspace_snapshot(&a->ws) : route == BROWSER_HISTORY ? browser_messages(a, INT_MAX) :
+    Json *value = route == BROWSER_EXPORT ? workspace_snapshot(&a->ws) : route == BROWSER_HISTORY ?
+#ifdef MUON_BROWSER
+        browser_path(a, number(story_pick(a->story, atoi(str(input))), "parent"), 80) :
+#else
+        browser_messages(a, INT_MAX) :
+#endif
         browser_state(a);
     if (route == BROWSER_STATE) {
         Json *list = cJSON_CreateArray();
@@ -4037,6 +4062,59 @@ int app_browser_response(App *a, BrowserRoute route, const Text *input, const ch
     return result;
 }
 
+#ifdef MUON_BROWSER
+static App muon;
+static Text muon_output;
+static int muon_status;
+
+EMSCRIPTEN_KEEPALIVE int muon_init(const char *data, int demo)
+{
+    muon.browser = true;
+    if (!workspace_open(&muon.ws, nullptr, false)) return 0;
+    if (data && *data) {
+        Json *root = cJSON_ParseWithOpts(data, nullptr, true);
+        if (!root || !workspace_replace(&muon.ws, root)) return 0;
+    } else if (demo) {
+        workspace_demo(&muon.ws);
+    }
+    muon.ws.path = "/muon-workspace.json";
+    initial_selection(&muon);
+    if ((!data || !*data) && demo) {
+        muon.ws.dirty = true;
+        save(&muon);
+    }
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int muon_tick(void)
+{
+    bool changed = update_generation(&muon);
+    if (phase_tick(&muon)) { save(&muon); changed = true; }
+    if (tick_research(&muon)) changed = true;
+    if (tick_neofetch(&muon)) changed = true;
+    if (memory_tick(&muon)) { save(&muon); changed = true; }
+    return changed;
+}
+
+EMSCRIPTEN_KEEPALIVE const char *muon_route(int route, const char *data, size_t length)
+{
+    release(&muon_output);
+    Text input = {.data = (char *)data, .len = length};
+    muon_status = route >= BROWSER_STATE && route <= BROWSER_CANDIDATE ?
+        browser_workspace_response(&muon, (BrowserRoute)route, &input, &muon_output) : 404;
+    return str(&muon_output);
+}
+
+EMSCRIPTEN_KEEPALIVE int muon_route_status(void) { return muon_status; }
+EMSCRIPTEN_KEEPALIVE void muon_release_output(void) { release(&muon_output); }
+
+EMSCRIPTEN_KEEPALIVE const char *muon_web_text(const char *html)
+{
+    release(&muon_output);
+    web_readable_html(html, &muon_output, 1800);
+    return str(&muon_output);
+}
+#else
 static int run(int argc, char **argv)
 {
     App a = {0};
@@ -4296,4 +4374,5 @@ int wmain(int argc, wchar_t **argv)
 }
 #else
 int main(int argc, char **argv) { return run(argc, argv); }
+#endif
 #endif

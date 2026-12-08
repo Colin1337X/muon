@@ -1,4 +1,10 @@
-# Neutrino
+# Muon
+
+Muon is a browser fork of Neutrino for writing fiction and playing it out. It runs the workspace, roleplay engine, world compiler, and physics in WebAssembly behind a plain HTML, CSS, and JavaScript interface.
+
+See the [Muon guide](muon/README.md) for downloads and local launch, OPFS storage, inference providers, custom WASM models, and WebGPU. The Neutrino documentation below covers the inherited native source and command reference.
+
+## Neutrino upstream
 
 A native C workspace for writing fiction and playing it out in a terminal or browser. Manuscript and Roleplay share one library, one Story Bible, and one inference server. Each roleplay story also has its own branch-aware Compendium. The terminal interface takes cues from Claude Code and Codex CLI's keyboard-first workflows and uses its own layout, palette, and typography.
 

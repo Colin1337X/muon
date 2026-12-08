@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=${1:-dist/muon}
+mkdir -p "$out"
+emcc -std=c23 -Oz -flto -D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE=700 -D_GNU_SOURCE \
+  -DMUON_BROWSER -DNEUTRINO_VERSION='"0.22.4-muon"' -Isrc -Ithird_party/cjson \
+  --no-entry -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=worker -sALLOW_MEMORY_GROWTH \
+  -sSTACK_SIZE=4194304 -sASYNCIFY_STACK_SIZE=65536 \
+  -sDYNAMIC_EXECUTION=0 -sASYNCIFY -sEXPORTED_FUNCTIONS=_malloc,_free \
+  -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8 \
+  src/{main,workspace,terminal,memory,facts,world,world_compile,world_catalog,world_sources,world_plan,ui,web,simulation,scenario,parameter,physics,rigid,rigid_spin,spill,runoff,physics_flow,physics_models,mass_transfer,measurements,prose,prompt,session,party}.c \
+  third_party/cjson/cJSON.c muon/{inference,platform}.c -o "$out/core.mjs"
+cp muon/web/* "$out/"
+cp muon/README.md "$out/README.md"
+cp muon/{serve.py,Start-Muon.cmd} "$out/"
+cp LICENSE "$out/LICENSE"
+cp third_party/cjson/LICENSE "$out/LICENSE-cJSON"
