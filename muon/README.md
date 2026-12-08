@@ -39,10 +39,13 @@ For the HauhauCS Gemma 4 E2B and E4B `q4f16_1` packages, enter `mlc-model-manife
 
 See the [bundled runtime notice](vendor/webllm/NOTICE.md) for the runtime pin and attribution.
 
-### Gemma 4 media and tools
+### Gemma 4 roleplay tools
 
-- Use **Attach image** for a PNG, JPEG, or WebP, and **Attach audio** for a clip up to 30 seconds in a format your browser can decode. Attach one of each to a Roleplay message or a Manuscript writing direction. The package manifest must declare the relevant inputs. Muon keeps the latest submitted attachments in the open tab for retries. Saved stories and exports keep the text conversation.
-- Enable **Gemma 4 roleplay tools** in **Model**. The narrator can inspect saved fictional world state and roll dice. Muon validates the complete batch of calls against the declared schemas before running anything, and records the tool results in `/trace`. Tool-enabled replies appear after the tool round trips. If `/stats on` is active, the story uses Neutrino’s existing simulation tool protocol.
+1. Enable **Gemma 4 roleplay tools** in **Model** and create a Roleplay story.
+2. Choose **Build world**, enter a premise, and choose **Generate a draft**. Review the result, then choose **Accept this draft**. For exact room and party sizes, set the counts under **More world-building options** before generating.
+3. Ask where you are or write a turn such as “I roll two six-sided dice to see how the repair goes.” Muon validates the model’s tool arguments before dispatch. The turn shows the actual roll or lookup, and **Prompt trace** shows the full result.
+
+If `/stats on` is active, the story uses Neutrino’s existing simulation tool protocol. The Muon composer accepts text.
 
 ### Custom WASM ABI
 

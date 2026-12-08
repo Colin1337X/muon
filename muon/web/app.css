@@ -78,14 +78,16 @@ kbd { color: var(--muted); margin-left: .4rem; }
 .message p { white-space: pre-wrap; overflow-wrap: anywhere; font: 1.08rem/1.68 Georgia, serif; }
 .message a { color: var(--mint); text-underline-offset: .15em; }
 .message[data-role="user"] p { font: inherit; color: #d0d7d1; }
+.message p.tool-receipt { margin-top: .55rem; font: .82rem/1.45 ui-monospace, monospace; color: var(--mint); }
+#panel-actions details { flex-basis: 100%; }
+#panel-actions summary { cursor: pointer; color: var(--muted); }
+#panel-actions details .panel-actions { margin-top: .45rem; }
 .empty { color: var(--muted); padding-top: 2rem; }
 .manuscript textarea { resize: vertical; min-height: max(16rem, 46dvh); font: 1.1rem/1.68 Georgia, serif; }
 .editor-tools { margin-top: .55rem; }
 .composer { padding: .8rem clamp(1.1rem, 4vw, 4rem) .65rem; border-top: 1px solid var(--border); background: var(--background); }
 .composer-line { display: flex; align-items: stretch; gap: .55rem; margin-top: .28rem; }
 .composer textarea { resize: vertical; min-height: 3.4rem; max-height: 30dvh; }
-#media-controls { margin-top: .45rem; }
-#media-selection { font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
 .primary { color: #14231c; background: var(--mint); border-color: var(--mint); font-weight: 650; white-space: nowrap; }
 .primary:hover { background: #ddf9e7; }
 .composer-footer { min-height: 1.8rem; display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-top: .3rem; color: var(--muted); font-size: .8rem; }

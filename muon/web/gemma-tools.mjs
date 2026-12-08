@@ -30,6 +30,27 @@ const definitions = [
 ];
 const tools = definitions.map(definition => ({type: "function", function: definition}));
 const schemas = new Map(definitions.map(({name, parameters}) => [name, parameters]));
+const diceWords = new Map("one two three four five six seven eight nine ten".split(" ").map((word, index) => [word, index + 1]));
+diceWords.set("a", 1);
+diceWords.set("twenty", 20);
+diceWords.set("hundred", 100);
+
+export function requestedRoleplayTool(cue) {
+    const text = (cue ?? "").trim().toLowerCase();
+    const roll = text.match(/^(?:(?:i|please|can you|could you|let's|i'll)\s+)?roll\s+(.+)/);
+    if (roll) {
+        const notation = roll[1].match(/^(?:(\d+)\s*|a\s+)?d(\d+)\b/);
+        const words = roll[1].match(/^(\d+|[a-z]+)\s+(\d+|[a-z]+)[ -]sided\s+dic?e\b/);
+        if (notation || words) {
+            const count = notation ? Number(notation[1] ?? 1) : diceWords.get(words[1]) ?? Number(words[1]);
+            const sides = notation ? Number(notation[2]) : diceWords.get(words[2]) ?? Number(words[2]);
+            if (Number.isSafeInteger(count) && Number.isSafeInteger(sides)) return {name: "roll_dice", count, sides};
+        }
+    }
+    if (/^(?:where am i\b|which room am i\b|what exits\b|which exits\b|where can i go\b|(?:please\s+)?check (?:the )?world map\b)/.test(text))
+        return {name: "inspect_world"};
+    return null;
+}
 
 export function visibleGemmaText(text) {
     return text.replace(/<\|channel>thought\b[\s\S]*?(?:<channel\|>|$)/g, "").trim();
@@ -78,17 +99,26 @@ function collectCalls(calls, fragments) {
     }
 }
 
-export async function gemmaRoleplay(engine, request, signal, onDelta, dispatch, trace) {
+export async function gemmaRoleplay(engine, request, signal, onDelta, dispatch, trace, cue) {
     const messages = [...request.messages];
+    const requested = requestedRoleplayTool(cue);
+    if (requested?.name === "roll_dice" &&
+        (requested.count < 1 || requested.count > 10 || requested.sides < 2 || requested.sides > 100))
+        throw new Error("Choose 1–10 dice with 2–100 sides each.");
     messages[0] = {...messages[0], content: messages[0].content +
         "\n\nUse a declared function when the player asks to roll dice or inspect stored world state. " +
-        "After a tool result, continue in plain in-character prose using that result."};
+        "Use the actual dice results and established exits. Give only exit names when no directions are recorded. " +
+        "After a tool result, continue in plain in-character prose using that result." +
+        (requested?.name === "roll_dice" ? "\nThe player explicitly requested count=" + requested.count +
+            " and sides=" + requested.sides + ". Call roll_dice with those exact arguments." : "")};
     const metrics = {input: 0, output: 0, clean: false};
     const seen = new Set();
     for (let round = 0; round <= MAX_ROUNDS; round++) {
         signal.throwIfAborted();
+        const choose = round === 0 && requested ? {type: "function", function: {name: requested.name}} :
+            round === MAX_ROUNDS || requested ? "none" : "auto";
         const stream = await engine.chat.completions.create({...request, messages,
-            tools, tool_choice: round === MAX_ROUNDS ? "none" : "auto", stream: true,
+            tools, tool_choice: choose, stream: true,
             stream_options: {include_usage: true}});
         let finish, text = "", reasoning = "";
         const calls = [];
@@ -104,6 +134,7 @@ export async function gemmaRoleplay(engine, request, signal, onDelta, dispatch, 
             metrics.output += packet.usage?.completion_tokens ?? 0;
         }
         if (!calls.length && finish !== "tool_calls") {
+            if (requested && round === 0) throw new Error("Gemma did not complete the requested tool call.");
             if (/<\|tool_(?:call|response)>/.test(text)) throw new Error("Gemma returned an incomplete tool call.");
             onDelta(visibleGemmaText(text), reasoning);
             metrics.clean = finish === "stop";
@@ -111,10 +142,14 @@ export async function gemmaRoleplay(engine, request, signal, onDelta, dispatch, 
         }
         let batch;
         try {
-            if (finish !== "tool_calls" || round === MAX_ROUNDS || calls.includes(undefined))
+            if (finish !== "tool_calls" || choose === "none" || calls.includes(undefined))
                 throw new Error("Gemma returned an incomplete tool call or reached the turn’s tool limit.");
             batch = validateToolBatch(calls);
             if (batch.some(call => seen.has(call.id))) throw new Error("Gemma reused a tool call ID.");
+            if (requested && (batch.length !== 1 || batch[0].name !== requested.name ||
+                (requested.name === "roll_dice" && (batch[0].value.count !== requested.count ||
+                    batch[0].value.sides !== requested.sides))))
+                throw new Error("Gemma’s tool call did not match the player’s request.");
         } catch (error) {
             await trace("rejected: " + error.message);
             throw error;
@@ -125,7 +160,10 @@ export async function gemmaRoleplay(engine, request, signal, onDelta, dispatch, 
             seen.add(call.id);
             const value = await dispatch(call);
             const result = JSON.stringify(value);
-            await trace(call.name + " " + JSON.stringify(call.value) + " → " + result);
+            const receipt = call.name === "roll_dice" ?
+                `${call.value.count}d${call.value.sides} · ${value.rolls.join(" + ")} = ${value.total}` :
+                value.error ? "World lookup unavailable" : "Checked world state";
+            await trace(call.name + " " + JSON.stringify(call.value) + " → " + result, receipt);
             messages.push({role: "tool", tool_call_id: call.id, content: result});
         }
     }

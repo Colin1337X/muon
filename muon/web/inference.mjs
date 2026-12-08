@@ -1,4 +1,4 @@
-import {gemmaRoleplay, visibleGemmaText} from "./gemma-tools.mjs";
+import {gemmaRoleplay} from "./gemma-tools.mjs";
 
 const WEBLLM = new URL("./vendor/webllm/index.mjs", import.meta.url).href;
 export const DEFAULT_MODEL = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
@@ -206,12 +206,11 @@ export function createInference(storage, progress) {
                 config = next;
             });
         },
-        async complete(job, signal, onDelta, {hasMedia, dispatch, trace} = {}) {
+        async complete(job, signal, onDelta, {dispatch, trace, cue} = {}) {
             const options = config;
             const max_tokens = job.maxTokens || options.maxTokens || 2048;
             const request = {messages: job.messages, max_tokens};
             const schema = job.schema;
-            if (hasMedia && options.type !== "webllm") throw new Error("Media is available with compatible WebLLM models.");
             if (options.type === "api") {
                 if (schema && options.jsonMode) request.response_format = {type: "json_schema",
                     json_schema: {name: "muon_result", strict: true, schema}};
@@ -229,42 +228,16 @@ export function createInference(storage, progress) {
                 const abort = () => local.interruptGenerate();
                 signal.addEventListener("abort", abort, {once: true});
                 try {
-                    if (hasMedia) {
-                        await local.resetChat(true);
-                        signal.throwIfAborted();
-                        request.temperature = 0;
-                        request.messages = [...request.messages];
-                        const first = request.messages[0];
-                        if (first?.role === "system") {
-                            const user = request.messages.findLast(message => message.role === "user");
-                            const parts = Array.isArray(user?.content) ? user.content : [];
-                            const cue = parts.find(part => part.type === "text")?.text ?? "";
-                            const audioQuestion = parts.some(part => part.type === "input_audio") &&
-                                /\b(?:transcrib\w*|spoken|listen)\b/i.test(cue);
-                            request.messages[0] = {...first, content: audioQuestion ?
-                                "Listen to the supplied audio and answer directly in the format the user asks for. " +
-                                "Quote only the spoken words if asked for a transcription." :
-                                "Answer from the supplied media when the user asks about it. For a creative request, follow the workspace instructions.\n\n" +
-                                    first.content};
-                        }
-                    }
                     if (options.gemmaTools && dispatch && !schema)
-                        return await gemmaRoleplay(local, request, signal, onDelta, dispatch, trace);
+                        return await gemmaRoleplay(local, request, signal, onDelta, dispatch, trace, cue);
                     if (schema) request.response_format = {type: "json_object", schema: JSON.stringify(schema)};
                     const stream = await local.chat.completions.create({...request, stream: true,
                         stream_options: {include_usage: true}});
                     const metrics = {clean: false};
-                    let mediaText = "", mediaReasoning = "";
                     for await (const packet of stream) {
                         signal.throwIfAborted();
-                        responseFields(packet, hasMedia ? (text, reasoning) => {
-                            mediaText += text;
-                            mediaReasoning += reasoning;
-                            if (mediaText.length + mediaReasoning.length > 2 * 1024 * 1024)
-                                throw new Error("The model reply exceeds Muon’s output limit.");
-                        } : onDelta, metrics);
+                        responseFields(packet, onDelta, metrics);
                     }
-                    if (hasMedia) onDelta(visibleGemmaText(mediaText), mediaReasoning);
                     return metrics;
                 } finally {
                     signal.removeEventListener("abort", abort);

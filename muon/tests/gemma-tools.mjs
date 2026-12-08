@@ -1,12 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {gemmaRoleplay, validateToolBatch, visibleGemmaText} from "../web/gemma-tools.mjs";
-import {validMedia} from "../web/media.mjs";
+import {gemmaRoleplay, requestedRoleplayTool, validateToolBatch, visibleGemmaText} from "../web/gemma-tools.mjs";
 
 const makeCall = (id, name, args) => ({id, type: "function", function: {name, arguments: args}});
 const roll = makeCall("roll1", "roll_dice", '{"count":2,"sides":6}');
 
-test("Gemma thought segments are removed from visible media and tool responses", () => {
+test("Gemma thought segments are removed from visible tool responses", () => {
     assert.equal(visibleGemmaText("<|channel>thought\nHidden analysis<channel|>Blue."), "Blue.");
     assert.equal(visibleGemmaText("<|channel>thought\nunfinished hidden analysis"), "");
 });
@@ -58,12 +57,29 @@ test("invalid arguments in a batch prevent every call from reaching dispatch", a
     assert.equal(dispatched, 0);
 });
 
-test("worker accepts local images and bounded PCM instead of remote media references", () => {
-    const image = {type: "image_url", image_url: {url: "data:image/jpeg;base64,AAAA"}};
-    const audio = {type: "input_audio", input_audio: {format: "pcm_f32", sample_rate: 16000, data: new Float32Array(161)}};
-    assert.equal(validMedia([image, audio]), true);
-    assert.equal(validMedia([image, image]), false);
-    assert.equal(validMedia([{type: "image_url", image_url: {url: "https://example.org/photo.jpg"}}]), false);
-    audio.input_audio.data[0] = NaN;
-    assert.equal(validMedia([audio]), false);
+test("ordinary play can request a specific tool without naming its function", () => {
+    assert.deepEqual(requestedRoleplayTool("I roll two six-sided dice to see if I fix it."),
+        {name: "roll_dice", count: 2, sides: 6});
+    assert.deepEqual(requestedRoleplayTool("Roll a d20."), {name: "roll_dice", count: 1, sides: 20});
+    assert.deepEqual(requestedRoleplayTool("Where am I right now?"), {name: "inspect_world"});
+    assert.equal(requestedRoleplayTool('Rowan asks, "Where am I?"'), null);
+});
+
+test("a natural dice request forces one native call and rejects a changed die before running it", async () => {
+    const cue = "I roll two six-sided dice.";
+    const engine = mockEngine([{finish_reason: "tool_calls", delta: {tool_calls: [{...roll, index: 0}]}}],
+        [{finish_reason: "stop", delta: {content: "Seven."}}]);
+    const receipts = [];
+    await gemmaRoleplay(engine, request, signal, () => {}, async () => ({rolls: [3, 4], total: 7}),
+        async (_, receipt) => receipts.push(receipt), cue);
+    assert.deepEqual(engine.requests[0].tool_choice, {type: "function", function: {name: "roll_dice"}});
+    assert.equal(engine.requests[1].tool_choice, "none");
+    assert.deepEqual(receipts, ["2d6 · 3 + 4 = 7"]);
+
+    const changed = makeCall("roll1", "roll_dice", '{"count":2,"sides":8}');
+    const invalid = mockEngine([{finish_reason: "tool_calls", delta: {tool_calls: [{...changed, index: 0}]}}]);
+    let dispatched = 0;
+    await assert.rejects(gemmaRoleplay(invalid, request, signal, () => {}, async () => ++dispatched, async () => {}, cue),
+        /did not match/);
+    assert.equal(dispatched, 0);
 });
