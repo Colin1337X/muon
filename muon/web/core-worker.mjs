@@ -3,6 +3,8 @@ import {createInference} from "./inference.mjs";
 import {rayTracer} from "./rays.mjs";
 import {research} from "./research.mjs";
 import {openStorage} from "./storage.mjs";
+import {validMedia} from "./media.mjs";
+import {rollDice} from "./gemma-tools.mjs";
 
 const routes = ["state", "history", "action", "import", "lore", "preset", "export", "trace", "candidate"];
 const encoder = new TextEncoder();
@@ -13,6 +15,7 @@ let model;
 let inference;
 let queue = Promise.resolve();
 let refreshTimer;
+let turnMedia;
 
 function serial(run) {
     const result = queue.then(run);
@@ -40,11 +43,41 @@ function clean(html) {
     });
 }
 
+function toolTrace(line) {
+    return serial(() => core.ccall("muon_tool_trace", null, ["string"], [line]));
+}
+
+function dispatchTool(scene, call, signal) {
+    signal.throwIfAborted();
+    if (call.name === "roll_dice") return rollDice(call.value);
+    if (call.name !== "inspect_world") throw new Error("Unknown Muon roleplay tool.");
+    return serial(() => {
+        signal.throwIfAborted();
+        try {
+            const result = core.ccall("muon_world_tool", "string", ["string", "number", "string"],
+                [scene.story, scene.head, JSON.stringify(call.value)]);
+            return result ? {world: result.slice(0, 2500)} : {error: "This story or branch is unavailable."};
+        } finally {
+            core._muon_release_output();
+        }
+    });
+}
+
 function startJob(id, job) {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(job.timeout || 300000)]);
     const current = {controller, text: "", reasoning: "", result: null, size: 0};
     jobs.set(id, current);
+    const scene = job.messages?.[0]?.muonScene;
+    const media = turnMedia;
+    let hasMedia = false;
+    if (job.messages) job.messages = job.messages.map(({muonScene, muonMedia, ...message}) => {
+        if (message.role === "user" && media && muonMedia === media.id) {
+            hasMedia = true;
+            return {...message, content: [...media.parts, {type: "text", text: message.content}]};
+        }
+        return message;
+    });
     function delta(text, reasoning = "") {
         signal.throwIfAborted();
         const details = typeof reasoning === "string" ? reasoning : "";
@@ -66,7 +99,8 @@ function startJob(id, job) {
             delta(JSON.stringify(await research(job.role, JSON.parse(job.messages[0].content), signal, clean)));
             return {clean: true};
         }
-        return inference.complete(job, signal, delta);
+        return inference.complete(job, signal, delta,
+            {hasMedia, dispatch: scene ? call => dispatchTool(scene, call, signal) : null, trace: toolTrace});
     }).then(metrics => { current.result = {metrics}; }, error => {
         current.result = {error: error.name === "TimeoutError" ? "Model request timed out." : error.message || String(error)};
     }).finally(() => self.postMessage({progress: ""}));
@@ -182,6 +216,16 @@ self.onmessage = ({data: {id, name, payload}}) => {
         if (name === "boot") return boot(payload.demo);
         if (!core) throw new Error("Muon has not started.");
         if (name === "page") return storage.page(payload.key, payload.value);
+        if (name === "action" && payload.action === "submit-media") {
+            if (model.type !== "webllm" || !validMedia(payload.parts))
+                throw new Error("Choose a media-capable WebLLM model and valid local attachments.");
+            const previous = turnMedia;
+            turnMedia = {id: crypto.randomUUID(), parts: payload.parts};
+            return route(name, {action: "submit", text: payload.text, mediaId: turnMedia.id}).catch(error => {
+                turnMedia = previous;
+                throw error;
+            });
+        }
         return route(name, payload);
     });
     result.then(value => self.postMessage({id, value}), error => self.postMessage({id, error: error.message}));

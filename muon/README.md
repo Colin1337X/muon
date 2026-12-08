@@ -37,7 +37,12 @@ For the HauhauCS Gemma 4 E2B and E4B `q4f16_1` packages, enter `mlc-model-manife
 | `gemma4-e2b-q4f16_1-MLC` | `gemma4-e2b-q4f16_1-webgpu.wasm` |
 | `gemma4-e4b-q4f16_1-MLC-audio-fix` | `gemma4-e4b-q4f16_1-audio-fix-webgpu.wasm` |
 
-Muon sends text messages through this integration. See the [bundled runtime notice](vendor/webllm/NOTICE.md) for the runtime pin and attribution.
+See the [bundled runtime notice](vendor/webllm/NOTICE.md) for the runtime pin and attribution.
+
+### Gemma 4 media and tools
+
+- Use **Attach image** for a PNG, JPEG, or WebP, and **Attach audio** for a clip up to 30 seconds in a format your browser can decode. Attach one of each to a Roleplay message or a Manuscript writing direction. The package manifest must declare the relevant inputs. Muon keeps the latest submitted attachments in the open tab for retries. Saved stories and exports keep the text conversation.
+- Enable **Gemma 4 roleplay tools** in **Model**. The narrator can inspect saved fictional world state and roll dice. Muon validates the complete batch of calls against the declared schemas before running anything, and records the tool results in `/trace`. Tool-enabled replies appear after the tool round trips. If `/stats on` is active, the story uses Neutrino’s existing simulation tool protocol.
 
 ### Custom WASM ABI
 

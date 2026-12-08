@@ -1,5 +1,6 @@
 import {call, captureWorkerEvents} from "./client.mjs";
 import {DEFAULT_MODEL} from "./inference.mjs";
+import {prepareMedia} from "./media.mjs";
 
 const byId = id => document.getElementById(id);
 const workspace = byId("workspace");
@@ -13,6 +14,8 @@ let feedback = "", progress = "", state, commands = [], revision = 0, mutating =
 let editorId = null, libraryKey = "", messageKey = "", panelKey = "", toolMode;
 let earlier = null, uploadKind, mutation = Promise.resolve(), streamText = "";
 let model = {type: "none"};
+const attachments = new Map();
+let preparingMedia = false;
 const checkingPages = new Set();
 let paging = false;
 let pageAgain = false;
@@ -295,10 +298,12 @@ function render(next) {
     const status = feedback || progress || next.status || (next.busy ? "Generating…" : next.researching ? "Researching…" : "");
     if (byId("status").textContent !== status) byId("status").textContent = status;
     byId("cancel").hidden = !next.busy;
+    byId("media-controls").hidden = model.type !== "webllm";
     workspace.dataset.focus = String(next.compact);
     if (switched) {
         content.scrollTop = 0;
         earlier = null;
+        clearMedia();
     }
     if (next.roleplay) {
         if (switched) { editor.value = ""; editorId = null; spillDrafts(); }
@@ -354,10 +359,60 @@ function openCommands() {
     byId("command-search").focus();
 }
 
+function updateMediaSelection() {
+    byId("media-selection").textContent = [...attachments.values()].map(({name}) => name).join(", ");
+    byId("clear-media").hidden = !attachments.size;
+}
+
+function clearMedia() {
+    attachments.clear();
+    updateMediaSelection();
+}
+
+byId("clear-media").onclick = clearMedia;
+for (const kind of ["image", "audio"]) {
+    const input = byId(kind + "-file");
+    byId("attach-" + kind).onclick = () => input.click();
+    input.onchange = () => {
+        const file = input.files[0];
+        if (file) attachments.set(kind, file);
+        input.value = "";
+        updateMediaSelection();
+    };
+}
+
 byId("composer").addEventListener("submit", async event => {
     event.preventDefault();
     const text = prompt.value;
-    if (text.trim() && await submit(text) && prompt.value === text) prompt.value = "";
+    if (preparingMedia) return;
+    if (!attachments.size || text.trimStart().startsWith("/")) {
+        if (text.trim() && await submit(text) && prompt.value === text) prompt.value = "";
+        return;
+    }
+    if (!state || model.type !== "webllm" || state.busy) {
+        alertText(new Error("Finish the current generation and select a media-capable WebLLM model."));
+        return;
+    }
+    const story = state.id;
+    const roleplay = state.roleplay;
+    const selection = [...attachments];
+    const send = event.currentTarget.querySelector('[type="submit"]');
+    preparingMedia = true;
+    send.disabled = true;
+    try {
+        const parts = await Promise.all(selection.map(([kind, file]) => prepareMedia(kind, file)));
+        if (state.id !== story || state.roleplay !== roleplay) throw new Error("The active workspace item changed. Select the media again.");
+        if (await act("submit-media", {text: text.trim() || "Describe the attached media.", parts})) {
+            for (const [kind, file] of selection) if (attachments.get(kind) === file) attachments.delete(kind);
+            updateMediaSelection();
+            if (prompt.value === text) prompt.value = "";
+        }
+    } catch (error) {
+        alertText(error);
+    } finally {
+        preparingMedia = false;
+        send.disabled = false;
+    }
 });
 prompt.addEventListener("keydown", event => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) byId("composer").requestSubmit();
@@ -476,6 +531,7 @@ function openModel() {
     byId("model-manifest").value = model.manifest ?? "";
     byId("gpu-features").value = model.gpuFeatures?.join(", ") ?? "";
     byId("gpu-buffer").value = model.bufferMiB ?? "";
+    byId("gemma-tools").checked = model.gemmaTools ?? false;
     byId("max-tokens").value = model.maxTokens ?? 2048;
     byId("streaming").checked = model.stream ?? true;
     byId("json-mode").checked = model.jsonMode ?? false;
@@ -509,13 +565,15 @@ byId("model-form").onsubmit = async event => {
         weights: byId("weights").value.trim(), library: byId("model-lib").value.trim(),
         manifest: byId("model-manifest").value.trim(),
         gpuFeatures: byId("gpu-features").value.trim().split(/[\s,]+/).filter(Boolean),
-        bufferMiB: byId("gpu-buffer").value ? byId("gpu-buffer").valueAsNumber : undefined
+        bufferMiB: byId("gpu-buffer").value ? byId("gpu-buffer").valueAsNumber : undefined,
+        gemmaTools: byId("gemma-tools").checked
     });
     if (type === "wasm") options.filename = file?.name || model.filename;
     byId("apply-model").disabled = true;
     byId("model-feedback").textContent = "Saving model settings…";
     try {
         model = await call("configure", {options, file});
+        if (type !== "webllm") clearMedia();
         if (type !== "api") byId("api-key").value = "";
         feedback = "Model settings saved.";
         modelDialog.close();

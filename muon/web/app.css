@@ -84,6 +84,8 @@ kbd { color: var(--muted); margin-left: .4rem; }
 .composer { padding: .8rem clamp(1.1rem, 4vw, 4rem) .65rem; border-top: 1px solid var(--border); background: var(--background); }
 .composer-line { display: flex; align-items: stretch; gap: .55rem; margin-top: .28rem; }
 .composer textarea { resize: vertical; min-height: 3.4rem; max-height: 30dvh; }
+#media-controls { margin-top: .45rem; }
+#media-selection { font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
 .primary { color: #14231c; background: var(--mint); border-color: var(--mint); font-weight: 650; white-space: nowrap; }
 .primary:hover { background: #ddf9e7; }
 .composer-footer { min-height: 1.8rem; display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-top: .3rem; color: var(--muted); font-size: .8rem; }

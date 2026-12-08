@@ -12,6 +12,7 @@
 #include <string.h>
 #ifdef MUON_BROWSER
 #include <emscripten.h>
+static const char *muon_pending_media;
 #endif
 
 const char *const operation_names[OP_COUNT] = {
@@ -623,6 +624,11 @@ static void messages_for_story(App *a, Json *messages)
         clear(&p->selection_trace);
         append(&p->selection_trace, "Character context uses only this conversation and shared branch knowledge.\n");
         world_character_messages(p, messages);
+#ifdef MUON_BROWSER
+        Json *latest = messages->child ? messages->child->prev : nullptr;
+        const char *media = js(story_pick(p->story, p->parent), "muonMedia");
+        if (*media && !strcmp(js(latest, "role"), "user")) set(latest, "muonMedia", media);
+#endif
         return;
     }
     if (simulation_plan_selector(p)) {
@@ -695,6 +701,13 @@ static void messages_for_story(App *a, Json *messages)
     simulation_prompt(p, &system);
     add_research(p, &system);
     messages_add(messages, "system", str(&system));
+#ifdef MUON_BROWSER
+    if (!simulation_enabled(p->story) && !p->tool_prose_only && !p->inline_research) {
+        Json *scene = cJSON_AddObjectToObject(messages->child, "muonScene");
+        set(scene, "story", js(p->story, "id"));
+        integer(scene, "head", p->parent);
+    }
+#endif
     if (p->research_data.len) messages_add(messages, "user", str(&p->research_data));
     release(&system);
     int insertion = cJSON_GetArraySize(messages);
@@ -719,6 +732,10 @@ static void messages_for_story(App *a, Json *messages)
                 messages_add(messages,last_role,str(&labeled));
                 release(&labeled);
             } else messages_add(messages, last_role, attached || p->inline_research ? str(&selection) : content);
+#ifdef MUON_BROWSER
+            if (*js(last, "muonMedia") && !p->inline_research)
+                set(messages->child->prev, "muonMedia", js(last, "muonMedia"));
+#endif
             release(&selection);
         }
     }
@@ -797,6 +814,9 @@ static Json *request_messages(App *a, const char *label)
     messages_add(messages, "system", str(&system));
     if (p->research_data.len) messages_add(messages, "user", str(&p->research_data));
     messages_add(messages, "user", str(&input));
+#ifdef MUON_BROWSER
+    if (*p->media_id) set(messages->child->prev, "muonMedia", p->media_id);
+#endif
     release(&system);
     release(&input);
     return messages;
@@ -1027,6 +1047,9 @@ static bool begin_auto_research(App *a)
     if (p->op != NARRATE || p->research_data.len || simulation_attached_acoustic_turn(p) ||
         !strcmp(env("NEUTRINO_AUTO_RESEARCH", "1"), "0")) return false;
     const Json *player = story_pick(p->story, p->parent);
+#ifdef MUON_BROWSER
+    if (*js(player, "muonMedia")) return false;
+#endif
     if (strcmp(js(player, "role"), "user")) return false;
     const char *cue = js(player, "content");
     bool consider;
@@ -1072,6 +1095,10 @@ static void begin(App *a, Operation op, const char *objective, int parent, const
     if (op >= NARRATE && (!a->roleplay || !a->story)) { status(a, "Open a roleplay story first."); return; }
     release_preview(p);
     p->op = op;
+#ifdef MUON_BROWSER
+    if (op < NARRATE && muon_pending_media && strlen(muon_pending_media) < sizeof p->media_id)
+        strcpy(p->media_id, muon_pending_media);
+#endif
     p->scene = a->scene;
     p->version = number(a->scene, "version");
     append(&p->objective, objective);
@@ -1152,6 +1179,12 @@ static bool finish_narrator_prose(App *a, Preview *p, Candidate *c)
     size_t end = c->body.len;
     const char *body = str(&c->body);
     while (end && isspace((unsigned char)body[end - 1])) --end;
+#ifdef MUON_BROWSER
+    if (end && c->metrics.clean_stop && *js(story_pick(p->story, p->parent), "muonMedia")) {
+        append(&a->trace, "\nReply completion · model ended its media response.\n");
+        return true;
+    }
+#endif
     size_t complete = narrator_complete_prefix(body);
     if (end && complete == end) {
         if (p->completion_retry) append(&a->trace, "\nReply completion · shorter draft ended cleanly.\n");
@@ -2321,6 +2354,9 @@ void app_roleplay_action(App *a, const char *message, const char *addressed, boo
     const int id=story_try_push(&a->ws,a->story,parent,"user",message);
     if (!id) { release(&actor); status(a,"Could not allocate the player turn."); return; }
     Json *node = story_pick(a->story,id);
+#ifdef MUON_BROWSER
+    if (muon_pending_media) set(node, "muonMedia", muon_pending_media);
+#endif
     if (actor.len) set(node,"speaker",str(&actor));
     if (discovery_checked) cJSON_AddTrueToObject(node,"discoveryChecked");
     if (addressed && *addressed) {
@@ -3676,6 +3712,36 @@ static int browser_action(App *a, const Json *input, Text *error)
 #ifdef MUON_BROWSER
         char name[32];
         const char *start = trim_left(text);
+        const char *media = js(input, "mediaId");
+        if (*media) {
+            if (!*start || *start == '/' || strlen(media) != 36) {
+                append(error, "Attach media to a message or writing direction.");
+                return 400;
+            }
+            if (preview_busy(&a->preview) || (a->roleplay && !phase_manual_allowed(a))) {
+                append(error, "Finish the current turn before sending media.");
+                return 409;
+            }
+            if (!a->roleplay) {
+                muon_pending_media = media;
+                prompt_set(a, text);
+                submit(a);
+                muon_pending_media = nullptr;
+                return 200;
+            }
+            Text speaker = {0};
+            const char *message = start;
+            if (!world_address(a->story, start, &speaker, &message)) {
+                release(&speaker);
+                append(error, "Address a character shown by /world, followed by a message.");
+                return 400;
+            }
+            muon_pending_media = media;
+            app_roleplay_action(a, message, speaker.len ? str(&speaker) : nullptr, false);
+            muon_pending_media = nullptr;
+            release(&speaker);
+            return 200;
+        }
         if (*start == '/' && sscanf(start + 1, "%31s", name) == 1) {
             const char *local[] = {"login", "admin", "sync", "server", "quit", "model"};
             for (size_t i = 0; i < sizeof local / sizeof *local; ++i)
@@ -4107,6 +4173,22 @@ EMSCRIPTEN_KEEPALIVE const char *muon_route(int route, const char *data, size_t 
 
 EMSCRIPTEN_KEEPALIVE int muon_route_status(void) { return muon_status; }
 EMSCRIPTEN_KEEPALIVE void muon_release_output(void) { release(&muon_output); }
+
+EMSCRIPTEN_KEEPALIVE const char *muon_world_tool(const char *story_id, int head, const char *arguments)
+{
+    release(&muon_output);
+    const Json *story = story_find(&muon.ws, story_id);
+    if (!story || head < 0 || (head && !story_pick(story, head))) return nullptr;
+    Json *args = cJSON_ParseWithOpts(arguments, nullptr, true);
+    const bool ok = cJSON_IsObject(args) && world_inspect(story, head, args, &muon_output);
+    cJSON_Delete(args);
+    return ok ? str(&muon_output) : nullptr;
+}
+
+EMSCRIPTEN_KEEPALIVE void muon_tool_trace(const char *line)
+{
+    format(&muon.trace, "\nGemma tool %s\n", line);
+}
 
 EMSCRIPTEN_KEEPALIVE const char *muon_web_text(const char *html)
 {
