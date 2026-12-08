@@ -1,5 +1,6 @@
-const WEBLLM = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/lib/index.js";
+const WEBLLM = new URL("./vendor/webllm/index.mjs", import.meta.url).href;
 export const DEFAULT_MODEL = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
+const MIB = 1024 ** 2;
 
 export function checkedURL(value) {
     const url = new URL(value);
@@ -14,6 +15,44 @@ function completionURL(endpoint) {
     const path = url.pathname.replace(/\/+$/, "");
     if (!path || path.endsWith("/v1")) url.pathname = (path || "/v1") + "/chat/completions";
     return url;
+}
+
+export function customModelRecord(options) {
+    const {weights, library, model, manifest, gpuFeatures, bufferMiB} = options;
+    if (!weights && !library && !manifest && !gpuFeatures?.length && bufferMiB === undefined) return null;
+    if (!weights || !library) throw new Error("Enter both the custom model directory URL and its matching WASM library URL.");
+    const directory = checkedURL(weights);
+    if (!directory.pathname.endsWith("/")) directory.pathname += "/";
+    const record = {model: directory.href, model_lib: checkedURL(library).href, model_id: model};
+    if (manifest) {
+        // WebLLM resolves relative manifests after expanding a Hugging Face repository URL.
+        try { checkedURL(new URL(manifest, directory)); }
+        catch { throw new Error("Enter a manifest filename relative to the model directory or an HTTPS or loopback HTTP URL."); }
+        record.model_manifest = manifest;
+    }
+    if (gpuFeatures?.length) {
+        if (!gpuFeatures.every(feature => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(feature)))
+            throw new Error("Enter WebGPU feature names separated by commas, such as shader-f16.");
+        record.required_features = [...new Set(gpuFeatures)];
+    }
+    if (bufferMiB !== undefined) {
+        if (!Number.isSafeInteger(bufferMiB * MIB) || !Number.isInteger(bufferMiB) || bufferMiB < 1)
+            throw new Error("Enter the required storage buffer size in whole MiB.");
+        record.buffer_size_required_bytes = bufferMiB * MIB;
+    }
+    return record;
+}
+
+function modelLoadError(error, custom) {
+    if (!custom) return error;
+    const message = error.message || String(error);
+    if (!custom.model_manifest && message.includes("Invalid kv_cache ABI"))
+        return new Error("This WASM library requires an artifact manifest. In Model settings, enter the package’s manifest filename (usually mlc-model-manifest.json) and use its matching WASM library.", {cause: error});
+    if (error.name === "ArtifactManifestError" || (custom.model_manifest && message.includes(custom.model_manifest)))
+        return new Error("Check the artifact manifest URL and the package’s matching WASM library. " + message, {cause: error});
+    if (error instanceof TypeError && /fetch|network/i.test(message))
+        return new Error("Could not fetch the custom model package. Check the manifest, model directory, and WASM URLs and their CORS settings. " + message, {cause: error});
+    return error;
 }
 
 function responseFields(packet, onDelta, metrics) {
@@ -98,13 +137,20 @@ export function createInference(storage, progress) {
             throw error;
         }));
         if (engine) return engine;
-        const custom = options.weights && {model: options.weights, model_lib: options.library, model_id: options.model};
+        const custom = customModelRecord(options);
         const models = custom ? [custom] : library.prebuiltAppConfig.model_list;
         if (!models.some(model => model.model_id === options.model)) throw new Error("Unknown WebLLM model ID.");
-        engine = await library.CreateMLCEngine(options.model, {
+        const local = new library.MLCEngine({
             appConfig: {model_list: models, cacheBackend: "opfs", opfsAccessMode: "auto"},
             initProgressCallback: update => progress(update.text)
         });
+        try {
+            await local.reload(options.model);
+        } catch (error) {
+            await local.unload().catch(() => {});
+            throw modelLoadError(error, custom);
+        }
+        engine = local;
         return engine;
     }
 
@@ -146,10 +192,7 @@ export function createInference(storage, progress) {
         async configure(next, file) {
             return serial(async () => {
                 if (next.type === "api") completionURL(next.endpoint);
-                if (next.type === "webllm" && (next.weights || next.library)) {
-                    checkedURL(next.weights);
-                    checkedURL(next.library);
-                }
+                if (next.type === "webllm") customModelRecord(next);
                 if (engine) { await engine.unload(); engine = null; }
                 if (wasmWorker) { wasmWorker.terminate(); wasmWorker = null; }
                 if (file && next.type === "wasm") {

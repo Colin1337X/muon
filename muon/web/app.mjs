@@ -473,6 +473,9 @@ function openModel() {
     byId("endpoint").value = model.endpoint ?? "";
     byId("weights").value = model.weights ?? "";
     byId("model-lib").value = model.library ?? "";
+    byId("model-manifest").value = model.manifest ?? "";
+    byId("gpu-features").value = model.gpuFeatures?.join(", ") ?? "";
+    byId("gpu-buffer").value = model.bufferMiB ?? "";
     byId("max-tokens").value = model.maxTokens ?? 2048;
     byId("streaming").checked = model.stream ?? true;
     byId("json-mode").checked = model.jsonMode ?? false;
@@ -503,7 +506,10 @@ byId("model-form").onsubmit = async event => {
         stream: byId("streaming").checked, jsonMode: byId("json-mode").checked
     });
     if (type === "webllm") Object.assign(options, {
-        weights: byId("weights").value.trim(), library: byId("model-lib").value.trim()
+        weights: byId("weights").value.trim(), library: byId("model-lib").value.trim(),
+        manifest: byId("model-manifest").value.trim(),
+        gpuFeatures: byId("gpu-features").value.trim().split(/[\s,]+/).filter(Boolean),
+        bufferMiB: byId("gpu-buffer").value ? byId("gpu-buffer").valueAsNumber : undefined
     });
     if (type === "wasm") options.filename = file?.name || model.filename;
     byId("apply-model").disabled = true;

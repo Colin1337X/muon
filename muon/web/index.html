@@ -113,6 +113,12 @@
         <input id="weights" type="url" placeholder="Optional">
         <label for="model-lib">Custom MLC .wasm library URL</label>
         <input id="model-lib" type="url" placeholder="Optional">
+        <label for="model-manifest">Artifact manifest filename or URL</label>
+        <input id="model-manifest" placeholder="mlc-model-manifest.json">
+        <label for="gpu-features">Required WebGPU features</label>
+        <input id="gpu-features" placeholder="shader-f16">
+        <label for="gpu-buffer">Required storage buffer size (MiB)</label>
+        <input id="gpu-buffer" type="number" min="1" step="1" placeholder="384">
       </fieldset>
       <fieldset data-provider="wasm">
         <label for="wasm-model">Muon-compatible WASM model</label>

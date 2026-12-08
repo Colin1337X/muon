@@ -20,11 +20,24 @@ When inactive manuscript drafts would push Muon's draft cache over its device-ba
 
 | Mode | Setup |
 | --- | --- |
-| WebLLM | Enter a WebLLM catalog model ID. With a custom MLC build, supply both its weights directory URL and its matching WASM library URL. The runtime loads on demand from the pinned WebLLM distribution. Weights download on first use. |
+| WebLLM | Enter a catalog model ID or configure a custom MLC package. Muon includes a pinned, artifact-capable WebLLM runtime and loads it on demand. Weights download on first use. |
 | API | Use an OpenAI-compatible chat-completions URL or a base ending in `/v1`. Enter the model ID and, if required, a bearer key. Enable streaming for SSE or disable it for a JSON completion. The endpoint must allow the app's browser origin via CORS. |
 | Custom WASM | Upload a self-contained `.wasm` model implementing the ABI below. Muon keeps the module in OPFS and runs it in a dedicated worker. |
 
 Muon keeps API keys in the current tab. The browser sends prompts to the selected API endpoint in API mode. WebLLM and standalone WASM compute locally. Research commands make separate network requests for public sources.
+
+### Custom WebLLM models
+
+Enter the model directory URL and the matching WASM library URL. For artifact packages, enter the manifest filename relative to the directory or its full URL. Serve the manifest, chat config, tokenizer, tensor cache, and weight shards together. Leave the manifest field blank for legacy packages. Clear the custom fields when switching to a catalog model.
+
+For the HauhauCS Gemma 4 E2B and E4B `q4f16_1` packages, enter `mlc-model-manifest.json`, `shader-f16`, and `384` MiB in the corresponding Model fields.
+
+| Model directory | Matching WASM library |
+| --- | --- |
+| `gemma4-e2b-q4f16_1-MLC` | `gemma4-e2b-q4f16_1-webgpu.wasm` |
+| `gemma4-e4b-q4f16_1-MLC-audio-fix` | `gemma4-e4b-q4f16_1-audio-fix-webgpu.wasm` |
+
+Muon sends text messages through this integration. See the [bundled runtime notice](vendor/webllm/NOTICE.md) for the runtime pin and attribution.
 
 ### Custom WASM ABI
 
