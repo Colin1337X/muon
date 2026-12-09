@@ -97,7 +97,9 @@ export async function openStorage() {
         async model() { return fileIn(root, "custom-model.wasm"); },
         async saveModel(file) { await store(root, "custom-model.wasm", file); },
         async clearPages() {
-            for await (const name of pages.keys()) await pages.removeEntry(name);
+            for await (const name of pages.keys()) {
+                if (/^[a-f0-9]{64}$/.test(name)) await pages.removeEntry(name);
+            }
         },
         async page(key, value) {
             const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(key)));

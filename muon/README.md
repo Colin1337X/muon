@@ -16,7 +16,9 @@ Saved edits, branches, revisions, and the world state live in OPFS. The core str
 
 Use **Download user data** for a backup of the saved workspace, including personas and preferences, and the active model settings. **Restore user data** replaces the current workspace and settings after confirmation. API keys, model files, cached weights, and unsaved drafts stay outside the backup. Reattach a standalone WASM model after restoring its backup.
 
-When inactive manuscript drafts would push Muon's draft cache over its device-based RAM budget, Muon writes them to OPFS pagefiles and reads them back when you reopen the scene. One active draft and an 80-message transcript page stay available for editing and reading. Browser JavaScript, the live WASM workspace heap, and WebGPU model memory are subject to the device's own limits. OPFS does not act as system swap for those heaps. WebLLM caches its downloaded model artifacts in OPFS.
+When inactive manuscript drafts would push Muon's draft cache over its device-based RAM budget, Muon writes them to OPFS pagefiles and reads them back when you reopen the scene. One active draft and an 80-message transcript page stay available for editing and reading. WebLLM caches downloaded model artifacts in OPFS. Once E2B finishes setup, reopen Muon at the same address in the same browser profile to play offline. Keep the local launcher running while you play.
+
+OPFS paging uses explicit transfers of data the app or model can reload. The browser still enforces the limits of WASM linear memory and WebGPU buffers. Gemma's active tensors and attention cache use WebLLM's allocator. The standalone WASM ABI below lets compatible runtimes spill their own data and page it back on demand.
 
 ## Inference
 
@@ -66,9 +68,17 @@ int32_t muon_infer(uint32_t pointer, uint32_t length);
 
 // Import this function from module "muon", field "emit".
 void emit(uint32_t pointer, uint32_t length);
+
+// Optional model pagefile imports from module "muon".
+int32_t page_read(uint32_t offset, uint32_t pointer, uint32_t length);
+int32_t page_write(uint32_t offset, uint32_t pointer, uint32_t length);
 ```
 
-The input is UTF-8 JSON containing `messages` (OpenAI chat objects), `max_tokens`, and `role` (the Muon task). Requests may include a model ID and JSON `schema`. The model emits UTF-8 response chunks during `muon_infer` and returns zero on success. The worker accepts the `muon.emit` import and supplies no WASI, filesystem, or network imports. Bundle standalone weights into the model or use the custom WebLLM URL pair for separately hosted MLC weights.
+The input is UTF-8 JSON containing `messages` (OpenAI chat objects), `max_tokens`, and `role` (the Muon task). Requests may include a model ID and JSON `schema`. The model emits UTF-8 response chunks during `muon_infer` and returns zero on success. Bundle standalone weights into the model or use the custom WebLLM URL pair for separately hosted MLC weights.
+
+Pagefile imports transfer raw bytes between Muon's OPFS scratch file and a buffer in the model's memory. A model can use them during inference to spill a large table when a WASM allocation fails. The file starts empty when the model worker loads and is available across turns in that worker. Writes can overwrite or append bytes up to 4 GiB, subject to the browser quota. Each call transfers at most 1 MiB and returns the number of bytes transferred or `-1` on failure. Reads stop at EOF. Check for short transfers before using a page.
+
+The checkout includes an embedding paging fixture at `muon/tests/embedding-pagefile.c`. It pages an oversized table through a staging buffer and reads individual vectors for a dot product.
 
 ## WebGPU and browser coverage
 
