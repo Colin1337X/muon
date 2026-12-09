@@ -1,23 +1,21 @@
 import {gemmaRoleplay, visibleGemmaText} from "./gemma-tools.mjs";
+import {catalog} from "./mlc-catalog.mjs";
 
-const WEBLLM = new URL("./vendor/webllm/index.mjs", import.meta.url).href;
 const MLC = new URL("./mlc-engine.mjs", import.meta.url).href;
 export const DEFAULT_MODEL = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
 export const GEMMA_E2B = "gemma-4-E2B-it-q4f16_1-MLC";
+export const GEMMA_E4B = "gemma-4-E4B-it-q4f16_1-MLC";
 const MIB = 1024 ** 2;
-const MODEL_LIBRARIES = "https://raw.githubusercontent.com/mlc-ai/binary-mlc-llm-libs/main/web-llm-models/v0_2_87/base/";
-const E2B_RECORD = {
-    model: "https://huggingface.co/mlc-ai/gemma-4-E2B-it-q4f16_1-MLC",
-    model_id: GEMMA_E2B,
-    model_manifest: "mlc-model-manifest.json",
-    model_lib: MODEL_LIBRARIES + "gemma-4-E2B-it-q4f16_1_cs512-webgpu.wasm",
-    required_features: ["shader-f16"], buffer_size_required_bytes: 192 * MIB
-};
-const QWEN_RECORD = {
-    model: "https://huggingface.co/mlc-ai/" + DEFAULT_MODEL,
-    model_id: DEFAULT_MODEL, model_lib: MODEL_LIBRARIES + "Qwen2-0.5B-Instruct-q4f16_1_cs1k-webgpu.wasm",
-    required_features: ["shader-f16"], overrides: {context_window_size: 4096}
-};
+export const gemmaPresets = Object.freeze({
+    "gemma-e2b": {model: GEMMA_E2B, name: "Gemma 4 E2B", library: "gemma4-e2b-q4f16_1-webgpu.wasm"},
+    "gemma-e4b": {model: GEMMA_E4B, name: "Gemma 4 E4B", library: "gemma4-e4b-q4f16_1-audio-fix-webgpu.wasm",
+        requiresSource: true}
+});
+const records = new Map(catalog.map(record => [record.model_id, record]));
+
+export function migrateModel(model) {
+    return model?.type === "webllm" ? {...model, type: "mlc"} : model;
+}
 
 export function checkedURL(value) {
     const url = new URL(value);
@@ -42,7 +40,7 @@ export function customModelRecord(options) {
     if (!directory.pathname.endsWith("/")) directory.pathname += "/";
     const record = {model: directory.href, model_lib: checkedURL(library).href, model_id: model};
     if (manifest) {
-        // WebLLM resolves relative manifests after expanding a Hugging Face repository URL.
+        // Resolve relative manifests after expanding a Hugging Face repository URL.
         try { checkedURL(new URL(manifest, directory)); }
         catch { throw new Error("Enter a manifest filename relative to the model directory or an HTTPS or loopback HTTP URL."); }
         record.model_manifest = manifest;
@@ -60,33 +58,29 @@ export function customModelRecord(options) {
     return record;
 }
 
-export function gemmaPreset(source, maxTokens = 2048) {
-    const options = {type: "webllm", preset: "gemma-e2b", model: GEMMA_E2B, maxTokens, gemmaTools: true};
+export function gemmaPreset(preset, source, maxTokens = 2048) {
+    const variant = Object.hasOwn(gemmaPresets, preset) && gemmaPresets[preset];
+    if (!variant) throw new Error("Unknown Gemma 4 preset.");
+    if (variant.requiresSource && !source) throw new Error("Enter the URL of your hosted Gemma 4 E4B model folder.");
+    const options = {type: "mlc", preset, model: variant.model, maxTokens, gemmaTools: true};
     if (!source) return options;
     const directory = checkedURL(source);
     if (!directory.pathname.endsWith("/")) directory.pathname += "/";
     return {...options, weights: directory.href, manifest: "mlc-model-manifest.json",
-        library: new URL("gemma4-e2b-q4f16_1-webgpu.wasm", directory).href,
+        library: new URL(variant.library, directory).href,
         gpuFeatures: ["shader-f16"], bufferMiB: 384};
 }
 
-async function validateGPU(record, signal) {
-    const adapter = await navigator.gpu?.requestAdapter({powerPreference: "high-performance"});
-    signal?.throwIfAborted();
-    if (!adapter) throw new Error("Chrome could not find a WebGPU adapter. Enable graphics acceleration or select another inference provider.");
-    const missing = (record.required_features ?? []).filter(feature => !adapter.features.has(feature));
-    if (missing.length) throw new Error("This GPU lacks the WebGPU feature " + missing.join(", ") + " required by this preset.");
-    const bytes = record.buffer_size_required_bytes ?? 0;
-    if (Math.min(adapter.limits.maxStorageBufferBindingSize, adapter.limits.maxBufferSize) < bytes)
-        throw new Error("This preset requires a WebGPU storage buffer of at least " + Math.ceil(bytes / MIB) + " MiB.");
+export function mlcModelRecord(options) {
+    const record = customModelRecord(options) ?? records.get(options.model);
+    if (!record) throw new Error("Unknown MLC model ID. Enter the model directory and its matching WASM library URL.");
+    return record;
 }
 
 function modelLoadError(error, custom) {
     if (!custom) return error;
     const message = error.message || String(error);
-    if (!custom.model_manifest && message.includes("Invalid kv_cache ABI"))
-        return new Error("This WASM library requires an artifact manifest. In Model settings, enter the package’s manifest filename (usually mlc-model-manifest.json) and use its matching WASM library.", {cause: error});
-    if (error.name === "ArtifactManifestError" || (custom.model_manifest && message.includes(custom.model_manifest)))
+    if (custom.model_manifest && message.includes(custom.model_manifest))
         return new Error("Check the artifact manifest URL and the package’s matching WASM library. " + message, {cause: error});
     if (error instanceof TypeError && /fetch|network/i.test(message))
         return new Error("Could not fetch the custom model package. Check the manifest, model directory, and WASM URLs and their CORS settings. " + message, {cause: error});
@@ -158,7 +152,6 @@ async function apiComplete(config, request, signal, onDelta) {
 export function createInference(storage, progress, setupProgress = progress) {
     let config = {type: "none"};
     let localQueue = Promise.resolve();
-    let webllm;
     let engine;
     let engineOptions;
     let wasmWorker;
@@ -177,55 +170,19 @@ export function createInference(storage, progress, setupProgress = progress) {
 
     async function getEngine(options, signal, setup = false) {
         signal?.throwIfAborted();
-        if (!navigator.gpu) throw new Error("WebLLM requires a browser with WebGPU.");
+        if (!navigator.gpu) throw new Error("Local MLC inference requires a browser with WebGPU.");
         if (engine && engineOptions === options) return engine;
         const custom = customModelRecord(options);
-        const presetRecord = options.model === GEMMA_E2B ? E2B_RECORD :
-            options.model === DEFAULT_MODEL ? QWEN_RECORD : null;
-        const nativeRecord = custom ?? presetRecord;
-        if (nativeRecord) {
-            await unloadEngine();
-            const {loadMLCEngine, UnsupportedMLCProgram} = await import(MLC);
-            try {
-                engine = await loadMLCEngine(nativeRecord, signal, setup ? setupProgress : progress);
-                engineOptions = options;
-                return engine;
-            } catch (error) {
-                if (presetRecord || !(error instanceof UnsupportedMLCProgram)) throw modelLoadError(error, custom);
-            }
-        }
-        const library = await (webllm ??= import(WEBLLM).catch(error => {
-            webllm = undefined;
-            throw error;
-        }));
-        const models = custom ? [custom] : library.prebuiltAppConfig.model_list;
-        const record = models.find(model => model.model_id === options.model);
-        if (!record) throw new Error("Unknown WebLLM model ID.");
-        if (setup) {
-            setupProgress("Checking WebGPU support…");
-            await validateGPU(record, signal);
-        }
+        const record = custom ?? mlcModelRecord(options);
         await unloadEngine();
         signal?.throwIfAborted();
-        const local = new library.MLCEngine({
-            appConfig: {model_list: models, cacheBackend: "opfs", opfsAccessMode: "auto"},
-            initProgressCallback: update => (setup ? setupProgress : progress)(update.text)
-        });
-        let stopping;
-        const abort = () => { stopping = local.unload().catch(() => {}); };
-        signal?.addEventListener("abort", abort, {once: true});
+        const {loadMLCEngine} = await import(MLC);
         try {
-            await local.reload(options.model);
-            signal?.throwIfAborted();
+            engine = await loadMLCEngine(record, signal, setup ? setupProgress : progress);
         } catch (error) {
-            await stopping;
-            await local.unload().catch(() => {});
             signal?.throwIfAborted();
             throw modelLoadError(error, custom);
-        } finally {
-            signal?.removeEventListener("abort", abort);
         }
-        engine = local;
         engineOptions = options;
         return engine;
     }
@@ -269,7 +226,7 @@ export function createInference(storage, progress, setupProgress = progress) {
             return serial(async () => {
                 signal?.throwIfAborted();
                 if (next.type === "api") completionURL(next.endpoint);
-                if (next.type === "webllm") customModelRecord(next);
+                if (next.type === "mlc") customModelRecord(next);
                 if (preload) {
                     await getEngine(next, signal, true);
                 } else await unloadEngine();
@@ -306,7 +263,7 @@ export function createInference(storage, progress, setupProgress = progress) {
                     if (!wasmWorker) await wasmLoad(await storage.model(), signal);
                     return wasmMessage({request: {...request, model: options.model, role: job.role, schema}}, signal, onDelta);
                 }
-                if (options.type !== "webllm") throw new Error("Choose a model in Model settings first.");
+                if (options.type !== "mlc") throw new Error("Choose a model in Model settings first.");
                 const local = await getEngine(options, signal);
                 signal.throwIfAborted();
                 const abort = () => local.interruptGenerate();

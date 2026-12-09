@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {customModelRecord} from "../web/inference.mjs";
+import {customModelRecord, mlcModelRecord} from "../web/inference.mjs";
+import {mlcPrompt} from "../web/mlc-prompt.mjs";
 
 const custom = {
     model: "custom",
@@ -8,11 +9,22 @@ const custom = {
     library: "http://127.0.0.1:7047/models/example/model.wasm"
 };
 
-test("catalog and saved legacy model settings still use the legacy route", () => {
+test("catalog and custom entries resolve without a WebLLM engine", () => {
     assert.equal(customModelRecord({model: "catalog", weights: "", library: ""}), null);
-    assert.deepEqual(customModelRecord(custom), {
+    const llama = mlcModelRecord({model: "Llama-3.2-1B-Instruct-q4f16_1-MLC"});
+    assert.match(llama.model_lib, /Llama-3.2-1B-Instruct-q4f16_1_cs1k-webgpu\.wasm$/);
+    assert.deepEqual(mlcModelRecord(custom), {
         model_id: "custom", model: custom.weights + "/", model_lib: custom.library
     });
+});
+
+test("MLC text chat templates render role overrides, alternating separators and literal dollar signs", () => {
+    const messages = [{role: "system", content: "Start $&"}, {role: "user", content: "Hello $&"},
+        {role: "assistant", content: "Hello there"}];
+    assert.equal(mlcPrompt(messages, {system_template: "<s>{system_message}\n", add_role_after_system_message: false,
+        role_templates: {user: "{user_message}{function_string}!"}, roles: {user: "USER", assistant: "ASSISTANT"},
+        seps: ["</u>", "</a>"], role_empty_sep: ""}),
+        "<s>Start $&\nHello $&!</u>ASSISTANT: Hello there</a>ASSISTANT");
 });
 
 test("custom records preserve manifest references for runtime resolution", () => {

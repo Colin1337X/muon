@@ -1,8 +1,8 @@
-import {gemmaPreset} from "./inference.mjs";
+import {gemmaPreset, gemmaPresets, migrateModel} from "./inference.mjs";
 
 export function backupModel(model) {
     if (!model || typeof model !== "object" || Array.isArray(model)) throw new Error("Invalid model settings in user data.");
-    const {type, maxTokens} = model;
+    const {type, maxTokens} = migrateModel(model);
     if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 32768))
         throw new Error("Invalid maximum output tokens in user data.");
     const flag = key => model[key] === true;
@@ -16,8 +16,8 @@ export function backupModel(model) {
     if (type === "wasm") return {type, filename: field("filename")};
     if (type === "api")
         return {type, model: field("model"), maxTokens, endpoint: field("endpoint"), stream: flag("stream"), jsonMode: flag("jsonMode")};
-    if (type !== "webllm") throw new Error("Unknown model provider in user data.");
-    if (model.preset === "gemma-e2b") return gemmaPreset(field("weights"), maxTokens);
+    if (type !== "mlc") throw new Error("Unknown model provider in user data.");
+    if (Object.hasOwn(gemmaPresets, model.preset)) return gemmaPreset(model.preset, field("weights"), maxTokens);
     if (model.gpuFeatures !== undefined && (!Array.isArray(model.gpuFeatures) ||
         model.gpuFeatures.length > 64 || model.gpuFeatures.some(feature => typeof feature !== "string")))
         throw new Error("Invalid WebGPU features in user data.");

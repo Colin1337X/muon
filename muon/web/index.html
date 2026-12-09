@@ -93,7 +93,8 @@
       <select id="provider">
         <option value="none">Off</option>
         <option value="gemma-e2b">Gemma 4 E2B · recommended for Roleplay</option>
-        <option value="webllm">Local MLC model · WebGPU</option>
+        <option value="gemma-e4b">Gemma 4 E4B · hosted MLC package</option>
+        <option value="mlc">Local MLC model · WebGPU</option>
         <option value="api">OpenAI-compatible API</option>
         <option value="wasm">Custom WASM file</option>
       </select>
@@ -102,7 +103,12 @@
         <label for="e2b-source">Hosted HauhauCS E2B directory (optional)</label>
         <input id="e2b-source" type="url" placeholder="Use the catalog download by default">
       </fieldset>
-      <fieldset data-provider="webllm api gemma-e2b">
+      <fieldset data-provider="gemma-e4b">
+        <p>Requires WebGPU with shader-f16. The hosted E4B package is about 5 GB.</p>
+        <label for="e4b-source">Hosted HauhauCS E4B directory</label>
+        <input id="e4b-source" type="url" placeholder="Use the folder served by --e4b-dir">
+      </fieldset>
+      <fieldset data-provider="mlc api gemma-e2b gemma-e4b">
         <div id="model-id-fields">
         <label for="model-id">Model ID</label>
         <input id="model-id" autocomplete="off">
@@ -118,7 +124,7 @@
         <label><input id="streaming" type="checkbox" checked> Stream responses</label>
         <label><input id="json-mode" type="checkbox"> Enable structured outputs</label>
       </fieldset>
-      <fieldset data-provider="webllm">
+      <fieldset data-provider="mlc">
         <label for="weights">Custom MLC model directory URL</label>
         <input id="weights" type="url" placeholder="Optional">
         <label for="model-lib">Custom MLC .wasm library URL</label>

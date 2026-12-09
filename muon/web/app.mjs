@@ -1,5 +1,5 @@
 import {call, captureWorkerEvents} from "./client.mjs";
-import {DEFAULT_MODEL, gemmaPreset} from "./inference.mjs";
+import {DEFAULT_MODEL, gemmaPreset, gemmaPresets} from "./inference.mjs";
 
 const byId = id => document.getElementById(id);
 const workspace = byId("workspace");
@@ -509,20 +509,22 @@ upload.onchange = async () => {
 
 function providerFields() {
     const provider = byId("provider").value;
+    const preset = Object.hasOwn(gemmaPresets, provider);
     for (const section of modelDialog.querySelectorAll("[data-provider]")) {
         section.hidden = section.disabled = !section.dataset.provider.split(" ").includes(provider);
     }
-    byId("model-id").required = provider === "api" || provider === "webllm";
-    byId("model-id-fields").hidden = provider === "gemma-e2b";
-    byId("model-id").disabled = provider === "gemma-e2b";
+    byId("model-id").required = provider === "api" || provider === "mlc";
+    byId("model-id-fields").hidden = preset;
+    byId("model-id").disabled = preset;
     byId("endpoint").required = provider === "api";
-    byId("model-id").placeholder = provider === "webllm" ? DEFAULT_MODEL : "Model name from your API";
-    byId("apply-model").textContent = provider === "gemma-e2b" ? "Validate and load model" : "Save model settings";
+    byId("model-id").placeholder = provider === "mlc" ? DEFAULT_MODEL : "Model name from your API";
+    byId("apply-model").textContent = preset ? "Validate and load model" : "Save model settings";
 }
 
 function openModel() {
-    byId("provider").value = model.preset === "gemma-e2b" ? model.preset : model.type;
+    byId("provider").value = Object.hasOwn(gemmaPresets, model.preset) ? model.preset : model.type;
     byId("e2b-source").value = model.preset === "gemma-e2b" ? model.weights ?? "" : "";
+    byId("e4b-source").value = model.preset === "gemma-e4b" ? model.weights ?? "" : "";
     byId("model-id").value = model.model ?? "";
     byId("endpoint").value = model.endpoint ?? "";
     byId("weights").value = model.weights ?? "";
@@ -551,25 +553,29 @@ modelDialog.addEventListener("cancel", event => {
     cancelModelLoad();
 });
 byId("provider").onchange = () => {
-    if (byId("provider").value === "webllm" && !byId("model-id").value) byId("model-id").value = DEFAULT_MODEL;
+    if (byId("provider").value === "mlc" && !byId("model-id").value) byId("model-id").value = DEFAULT_MODEL;
     providerFields();
 };
 byId("model-form").onsubmit = async event => {
     event.preventDefault();
     if (modelLoading) return;
     const type = byId("provider").value;
-    const preload = type === "gemma-e2b";
+    const preload = Object.hasOwn(gemmaPresets, type);
     let options = {type};
     if (preload) {
         try {
-            options = gemmaPreset(byId("e2b-source").value.trim(), byId("max-tokens").valueAsNumber || 2048);
+            const source = type === "gemma-e4b" ?
+                byId("e4b-source").value.trim() || new URL("/models/gemma-e4b/", location.href).href :
+                byId("e2b-source").value.trim();
+            options = gemmaPreset(type, source,
+                byId("max-tokens").valueAsNumber || 2048);
         } catch (error) {
             byId("model-feedback").textContent = error.message;
             return;
         }
     }
     const file = type === "wasm" ? byId("wasm-model").files[0] : undefined;
-    if (type === "api" || type === "webllm") {
+    if (type === "api" || type === "mlc") {
         options.model = byId("model-id").value.trim();
         options.maxTokens = byId("max-tokens").valueAsNumber || 2048;
     }
@@ -577,7 +583,7 @@ byId("model-form").onsubmit = async event => {
         endpoint: byId("endpoint").value.trim(), key: byId("api-key").value,
         stream: byId("streaming").checked, jsonMode: byId("json-mode").checked
     });
-    if (type === "webllm") Object.assign(options, {
+    if (type === "mlc") Object.assign(options, {
         weights: byId("weights").value.trim(), library: byId("model-lib").value.trim(),
         manifest: byId("model-manifest").value.trim(),
         gpuFeatures: byId("gpu-features").value.trim().split(/[\s,]+/).filter(Boolean),
@@ -593,7 +599,7 @@ byId("model-form").onsubmit = async event => {
     try {
         model = await call("configure", {options, file, preload});
         if (type !== "api") byId("api-key").value = "";
-        feedback = preload ? "Gemma 4 E2B is loaded and ready." : "Model settings saved.";
+        feedback = preload ? gemmaPresets[type].name + " is loaded and ready." : "Model settings saved.";
         modelDialog.close();
         await refresh();
     } catch (error) {

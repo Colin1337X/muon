@@ -16,7 +16,7 @@ Saved edits, branches, revisions, and the world state live in OPFS. The core str
 
 Use **Download user data** for a backup of the saved workspace, including personas and preferences, and the active model settings. **Restore user data** replaces the current workspace and settings after confirmation. API keys, model files, cached weights, and unsaved drafts stay outside the backup. Reattach a standalone WASM model after restoring its backup.
 
-When inactive manuscript drafts would push Muon's draft cache over its device-based RAM budget, Muon writes them to OPFS pagefiles and reads them back when you reopen the scene. One active draft and an 80-message transcript page stay available for editing and reading. Muon caches downloaded MLC model artifacts in OPFS and reuses files downloaded by earlier versions of Muon. Once E2B finishes setup, reopen Muon at the same address in the same browser profile to play offline. Keep the local launcher running while you play.
+When inactive manuscript drafts would push Muon's draft cache over its device-based RAM budget, Muon writes them to OPFS pagefiles and reads them back when you reopen the scene. One active draft and an 80-message transcript page stay available for editing and reading. Muon caches downloaded MLC model artifacts in OPFS and reuses files downloaded by earlier versions of Muon. After setup, reopen Muon at the same address in the same browser profile to use the cache offline. Keep the local launcher running while you play.
 
 OPFS paging uses explicit transfers of data the app or model can reload. The browser still enforces the limits of WASM linear memory and WebGPU buffers. Gemma's active tensors and attention cache use the compiled model's WebGPU allocator. The standalone WASM ABI below lets compatible runtimes spill their own data and page it back on demand.
 
@@ -25,7 +25,8 @@ OPFS paging uses explicit transfers of data the app or model can reload. The bro
 | Mode | Setup |
 | --- | --- |
 | Gemma 4 E2B | In **Model**, choose **Gemma 4 E2B** and select **Validate and load model**. Muon checks WebGPU and loads the catalog model before saving. The first setup downloads about 3 GB and can be cancelled. |
-| Local MLC model | Enter a WebLLM catalog ID or configure a custom MLC package. The default Qwen2.5 0.5B and supported Gemma 4 packages run in Muon's engine. Other catalog models use the legacy WebLLM compatibility path. Weights download on first use. |
+| Gemma 4 E4B | Choose **Gemma 4 E4B** and select **Validate and load model**. Use an existing HauhauCS E4B MLC folder served by the launcher, or enter its hosted directory URL. The first load caches about 5 GB. |
+| Local MLC model | Enter a model ID from the included MLC catalog or configure a custom MLC package. Existing WebLLM-format packages use Muon's engine directly. Weights download on first use. |
 | API | Use an OpenAI-compatible chat-completions URL or a base ending in `/v1`. Enter the model ID and, if required, a bearer key. Enable streaming for SSE or disable it for a JSON completion. The endpoint must allow the app's browser origin via CORS. |
 | Custom WASM | Upload a self-contained `.wasm` model implementing the ABI below. Muon keeps the module in OPFS and runs it in a dedicated worker. |
 
@@ -37,18 +38,18 @@ Enter the model directory URL and the matching WASM library URL. For artifact pa
 
 For the HauhauCS Gemma 4 E2B and E4B `q4f16_1` packages, enter `mlc-model-manifest.json`, `shader-f16`, and `384` MiB in the corresponding Model fields.
 
-The E2B preset also accepts a hosted copy of the HauhauCS package. In that case, supply just its model directory URL and keep the matching WASM file in that directory.
+The E2B and E4B presets resolve the manifest and matching WASM file automatically for the HauhauCS packages below. To serve an existing E4B folder from the extracted app, run `Start-Muon.cmd --e4b-dir "E:/path/to/gemma4-e4b-q4f16_1-MLC-audio-fix"` on Windows or `python3 serve.py --e4b-dir /path/to/gemma4-e4b-q4f16_1-MLC-audio-fix` on macOS or Linux. Leave the E4B URL blank in Model settings to use that folder. The ZIP contains the app and runtime. Obtain the model package separately.
 
 | Model directory | Matching WASM library |
 | --- | --- |
 | `gemma4-e2b-q4f16_1-MLC` | `gemma4-e2b-q4f16_1-webgpu.wasm` |
 | `gemma4-e4b-q4f16_1-MLC-audio-fix` | `gemma4-e4b-q4f16_1-audio-fix-webgpu.wasm` |
 
-Muon's engine owns prefill, decoding, sampling, and tool handling. C23 compiled to WASM selects tokens from the 64 strongest eligible logits. The engine uses TVM's browser host to run the package's existing compiled WebGPU kernels, and XGrammar to constrain schema-driven output. A custom package with a supported Gemma 4 artifact or legacy Qwen2 chat template can take this path. Other custom formats keep the WebLLM fallback. See the [MLC runtime notice](vendor/mlc/NOTICE.md) and [legacy runtime notice](vendor/webllm/NOTICE.md) for dependency versions and attribution.
+Muon's engine owns prefill, decoding, sampling, and tool handling. C23 compiled to WASM selects tokens from the 64 strongest eligible logits. The engine uses TVM's browser host to run the package's existing compiled WebGPU kernels and XGrammar to constrain schema-driven output. Compatible packages need an MLC text chat configuration, a generation-capable WebGPU library, and matching tokenizer and weight files. Audio and image inputs stay outside Muon's text interface. See the [MLC runtime notice](vendor/mlc/NOTICE.md) for dependency versions and attribution.
 
 ### Gemma 4 roleplay tools
 
-1. Load the **Gemma 4 E2B** preset or enable **Gemma 4 roleplay tools** on a compatible custom model. Create a Roleplay story.
+1. Load a **Gemma 4** preset or enable **Gemma 4 roleplay tools** on a compatible custom model. Create a Roleplay story.
 2. Choose **Build world**, enter a premise, and choose **Generate a draft**. Review the result, then choose **Accept this draft**. For exact room and party sizes, set the counts under **More world-building options** before generating.
 3. Ask where you are or write a turn such as “I roll two six-sided dice to see how the repair goes.” Muon validates the model’s tool arguments before dispatch. The turn shows the actual roll or lookup, and **Prompt trace** shows the full result.
 

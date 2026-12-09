@@ -2,11 +2,12 @@ import "./vendor/mlc/tvm.mjs";
 import "./vendor/mlc/tokenizers.mjs";
 import loadSampler from "./sampling.mjs";
 import {gemmaPrompt, gemmaReply} from "./mlc-gemma.mjs";
+import {mlcPrompt} from "./mlc-prompt.mjs";
 
 const tvmHost = globalThis.tvmjs;
 const {Tokenizer} = globalThis.tokenizers;
 const cacheOptions = {cacheType: "opfs", opfsAccessMode: "auto"};
-export class UnsupportedMLCProgram extends Error {}
+const formerCacheScope = "webllm/";
 
 function modelDirectory(source) {
     const url = new URL(source);
@@ -25,7 +26,7 @@ function packageURL(path, base) {
 }
 
 function cache(scope, signal) {
-    const files = tvmHost.createArtifactCache("webllm/" + scope, cacheOptions);
+    const files = tvmHost.createArtifactCache(formerCacheScope + scope, cacheOptions);
     return (url, type = "arraybuffer") => files.fetchWithCache(url, type, signal);
 }
 
@@ -50,29 +51,42 @@ function openProgram(tvm, gpu, manifest, config) {
             const program = artifact.programs[manifest.tasks["chat.completions"].executor];
             roles = program?.exports;
         } else {
-            try { fn("prefill"); fn("decode"); }
-            catch { batch = true; }
-            roles = {create_kv_cache: "create_tir_paged_kv_cache", embed_tokens: "embed",
+            if (metadata.artifact && config.model_type === "gemma4")
+                throw new Error("Enter the Gemma model's artifact manifest alongside its compiled WASM library.");
+            const kind = metadata.kv_state_kind ?? "kv_cache";
+            if (!["kv_cache", "rnn_state", "hybrid"].includes(kind))
+                throw new Error("Unsupported MLC generation state " + kind + ".");
+            batch = kind === "hybrid";
+            if (!batch) {
+                try { fn("prefill"); fn("decode"); }
+                catch { batch = true; }
+            }
+            roles = {embed_tokens: "embed",
+                create_kv_cache: kind !== "rnn_state" && "create_tir_paged_kv_cache",
+                create_rnn_state: kind !== "kv_cache" && "create_rnn_state",
                 prefill_embeds: batch ? "batch_prefill" : "prefill", decode_embeds: batch ? "batch_decode" : "decode"};
         }
         const tokens = Boolean(roles?.prefill_tokens && roles.decode_tokens);
-        if (!roles?.create_kv_cache || !roles.embed_tokens || roles.create_rnn_state ||
+        if (!(roles?.create_kv_cache || roles?.create_rnn_state) || !roles.embed_tokens ||
             !(tokens || (roles.prefill_embeds && roles.decode_embeds)))
-            throw new Error("Muon needs an MLC generation artifact with a paged attention cache.");
+            throw new Error("This MLC library does not expose Muon's supported text generation functions.");
         const builtin = name => tvm.getGlobalFunc("vm.builtin.kv_state_" + name);
         const chunk = metadata.prefill_chunk_size;
-        const context = config.context_window_size;
-        if (!Number.isInteger(chunk) || chunk < 1 || !Number.isInteger(context) || context < chunk ||
-            config.sliding_window_size !== -1)
+        const sliding = config.sliding_window_size > 0 ? config.sliding_window_size : 0;
+        const context = config.context_window_size > 0 ? config.context_window_size : sliding ? 32768 : 0;
+        if (!Number.isInteger(chunk) || chunk < 1 || !Number.isInteger(context) || context < chunk)
             throw new Error("Unsupported MLC context configuration.");
-        const kv = fn(roles.create_kv_cache)(...[1, context, chunk, 16, 0].map(size => tvm.makeShapeTuple([size])));
-        const resources = {vm, kv,
-            params: tvm.getParamsFromCacheByName(metadata.params.map(parameter => parameter.name)),
+        const shape = size => tvm.makeShapeTuple([size]);
+        const kv = roles.create_kv_cache && fn(roles.create_kv_cache)(shape(1), shape(sliding || context),
+            shape(chunk), shape(16), shape(Number(Boolean(sliding))));
+        const rnn = roles.create_rnn_state && fn(roles.create_rnn_state)(shape(1), shape(config.max_history_size ?? 1));
+        const slide = sliding && kv && tvm.getGlobalFunc("vm.builtin.attention_kv_cache_enable_sliding_window_for_seq");
+        const resources = {vm, kv, rnn, slide,
             embed: fn(roles.embed_tokens), prefill: fn(tokens ? roles.prefill_tokens : roles.prefill_embeds),
             decode: fn(tokens ? roles.decode_tokens : roles.decode_embeds), clear: builtin("clear"),
             add: builtin("add_sequence"), begin: builtin("begin_forward"), end: builtin("end_forward")};
-        Object.values(resources).forEach(value => tvm.detachFromCurrentScope(value));
-        return {...resources, tokens, batch, chunk, context};
+        Object.values(resources).filter(Boolean).forEach(value => tvm.detachFromCurrentScope(value));
+        return {...resources, tokens, batch, chunk, context, sliding, names: metadata.params.map(parameter => parameter.name)};
     });
 }
 
@@ -88,21 +102,25 @@ export async function loadMLCEngine(record, signal, progress) {
     if (!weights.pathname.endsWith("/tensor-cache.json") || weights.search)
         throw new Error("The MLC tensor cache must be named tensor-cache.json.");
     const config = {...await configFile(packageURL(manifest?.chat_config ?? "mlc-chat-config.json", directory), "json"), ...record.overrides};
-    if (manifest ? config.model_type !== "gemma4" : config.conv_template?.name !== "qwen2")
-        throw new UnsupportedMLCProgram("This MLC package uses a different model ABI or chat template.");
+    config.conv_template = {...config.conv_template, ...config.conv_config};
+    if (typeof config.conv_template.roles?.assistant !== "string" || !config.conv_template.seps?.length)
+        throw new Error("The package needs an MLC text chat template.");
     const adapter = await navigator.gpu?.requestAdapter({powerPreference: "high-performance"});
     if (!adapter) throw new Error("Muon requires WebGPU to load this MLC package.");
-    const requiredFeatures = record.required_features ?? [];
+    const requiredFeatures = [...new Set([...(record.required_features ?? []),
+        ...(/f16/.test(config.quantization) ? ["shader-f16"] : [])])];
     const minimum = record.buffer_size_required_bytes ?? 0;
     if (requiredFeatures.some(feature => !adapter.features.has(feature)) ||
         Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < minimum)
         throw new Error("This WebGPU adapter does not meet the compiled model’s feature and buffer requirements.");
+    const sentencePiece = !config.tokenizer_files?.includes("tokenizer.json") &&
+        config.tokenizer_files?.includes("tokenizer.model");
     const [wasm, tokenizerBytes, sampler] = await Promise.all([
         cache("wasm", signal)(packageURL(record.model_lib, directory)),
-        cache("model", signal)(packageURL("tokenizer.json", directory)),
+        cache("model", signal)(packageURL(sentencePiece ? "tokenizer.model" : "tokenizer.json", directory)),
         loadSampler()
     ]);
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     const device = await adapter.requestDevice({requiredFeatures, requiredLimits: {
         maxBufferSize: adapter.limits.maxBufferSize,
         maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
@@ -116,13 +134,14 @@ export async function loadMLCEngine(record, signal, progress) {
         tvm.initWebGPU(device);
         const gpu = tvm.webgpu();
         tvm.registerInitProgressCallback(update => progress(update.text));
-        tokenizer = await Tokenizer.fromJSON(tokenizerBytes);
-        await tvm.fetchTensorCache(new URL(".", weights).href, gpu,
-            {cacheScope: "webllm/model", ...cacheOptions, signal});
-        signal.throwIfAborted();
         program = openProgram(tvm, gpu, manifest, config);
+        tokenizer = sentencePiece ? await Tokenizer.fromSentencePiece(tokenizerBytes) : await Tokenizer.fromJSON(tokenizerBytes);
+        await tvm.fetchTensorCache(new URL(".", weights).href, gpu,
+            {cacheScope: formerCacheScope + "model", ...cacheOptions, signal});
+        signal?.throwIfAborted();
+        program.params = scope(tvm, () => tvm.detachFromCurrentScope(tvm.getParamsFromCacheByName(program.names)));
         await tvm.asyncLoadWebGPUPipelines(program.vm.getInternalModule());
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
         progress("Muon inference ready on WebGPU.");
         return generation(tvm, gpu, device, tokenizer, program, config, sampler);
     } catch (error) {
@@ -134,16 +153,9 @@ export async function loadMLCEngine(record, signal, progress) {
     }
 }
 
-function qwenPrompt(request, template) {
-    const system = request.messages.find(message => message.role === "system")?.content ?? template.system_message;
-    return template.system_template.replace("{system_message}", () => system) +
-        request.messages.filter(message => message.role !== "system").map(({role, content}) =>
-            template.roles[role] + template.role_content_sep + content + template.seps[0]).join("") +
-        template.roles.assistant + template.role_empty_sep;
-}
-
 function generation(tvm, gpu, device, tokenizer, program, config, sampler) {
     const {params, kv, tokens, embed, prefill, decode} = program;
+    const states = [kv, program.rnn].filter(Boolean);
     const intTensor = (shape, values) => tvm.empty(shape, "int32", gpu).copyFrom(values);
     const stop = new Set(config.conv_template.stop_token_ids);
     let interrupted = false;
@@ -177,9 +189,11 @@ function generation(tvm, gpu, device, tokenizer, program, config, sampler) {
             const args = first || !tokens ? [input.view([1, length, input.shape[1]])] : [input];
             if (first && tokens) args.push(intTensor([1, length], ids), intTensor([1, length], new Int32Array(length)));
             if (first && program.batch) args.push(intTensor([1], [length - 1]));
-            program.begin(kv, tvm.makeShapeTuple([0]), tvm.makeShapeTuple([length]));
-            const result = (first ? prefill : decode)(...args, kv, params);
-            program.end(kv);
+            const sequence = tvm.makeShapeTuple([0]);
+            const positions = tvm.makeShapeTuple([length]);
+            for (const state of states) program.begin(state, sequence, positions);
+            const result = (first ? prefill : decode)(...args, ...states, params);
+            for (const state of states.toReversed()) program.end(state);
             const logits = result.get(0);
             return tvm.detachFromCurrentScope(tvm.empty(logits.shape, logits.dtype, tvm.cpu()).copyFrom(logits));
         });
@@ -190,12 +204,18 @@ function generation(tvm, gpu, device, tokenizer, program, config, sampler) {
         if (lost) throw new Error(lost);
         const template = config.conv_template;
         const isGemma = config.model_type === "gemma4";
-        const prompt = isGemma ? gemmaPrompt(request) : qwenPrompt(request, template);
+        if (!isGemma && request.tools?.length) throw new Error("Muon roleplay tools require a Gemma 4 model.");
+        const prompt = isGemma ? gemmaPrompt(request) : mlcPrompt(request.messages, template);
         const ids = Int32Array.from([...(template.system_prefix_token_ids ?? []), ...tokenizer.encode(prompt)]);
         if (ids.length >= program.context) throw new Error("This prompt fills the model’s context window.");
         scope(tvm, () => {
-            program.clear(kv);
-            program.add(kv, tvm.scalar(0, "int64"));
+            const sequence = tvm.scalar(0, "int64");
+            for (const state of states) {
+                program.clear(state);
+                program.add(state, sequence);
+            }
+            if (program.slide) program.slide(kv, sequence, tvm.scalar(program.sliding, "int32"),
+                tvm.scalar(Math.max(0, config.attention_sink_size ?? 0), "int32"));
         });
         const maxTokens = Math.min(request.max_tokens, program.context - ids.length);
         const output = new Int32Array(maxTokens);

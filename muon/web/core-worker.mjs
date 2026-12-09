@@ -1,5 +1,5 @@
 import loadCore from "./core.mjs";
-import {createInference} from "./inference.mjs";
+import {createInference, migrateModel} from "./inference.mjs";
 import {rayTracer} from "./rays.mjs";
 import {research} from "./research.mjs";
 import {openStorage} from "./storage.mjs";
@@ -156,11 +156,11 @@ async function boot(demo) {
     storage = await openStorage();
     inference = createInference(storage, progress => self.postMessage({progress}),
         setupProgress => self.postMessage({setupProgress}));
-    model = JSON.parse(await storage.settings() ?? '{"type":"none"}');
+    model = migrateModel(JSON.parse(await storage.settings() ?? '{"type":"none"}'));
     await inference.configure(model);
     core = await loadCore({
         muonStorage: storage, muonInference: {start: startJob, cancel: cancelJob},
-        muonLocalPlay: cue => model?.type === "webllm" && model.gemmaTools && Boolean(requestedRoleplayTool(cue))
+        muonLocalPlay: cue => model?.type === "mlc" && model.gemmaTools && Boolean(requestedRoleplayTool(cue))
     });
     core.muonRays = rayTracer(core);
     const size = storage.size;

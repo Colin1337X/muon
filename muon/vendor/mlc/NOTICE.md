@@ -9,3 +9,5 @@ Muon uses standalone packages published by MLC AI to execute compiled model arti
 | grammar.mjs | @mlc-ai/web-xgrammar | 0.1.27 |
 
 Upstream projects are [Apache TVM](https://github.com/apache/tvm), [tokenizers-cpp](https://github.com/mlc-ai/tokenizers-cpp), and [XGrammar](https://github.com/mlc-ai/xgrammar). See the adjacent licenses and TVM notice. Muon's Gemma prompt and tool parser use the Gemma 4 protocol as implemented by the Apache-licensed [WebLLM Gemma adapter](https://github.com/mlc-ai/web-llm/blob/main/src/gemma4_tools.ts).
+
+Muon preserves model identifiers, package URLs, and device information from the Apache-licensed MLC catalog distributed by earlier Muon builds. The catalog is model data.
