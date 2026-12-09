@@ -1117,6 +1117,12 @@ static Json *decode_card(const unsigned char *p, size_t n)
     release(&decoded);
     return card;
 }
+static bool png_keyword(const unsigned char *data, size_t len, const char *name)
+{
+    if (len != strlen(name)) return false;
+    for (size_t i = 0; i < len; i++) if (tolower(data[i]) != name[i]) return false;
+    return true;
+}
 static Json *png_card(const unsigned char *p, size_t total)
 {
     Json *v2 = NULL;
@@ -1126,8 +1132,8 @@ static Json *png_card(const unsigned char *p, size_t total)
         const unsigned char *d = p + i + 8;
         if (!memcmp(p + i + 4, "tEXt", 4) || !memcmp(p + i + 4, "iTXt", 4)) {
             const unsigned char *zero = memchr(d, 0, len);
-            bool v3 = zero && zero - d == 4 && !memcmp(d, "ccv3", 4);
-            if (zero && (v3 || (zero - d == 5 && !memcmp(d, "chara", 5)))) {
+            bool v3 = zero && png_keyword(d, (size_t)(zero - d), "ccv3");
+            if (zero && (v3 || png_keyword(d, (size_t)(zero - d), "chara"))) {
                 const unsigned char *payload = zero + 1, *end = d + len;
                 if (p[i + 4] == 'i') {
                     if (end - payload < 2 || *payload != 0) { i += len + 12; continue; }
@@ -1138,6 +1144,10 @@ static Json *png_card(const unsigned char *p, size_t total)
                     }
                 }
                 Json *card = payload ? decode_card(payload, (size_t)(end - payload)) : NULL;
+                if (card && !*js(at(card, "data"), "name") && !*js(card, "name")) {
+                    cJSON_Delete(card);
+                    card = NULL;
+                }
                 if (card && v3) { cJSON_Delete(v2); return card; }
                 if (card) { cJSON_Delete(v2); v2 = card; }
             }
@@ -1187,6 +1197,7 @@ static Json *import_card(Workspace *ws, const Json *input)
     const char *greeting = js(data, "first_mes");
     if (!*greeting) greeting = js(data, "firstMessage");
     Json *story = story_add(ws, name, cJSON_Duplicate(data, true));
+    if (!strcmp(js(input, "spec"), "chara_card_v3")) set(story, "cardSpec", "chara_card_v3");
     if (*greeting) push_card_greeting(ws, story, greeting);
     int head = number(story, "head");
     Json *alt, *alternates = at(data, "alternate_greetings");
@@ -1317,84 +1328,108 @@ static Json *import_journal(Workspace *ws, char *input)
     return story;
 }
 
+static bool tavern_message(const Json *row)
+{
+    return cJSON_IsString(at(row, "mes")) &&
+        (cJSON_IsBool(at(row, "is_user")) || cJSON_IsTrue(at(row, "is_system")));
+}
+
+static void copy_field(Json *out, const Json *in, const char *field)
+{
+    const Json *value = at(in, field);
+    if (value) put(out, field, cJSON_Duplicate(value, true));
+}
+
+static int tavern_push(Workspace *ws, Json *story, int parent, const Json *row, const Json *details,
+                       const char *content)
+{
+    bool user = cJSON_IsTrue(at(row, "is_user"));
+    int id = story_push(ws, story, parent, user ? "user" : "assistant", content);
+    Json *node = story_pick(story, id);
+    if (*js(row, "name")) set(node, "speaker", js(row, "name"));
+    if (cJSON_IsTrue(at(row, "is_system"))) put(node, "is_system", cJSON_CreateTrue());
+    if (cJSON_IsTrue(at(row, "is_system")) || cJSON_IsTrue(at(row, "is_hidden")))
+        put(node, "hidden", cJSON_CreateTrue());
+    copy_field(node, details, "send_date");
+    copy_field(node, details, "extra");
+    if (*js(at(node, "extra"), "reasoning")) set(node, "reasoning", js(at(node, "extra"), "reasoning"));
+    return id;
+}
+
+static const char *tavern_name(const char *name, const char *fallback)
+{
+    return *name && strcmp(name, "unused") ? name : fallback;
+}
+
 static Json *import_sillytavern(Workspace *ws, const char *input)
 {
-    const char *following = strchr(input, '\n');
-    if (!following) return NULL;
-    Text first = {0};
-    append_n(&first, input, (size_t)(following - input));
-    Json *header = cJSON_ParseWithOpts(str(&first), NULL, 1);
-    release(&first);
-    const char *character = js(header, "character_name"), *player = js(header, "user_name");
-    if (!*character || !*player || cJSON_IsTrue(at(header, "is_group")) || at(header, "group_id")) {
-        cJSON_Delete(header);
-        return NULL;
+    Json *header = NULL, *rows = cJSON_CreateArray();
+    for (const char *line = input; *line;) {
+        const char *end = strchr(line, '\n');
+        if (!end) end = line + strlen(line);
+        while (line < end && isspace((unsigned char)*line)) line++;
+        if (line != end) {
+            Text text = {0};
+            append_n(&text, line, (size_t)(end - line));
+            Json *row = cJSON_ParseWithOpts(str(&text), NULL, true);
+            release(&text);
+            if (tavern_message(row)) cJSON_AddItemToArray(rows, row);
+            else if (!header && !rows->child && (cJSON_IsObject(at(row, "chat_metadata")) ||
+                (*js(row, "character_name") && *js(row, "user_name")))) header = row;
+            else { cJSON_Delete(row); goto invalid; }
+        }
+        line = *end ? end + 1 : end;
     }
-    bool dirty = ws->dirty;
+    if (!rows->child) goto invalid;
+    const char *character = "", *player = "";
+    Json *row;
+    cJSON_ArrayForEach(row, rows) {
+        if (cJSON_IsTrue(at(row, "is_user"))) { if (!*player) player = js(row, "name"); }
+        else if (!cJSON_IsTrue(at(row, "is_system")) && !*character) character = js(row, "name");
+    }
+    character = tavern_name(js(header, "character_name"), tavern_name(character, "Narrator"));
+    player = tavern_name(js(header, "user_name"), tavern_name(player, "You"));
     Json *card = NULL, *other;
     cJSON_ArrayForEach(other, at(ws->root, "stories")) {
-        Json *source = at(other, "card");
-        if (!strcmp(js(source, "name"), character)) {
-            card = cJSON_Duplicate(source, true);
-            break;
-        }
+        const Json *candidate = at(other, "card");
+        if (!strcmp(js(candidate, "name"), character)) { card = cJSON_Duplicate(candidate, true); break; }
     }
-    if (!card) {
-        card = cJSON_CreateObject();
-        set(card, "name", character);
+    if (!card) { card = cJSON_CreateObject(); set(card, "name", character); }
+    const char *title = js(at(header, "chat_metadata"), "chat_name");
+    Json *story = story_add(ws, *title ? title : character, card);
+    if (other) {
+        copy_field(story, other, "cardSpec");
+        copy_field(story, other, "lore");
     }
-    Json *story = story_add(ws, character, card);
     Json *persona = cJSON_CreateObject();
     set(persona, "name", player);
     put(story, "persona", persona);
-    cJSON_Delete(header);
-    const char *line = following + 1;
-    bool valid = true;
-    while (*line && valid) {
-        const char *end = strchr(line, '\n');
-        if (!end) end = line + strlen(line);
-        Text row = {0};
-        append_n(&row, line, (size_t)(end - line));
-        line = *end ? end + 1 : end;
-        if (!*str(&row) || !strcmp(str(&row), "\r")) { release(&row); continue; }
-        Json *message = cJSON_ParseWithOpts(str(&row), NULL, 1);
-        release(&row);
-        if (!cJSON_IsString(at(message, "mes")) || !cJSON_IsBool(at(message, "is_user")) ||
-            at(message, "group_id")) {
-            cJSON_Delete(message);
-            valid = false;
-            break;
-        }
+    copy_field(story, header, "chat_metadata");
+    cJSON_ArrayForEach(row, rows) {
         int parent = number(story, "head"), head = 0;
-        bool user = cJSON_IsTrue(at(message, "is_user"));
-        bool hidden = cJSON_IsTrue(at(message, "is_system")) || cJSON_IsTrue(at(message, "is_hidden"));
-        const char *role = user ? "user" : "assistant";
-        Json *swipes = at(message, "swipes"), *swipe;
-        if (!user && cJSON_IsArray(swipes)) {
-            int slot = 0, picked = number(message, "swipe_id");
+        const Json *swipes = at(row, "swipes"), *swipe;
+        if (!cJSON_IsTrue(at(row, "is_user")) && cJSON_IsArray(swipes)) {
+            int slot = 0, picked = number(row, "swipe_id");
             cJSON_ArrayForEach(swipe, swipes) {
                 if (cJSON_IsString(swipe)) {
-                    const char *content = slot == picked ? js(message, "mes") : swipe->valuestring;
-                    int id = story_push(ws, story, parent, role, content);
+                    const Json *info = slot == picked ? row : cJSON_GetArrayItem(at(row, "swipe_info"), slot);
+                    int id = tavern_push(ws, story, parent, row, info,
+                        slot == picked ? js(row, "mes") : swipe->valuestring);
                     if (slot == picked) head = id;
-                    if (hidden) put(story_pick(story, id), "hidden", cJSON_CreateTrue());
                 }
                 slot++;
             }
         }
-        if (!head) {
-            head = story_push(ws, story, parent, role, js(message, "mes"));
-            if (hidden) put(story_pick(story, head), "hidden", cJSON_CreateTrue());
-        }
+        if (!head) head = tavern_push(ws, story, parent, row, row, js(row, "mes"));
         integer(story, "head", head);
-        cJSON_Delete(message);
     }
-    if (!valid || !number(story, "head")) {
-        cJSON_Delete(cJSON_DetachItemViaPointer(at(ws->root, "stories"), story));
-        ws->dirty = dirty;
-        return NULL;
-    }
+    cJSON_Delete(rows);
+    cJSON_Delete(header);
     return story;
+invalid:
+    cJSON_Delete(rows);
+    cJSON_Delete(header);
+    return NULL;
 }
 
 Json *workspace_import(Workspace *ws, const char *path, Text *error)
@@ -1459,11 +1494,221 @@ Json *workspace_import_data(Workspace *ws, const char *name, const char *data, s
                 ws->dirty = true;
             }
         }
+    } else if (tavern_message(input)) {
+        const char *json = size >= 3 && !memcmp(data, "\xef\xbb\xbf", 3) ? data + 3 : data;
+        result = import_sillytavern(ws, json);
     } else if (story_lorebook(input)) result = import_lorebook(ws, input, name);
     else if (input) result = import_card(ws, input);
-    if (!result && !error->len) append(error, "Expected a workspace, journal, solo SillyTavern chat, JSON/PNG card, or World Info JSON.");
+    if (!result && !error->len) append(error, "Expected a workspace, journal, SillyTavern JSONL chat, JSON/PNG card, or World Info JSON.");
     cJSON_Delete(input);
     return result;
+}
+
+static bool tavern_line(Text *output, Json *row)
+{
+    char *json = cJSON_PrintUnformatted(row);
+    cJSON_Delete(row);
+    if (!json) return false;
+    size_t length = strlen(json);
+    const bool ok = output->len < FILE_LIMIT && length < FILE_LIMIT - output->len;
+    if (ok) { append_n(output, json, length); append(output, "\n"); }
+    cJSON_free(json);
+    return ok;
+}
+
+static Json *tavern_extra(const Json *node)
+{
+    const Json *source = at(node, "extra");
+    Json *extra = cJSON_IsObject(source) ? cJSON_Duplicate(source, true) : cJSON_CreateObject();
+    if (*js(node, "reasoning")) set(extra, "reasoning", js(node, "reasoning"));
+    return extra;
+}
+
+static bool tavern_chat(const Json *story, int head, Text *output)
+{
+    const int count = cJSON_GetArraySize(at(story, "nodes"));
+    if (head < 1 || head > count) return false;
+    const char *character = tavern_name(js(at(story, "card"), "name"), js(story, "title"));
+    const char *user = tavern_name(js(at(story, "persona"), "name"), "You");
+    Json *header = cJSON_CreateObject();
+    const Json *source = at(story, "chat_metadata");
+    Json *meta = cJSON_IsObject(source) ? cJSON_Duplicate(source, true) : cJSON_CreateObject();
+    cJSON_DeleteItemFromObjectCaseSensitive(meta, "integrity");
+    set(meta, "chat_name", js(story, "title"));
+    put(header, "chat_metadata", meta);
+    set(header, "user_name", user);
+    set(header, "character_name", character);
+    if (!tavern_line(output, header)) return false;
+
+    const Json **nodes = calloc((size_t)count + 1, sizeof *nodes);
+    int *path = calloc((size_t)count, sizeof *path);
+    int *first = calloc((size_t)count + 1, sizeof *first);
+    int *next = calloc((size_t)count + 1, sizeof *next);
+    bool ok = nodes && path && first && next;
+    if (ok) {
+        const Json *node;
+        int index = 0, length = 0;
+        cJSON_ArrayForEach(node, at(story, "nodes")) nodes[++index] = node;
+        for (int i = count; i > 0; i--) {
+            int parent = number(nodes[i], "parent");
+            if (parent >= 0 && parent < i) { next[i] = first[parent]; first[parent] = i; }
+        }
+        for (int i = head; i > 0;) {
+            path[length++] = i;
+            int parent = number(nodes[i], "parent");
+            i = parent < i ? parent : 0;
+        }
+        while (length && ok) {
+            const int id = path[--length];
+            node = nodes[id];
+            const bool human = !strcmp(js(node, "role"), "user");
+            const char *speaker = js(node, "speaker");
+            Json *row = cJSON_CreateObject();
+            set(row, "name", *speaker ? speaker : human ? user : character);
+            set(row, "mes", js(node, "content"));
+            put(row, "is_user", cJSON_CreateBool(human));
+            copy_field(row, node, "is_system");
+            if (cJSON_IsTrue(at(node, "hidden"))) put(row, "is_hidden", cJSON_CreateTrue());
+            copy_field(row, node, "send_date");
+            put(row, "extra", tavern_extra(node));
+            const int parent = number(node, "parent");
+            if (!human && parent >= 0 && parent < id && !cJSON_IsTrue(at(node, "hidden"))) {
+                Json *swipes = cJSON_CreateArray(), *details = cJSON_CreateArray();
+                int selected = 0, slot = 0;
+                for (int i = first[parent]; i; i = next[i]) {
+                    const Json *alternate = nodes[i];
+                    if (strcmp(js(alternate, "role"), "assistant") ||
+                        strcmp(js(alternate, "speaker"), speaker) || cJSON_IsTrue(at(alternate, "hidden"))) continue;
+                    if (i == id) selected = slot;
+                    slot++;
+                    cJSON_AddItemToArray(swipes, cJSON_CreateString(js(alternate, "content")));
+                    Json *detail = cJSON_CreateObject();
+                    copy_field(detail, alternate, "send_date");
+                    put(detail, "extra", tavern_extra(alternate));
+                    cJSON_AddItemToArray(details, detail);
+                }
+                if (cJSON_GetArraySize(swipes) > 1) {
+                    integer(row, "swipe_id", selected);
+                    put(row, "swipes", swipes);
+                    put(row, "swipe_info", details);
+                } else { cJSON_Delete(swipes); cJSON_Delete(details); }
+            }
+            ok = tavern_line(output, row);
+        }
+    }
+    free(nodes); free(path); free(first); free(next);
+    return ok;
+}
+
+static void tavern_alias(Json *out, const Json *source, const char *target, const char *original)
+{
+    const Json *value = at(source, original);
+    if (!at(out, target) && value) put(out, target, cJSON_Duplicate(value, true));
+}
+
+static void tavern_card_lore(Json *card, const Json *lore)
+{
+    if (!story_lorebook(lore)) return;
+    Json *book = ensure(card, "character_book", false);
+    Json *entries = at(book, "entries");
+    if (cJSON_IsObject(entries)) {
+        Json *array = cJSON_CreateArray();
+        const Json *entry;
+        cJSON_ArrayForEach(entry, entries) cJSON_AddItemToArray(array, cJSON_Duplicate(entry, true));
+        put(book, "entries", array);
+    }
+    entries = ensure(book, "entries", true);
+    const Json *entry;
+    cJSON_ArrayForEach(entry, at(lore, "entries")) {
+        Json *copy = cJSON_Duplicate(entry, true);
+        tavern_alias(copy, entry, "keys", "key");
+        tavern_alias(copy, entry, "secondary_keys", "keysecondary");
+        tavern_alias(copy, entry, "insertion_order", "order");
+        tavern_alias(copy, entry, "name", "comment");
+        tavern_alias(copy, entry, "case_sensitive", "caseSensitive");
+        tavern_alias(copy, entry, "match_whole_words", "matchWholeWords");
+        tavern_alias(copy, entry, "scan_depth", "scanDepth");
+        if (!cJSON_IsArray(at(copy, "keys"))) put(copy, "keys", cJSON_CreateArray());
+        if (!cJSON_IsNumber(at(copy, "insertion_order"))) integer(copy, "insertion_order", 0);
+        if (!cJSON_IsBool(at(copy, "enabled"))) put(copy, "enabled", cJSON_CreateBool(!cJSON_IsTrue(at(entry, "disable"))));
+        if (cJSON_IsNumber(at(copy, "position")))
+            set(copy, "position", number(copy, "position") == 1 ? "after_char" : "before_char");
+        if (!cJSON_IsObject(at(copy, "extensions"))) put(copy, "extensions", cJSON_CreateObject());
+        cJSON_AddItemToArray(entries, copy);
+    }
+}
+
+static Json *tavern_card(const Json *story)
+{
+    Json *root = cJSON_CreateObject(), *card = cJSON_Duplicate(at(story, "card"), true);
+    if (!cJSON_IsObject(card)) { cJSON_Delete(card); card = cJSON_CreateObject(); }
+    if (!*js(card, "name")) set(card, "name", js(story, "title"));
+    if (!*js(card, "first_mes") && *js(card, "firstMessage")) set(card, "first_mes", js(card, "firstMessage"));
+    tavern_alias(card, card, "alternate_greetings", "greetings");
+    const char *fields[] = {"description", "personality", "scenario", "first_mes", "mes_example",
+        "creator_notes", "system_prompt", "post_history_instructions", "creator", "character_version"};
+    for (size_t i = 0; i < sizeof fields / sizeof *fields; i++)
+        if (!cJSON_IsString(at(card, fields[i]))) set(card, fields[i], "");
+    if (!cJSON_IsArray(at(card, "alternate_greetings"))) put(card, "alternate_greetings", cJSON_CreateArray());
+    if (!cJSON_IsArray(at(card, "tags"))) put(card, "tags", cJSON_CreateArray());
+    if (!cJSON_IsObject(at(card, "extensions"))) put(card, "extensions", cJSON_CreateObject());
+    tavern_card_lore(card, at(story, "lore"));
+    bool v3 = !strcmp(js(story, "cardSpec"), "chara_card_v3");
+    set(root, "spec", v3 ? "chara_card_v3" : "chara_card_v2");
+    set(root, "spec_version", v3 ? "3.0" : "2.0");
+    put(root, "data", card);
+    return root;
+}
+
+static Json *tavern_lore(const Json *story)
+{
+    const Json *lore = at(story, "lore");
+    Json *root = cJSON_IsObject(lore) ? cJSON_Duplicate(lore, true) : cJSON_CreateObject();
+    Json *entries = cJSON_CreateObject();
+    put(root, "entries", entries);
+    const Json *books[] = {at(at(story, "card"), "character_book"), at(story, "lore")};
+    int count = 0;
+    for (size_t i = 0; i < sizeof books / sizeof *books; i++) {
+        const Json *entry;
+        cJSON_ArrayForEach(entry, at(books[i], "entries")) {
+            Json *copy = cJSON_Duplicate(entry, true);
+            char key[32];
+            snprintf(key, sizeof key, "%d", count);
+            integer(copy, "uid", count++);
+            if (!at(copy, "key")) put(copy, "key", at(entry, "keys") ?
+                cJSON_Duplicate(at(entry, "keys"), true) : cJSON_CreateArray());
+            if (!at(copy, "keysecondary")) put(copy, "keysecondary", at(entry, "secondary_keys") ?
+                cJSON_Duplicate(at(entry, "secondary_keys"), true) : cJSON_CreateArray());
+            if (!at(copy, "comment")) set(copy, "comment", js(entry, "name"));
+            if (!at(copy, "order")) integer(copy, "order", number(entry, "insertion_order"));
+            if (!at(copy, "disable")) put(copy, "disable", cJSON_CreateBool(cJSON_IsFalse(at(entry, "enabled"))));
+            tavern_alias(copy, entry, "caseSensitive", "case_sensitive");
+            tavern_alias(copy, entry, "matchWholeWords", "match_whole_words");
+            tavern_alias(copy, entry, "scanDepth", "scan_depth");
+            if (cJSON_IsString(at(entry, "position"))) integer(copy, "position",
+                !strcmp(js(entry, "position"), "after_char") ? 1 : 0);
+            cJSON_AddItemToObject(entries, key, copy);
+        }
+    }
+    return root;
+}
+
+bool story_export_tavern(const Json *story, int head, const char *kind, Text *output)
+{
+    if (!story) return false;
+    if (!strcmp(kind, "chat")) return tavern_chat(story, head, output);
+    if (!strcmp(kind, "card")) return tavern_line(output, tavern_card(story));
+    if (!strcmp(kind, "lore")) return tavern_line(output, tavern_lore(story));
+    return false;
+}
+
+bool story_save_tavern(const Json *story, int head, const char *kind, const char *path)
+{
+    Text output = {0};
+    const bool ok = story_export_tavern(story, head, kind, &output) &&
+        write_file(path, str(&output), false);
+    release(&output);
+    return ok;
 }
 
 static bool inside(const char *path, const char *scope)

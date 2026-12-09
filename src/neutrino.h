@@ -93,6 +93,8 @@ Json *story_find(const Workspace *ws, const char *id);
 int story_push(Workspace *ws, Json *story, int parent, const char *role, const char *content);
 int story_try_push(Workspace *ws, Json *story, int parent, const char *role, const char *content);
 bool story_lorebook(const Json *input);
+bool story_export_tavern(const Json *story, int head, const char *kind, Text *output);
+bool story_save_tavern(const Json *story, int head, const char *kind, const char *path);
 void story_expand_names(const Json *story, const char *source, Text *out);
 Json *story_path(const Json *story, int head);
 Json *story_path_tail(const Json *story, int head, int limit);

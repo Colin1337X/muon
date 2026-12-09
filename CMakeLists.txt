@@ -124,6 +124,16 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME prompt_budget COMMAND prompt_budget_test)
 
+    add_executable(sillytavern_roundtrip_test tests/sillytavern_roundtrip.c src/workspace.c third_party/cjson/cJSON.c)
+    target_include_directories(sillytavern_roundtrip_test PRIVATE src third_party/cjson)
+    if(MSVC)
+        target_compile_definitions(sillytavern_roundtrip_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT WIN32)
+        target_compile_definitions(sillytavern_roundtrip_test PRIVATE _POSIX_C_SOURCE=200809L _XOPEN_SOURCE=700)
+        target_link_libraries(sillytavern_roundtrip_test PRIVATE m)
+    endif()
+    add_test(NAME sillytavern_roundtrip COMMAND sillytavern_roundtrip_test)
+
     add_executable(scene_physics_test tests/scene_physics.c src/physics.c src/rigid.c src/rigid_spin.c src/spill.c src/runoff.c
         src/physics_flow.c src/physics_models.c src/mass_transfer.c
         src/measurements.c src/ray_gpu.c src/parallel.c src/simulation.c src/scenario.c src/parameter.c

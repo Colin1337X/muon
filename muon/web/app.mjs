@@ -341,9 +341,9 @@ function render(next) {
     if (showPanel) drawer("tools", true);
 }
 
-async function download(route, name) {
+async function download(route, name, body) {
     try {
-        const blob = await (await request(route)).blob();
+        const blob = await (await request(route, body)).blob();
         const url = URL.createObjectURL(blob);
         const link = element("a");
         link.href = url;
@@ -459,6 +459,11 @@ byId("latest").onclick = () => {
     writeMessages(state);
     content.scrollTop = content.scrollHeight;
 };
+document.querySelectorAll("[data-tavern]").forEach(node => {
+    const kind = node.dataset.tavern;
+    node.onclick = () => download("tavern",
+        kind === "chat" ? "sillytavern-chat.jsonl" : "sillytavern-" + kind + ".json", {kind});
+});
 document.querySelectorAll("[data-download]").forEach(node => {
     node.onclick = () => download(node.dataset.download,
         node.dataset.download === "export-user" ? "muon-user-data.json" : "muon-workspace.json");

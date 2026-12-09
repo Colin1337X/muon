@@ -164,6 +164,7 @@ static void parse_headers(const Browser *web, BrowserClient *client)
         {"/api/lore", true, BROWSER_LORE}, {"/api/preset", true, BROWSER_PRESET},
         {"/api/export", false, BROWSER_EXPORT}, {"/api/trace", false, BROWSER_TRACE},
         {"/api/candidate", false, BROWSER_CANDIDATE},
+        {"/api/tavern", true, BROWSER_TAVERN},
         {"/api/connect", true, BROWSER_CONNECT}, {"/api/admin", true, BROWSER_ADMIN},
         {"/api/sync", false, BROWSER_SYNC}, {"/api/sync", true, BROWSER_SYNC_WRITE},
         {"/api/terminal", true, BROWSER_TERMINAL}, {"/api/sync/revision", false, BROWSER_REVISION},
@@ -204,6 +205,7 @@ static void handle_request(const Browser *web, BrowserClient *client, App *app)
     const char *type = "application/json; charset=utf-8", *name = NULL;
     if (status != 200) type = "text/plain; charset=utf-8";
     else if (client->route == BROWSER_EXPORT) name = "neutrino-workspace.json";
+    else if (client->route == BROWSER_TAVERN) type = "application/octet-stream";
     else if (client->route == BROWSER_TRACE || client->route == BROWSER_CANDIDATE) {
         type = "text/plain; charset=utf-8";
         name = client->route == BROWSER_TRACE ? "neutrino-trace.txt" : "neutrino-candidate.txt";

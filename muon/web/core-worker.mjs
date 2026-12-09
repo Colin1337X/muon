@@ -7,7 +7,7 @@ import {openStorage} from "./storage.mjs";
 import {requestedRoleplayTool, rollDice} from "./gemma-tools.mjs";
 import {backupModel, parseUserData} from "./user-data.mjs";
 
-const routes = ["state", "history", "action", "import", "lore", "preset", "export", "trace", "candidate"];
+const routes = ["state", "history", "action", "import", "lore", "preset", "export", "trace", "candidate", "tavern"];
 const encoder = new TextEncoder();
 const jobs = new Map();
 let core;
