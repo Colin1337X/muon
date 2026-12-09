@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {GEMMA_E2B, GEMMA_E4B, gemmaPreset, migrateModel} from "../web/inference.mjs";
+import {GEMMA_E2B, GEMMA_E4B, gemmaPreset, migrateModel} from "../web/model-config.mjs";
 import {backupModel, parseUserData} from "../web/user-data.mjs";
 
 test("the E2B preset uses the catalog by default and resolves a hosted package", () => {

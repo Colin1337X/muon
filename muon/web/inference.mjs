@@ -1,30 +1,7 @@
 import {gemmaRoleplay, visibleGemmaText} from "./gemma-tools.mjs";
-import {catalog} from "./mlc-catalog.mjs";
+import {checkedURL, customModelRecord} from "./model-config.mjs";
 
 const MLC = new URL("./mlc-engine.mjs", import.meta.url).href;
-export const DEFAULT_MODEL = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
-export const GEMMA_E2B = "gemma-4-E2B-it-q4f16_1-MLC";
-export const GEMMA_E4B = "gemma-4-E4B-it-q4f16_1-MLC";
-const MIB = 1024 ** 2;
-export const gemmaPresets = Object.freeze({
-    "gemma-e2b": {model: GEMMA_E2B, name: "Gemma 4 E2B", library: "gemma4-e2b-q4f16_1-webgpu.wasm"},
-    "gemma-e4b": {model: GEMMA_E4B, name: "Gemma 4 E4B", library: "gemma4-e4b-q4f16_1-audio-fix-webgpu.wasm",
-        requiresSource: true}
-});
-const records = new Map(catalog.map(record => [record.model_id, record]));
-
-export function migrateModel(model) {
-    return model?.type === "webllm" ? {...model, type: "mlc"} : model;
-}
-
-export function checkedURL(value) {
-    const url = new URL(value);
-    const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    if (url.username || url.password || url.hash || (url.protocol !== "https:" && !(loopback && url.protocol === "http:")))
-        throw new Error("Use an HTTPS URL or a loopback HTTP URL.");
-    return url;
-}
-
 function completionURL(endpoint) {
     const url = checkedURL(endpoint);
     const path = url.pathname.replace(/\/+$/, "");
@@ -32,47 +9,11 @@ function completionURL(endpoint) {
     return url;
 }
 
-export function customModelRecord(options) {
-    const {weights, library, model, manifest, gpuFeatures, bufferMiB} = options;
-    if (!weights && !library && !manifest && !gpuFeatures?.length && bufferMiB === undefined) return null;
-    if (!weights || !library) throw new Error("Enter both the custom model directory URL and its matching WASM library URL.");
-    const directory = checkedURL(weights);
-    if (!directory.pathname.endsWith("/")) directory.pathname += "/";
-    const record = {model: directory.href, model_lib: checkedURL(library).href, model_id: model};
-    if (manifest) {
-        // Resolve relative manifests after expanding a Hugging Face repository URL.
-        try { checkedURL(new URL(manifest, directory)); }
-        catch { throw new Error("Enter a manifest filename relative to the model directory or an HTTPS or loopback HTTP URL."); }
-        record.model_manifest = manifest;
-    }
-    if (gpuFeatures?.length) {
-        if (!gpuFeatures.every(feature => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(feature)))
-            throw new Error("Enter WebGPU feature names separated by commas, such as shader-f16.");
-        record.required_features = [...new Set(gpuFeatures)];
-    }
-    if (bufferMiB !== undefined) {
-        if (!Number.isSafeInteger(bufferMiB * MIB) || !Number.isInteger(bufferMiB) || bufferMiB < 1)
-            throw new Error("Enter the required storage buffer size in whole MiB.");
-        record.buffer_size_required_bytes = bufferMiB * MIB;
-    }
-    return record;
-}
-
-export function gemmaPreset(preset, source, maxTokens = 2048) {
-    const variant = Object.hasOwn(gemmaPresets, preset) && gemmaPresets[preset];
-    if (!variant) throw new Error("Unknown Gemma 4 preset.");
-    if (variant.requiresSource && !source) throw new Error("Enter the URL of your hosted Gemma 4 E4B model folder.");
-    const options = {type: "mlc", preset, model: variant.model, maxTokens, gemmaTools: true};
-    if (!source) return options;
-    const directory = checkedURL(source);
-    if (!directory.pathname.endsWith("/")) directory.pathname += "/";
-    return {...options, weights: directory.href, manifest: "mlc-model-manifest.json",
-        library: new URL(variant.library, directory).href,
-        gpuFeatures: ["shader-f16"], bufferMiB: 384};
-}
-
-export function mlcModelRecord(options) {
-    const record = customModelRecord(options) ?? records.get(options.model);
+export async function mlcModelRecord(options) {
+    const custom = customModelRecord(options);
+    if (custom) return custom;
+    const {catalog} = await import("./mlc-catalog.mjs");
+    const record = catalog.find(record => record.model_id === options.model);
     if (!record) throw new Error("Unknown MLC model ID. Enter the model directory and its matching WASM library URL.");
     return record;
 }
@@ -81,7 +22,7 @@ function modelLoadError(error, custom) {
     if (!custom) return error;
     const message = error.message || String(error);
     if (custom.model_manifest && message.includes(custom.model_manifest))
-        return new Error("Check the artifact manifest URL and the package’s matching WASM library. " + message, {cause: error});
+        return new Error("Check the artifact manifest URL and the packageâ€™s matching WASM library. " + message, {cause: error});
     if (error instanceof TypeError && /fetch|network/i.test(message))
         return new Error("Could not fetch the custom model package. Check the manifest, model directory, and WASM URLs and their CORS settings. " + message, {cause: error});
     return error;
@@ -172,8 +113,7 @@ export function createInference(storage, progress, setupProgress = progress) {
         signal?.throwIfAborted();
         if (!navigator.gpu) throw new Error("Local MLC inference requires a browser with WebGPU.");
         if (engine && engineOptions === options) return engine;
-        const custom = customModelRecord(options);
-        const record = custom ?? mlcModelRecord(options);
+        const record = await mlcModelRecord(options);
         await unloadEngine();
         signal?.throwIfAborted();
         const {loadMLCEngine} = await import(MLC);
@@ -181,7 +121,7 @@ export function createInference(storage, progress, setupProgress = progress) {
             engine = await loadMLCEngine(record, signal, setup ? setupProgress : progress);
         } catch (error) {
             signal?.throwIfAborted();
-            throw modelLoadError(error, custom);
+            throw modelLoadError(error, options.weights ? record : null);
         }
         engineOptions = options;
         return engine;

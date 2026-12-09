@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {customModelRecord, mlcModelRecord} from "../web/inference.mjs";
+import {mlcModelRecord} from "../web/inference.mjs";
+import {customModelRecord} from "../web/model-config.mjs";
 import {mlcPrompt} from "../web/mlc-prompt.mjs";
 
 const custom = {
@@ -9,11 +10,11 @@ const custom = {
     library: "http://127.0.0.1:7047/models/example/model.wasm"
 };
 
-test("catalog and custom entries resolve without a WebLLM engine", () => {
+test("catalog and custom entries resolve without a WebLLM engine", async () => {
     assert.equal(customModelRecord({model: "catalog", weights: "", library: ""}), null);
-    const llama = mlcModelRecord({model: "Llama-3.2-1B-Instruct-q4f16_1-MLC"});
+    const llama = await mlcModelRecord({model: "Llama-3.2-1B-Instruct-q4f16_1-MLC"});
     assert.match(llama.model_lib, /Llama-3.2-1B-Instruct-q4f16_1_cs1k-webgpu\.wasm$/);
-    assert.deepEqual(mlcModelRecord(custom), {
+    assert.deepEqual(await mlcModelRecord(custom), {
         model_id: "custom", model: custom.weights + "/", model_lib: custom.library
     });
 });

@@ -1,5 +1,6 @@
 import loadCore from "./core.mjs";
-import {createInference, migrateModel} from "./inference.mjs";
+import {createInference} from "./inference.mjs";
+import {migrateModel} from "./model-config.mjs";
 import {rayTracer} from "./rays.mjs";
 import {research} from "./research.mjs";
 import {openStorage} from "./storage.mjs";

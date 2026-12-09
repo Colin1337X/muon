@@ -1,5 +1,5 @@
 import {call, captureWorkerEvents} from "./client.mjs";
-import {DEFAULT_MODEL, gemmaPreset, gemmaPresets} from "./inference.mjs";
+import {DEFAULT_MODEL, gemmaPreset, gemmaPresets} from "./model-config.mjs";
 
 const byId = id => document.getElementById(id);
 const workspace = byId("workspace");

@@ -1,4 +1,4 @@
-import {gemmaPreset, gemmaPresets, migrateModel} from "./inference.mjs";
+import {gemmaPreset, gemmaPresets, migrateModel} from "./model-config.mjs";
 
 export function backupModel(model) {
     if (!model || typeof model !== "object" || Array.isArray(model)) throw new Error("Invalid model settings in user data.");
