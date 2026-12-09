@@ -1,0 +1,236 @@
+import {gemmaRoleplay, visibleGemmaText} from "./gemma-tools.mjs";
+import {checkedURL, customModelRecord} from "./model-config.mjs";
+
+const MLC = new URL("./mlc-engine.mjs", import.meta.url).href;
+function completionURL(endpoint) {
+    const url = checkedURL(endpoint);
+    const path = url.pathname.replace(/\/+$/, "");
+    if (!path || path.endsWith("/v1")) url.pathname = (path || "/v1") + "/chat/completions";
+    return url;
+}
+
+export async function mlcModelRecord(options) {
+    const custom = customModelRecord(options);
+    if (custom) return custom;
+    const {catalog} = await import("./mlc-catalog.mjs");
+    const record = catalog.find(record => record.model_id === options.model);
+    if (!record) throw new Error("Unknown MLC model ID. Enter the model directory and its matching WASM library URL.");
+    return record;
+}
+
+function modelLoadError(error, custom) {
+    if (!custom) return error;
+    const message = error.message || String(error);
+    if (custom.model_manifest && message.includes(custom.model_manifest))
+        return new Error("Check the artifact manifest URL and the packageâ€™s matching WASM library. " + message, {cause: error});
+    if (error instanceof TypeError && /fetch|network/i.test(message))
+        return new Error("Could not fetch the custom model package. Check the manifest, model directory, and WASM URLs and their CORS settings. " + message, {cause: error});
+    return error;
+}
+
+function responseFields(packet, onDelta, metrics) {
+    if (packet.error) throw new Error(packet.error.message || "The model API returned an error.");
+    if (packet.usage) {
+        metrics.input = packet.usage.prompt_tokens || 0;
+        metrics.output = packet.usage.completion_tokens || 0;
+    }
+    const choice = packet.choices?.[0];
+    if (!choice) return;
+    const part = choice.delta ?? choice.message;
+    onDelta(typeof part?.content === "string" ? part.content : "",
+        part?.reasoning_content ?? part?.reasoning ?? "");
+    if (choice.finish_reason) metrics.clean = choice.finish_reason === "stop";
+}
+
+async function apiComplete(config, request, signal, onDelta) {
+    const metrics = {clean: false};
+    const headers = {"Content-Type": "application/json"};
+    if (config.key) headers.Authorization = "Bearer " + config.key;
+    const response = await fetch(completionURL(config.endpoint), {
+        method: "POST", headers, signal, credentials: "omit", redirect: "error",
+        body: JSON.stringify({...request, model: config.model, stream: config.stream})
+    }).catch(error => {
+        if (signal.aborted) throw signal.reason;
+        throw new Error("The model API is unreachable. Check the address and its browser CORS settings.", {cause: error});
+    });
+    if (!response.ok) throw new Error("Model API returned HTTP " + response.status + ".");
+    if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+        responseFields(await response.json(), onDelta, metrics);
+        return metrics;
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    let fields = [];
+    function line(value) {
+        if (!value && fields.length) {
+            const packet = fields.join("\n");
+            fields = [];
+            if (packet !== "[DONE]") responseFields(JSON.parse(packet), onDelta, metrics);
+        } else if (value.startsWith("data:")) {
+            fields.push(value.slice(5).replace(/^ /, ""));
+        }
+    }
+    try {
+        for (;;) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            pending += value;
+            let newline;
+            while ((newline = pending.indexOf("\n")) !== -1) {
+                line(pending.slice(0, newline).replace(/\r$/, ""));
+                pending = pending.slice(newline + 1);
+            }
+            if (pending.length > 2 * 1024 * 1024) throw new Error("Model API sent an oversized stream event.");
+        }
+        line(pending.replace(/\r$/, ""));
+        line("");
+    } finally {
+        await reader.cancel().catch(() => {});
+    }
+    return metrics;
+}
+
+export function createInference(storage, progress, setupProgress = progress) {
+    let config = {type: "none"};
+    let localQueue = Promise.resolve();
+    let engine;
+    let engineOptions;
+    let wasmWorker;
+
+    function serial(run) {
+        const result = localQueue.then(run);
+        localQueue = result.catch(() => {});
+        return result;
+    }
+
+    async function unloadEngine() {
+        const previous = engine;
+        engine = engineOptions = null;
+        if (previous) await previous.unload();
+    }
+
+    async function getEngine(options, signal, setup = false) {
+        signal?.throwIfAborted();
+        if (!navigator.gpu) throw new Error("Local MLC inference requires a browser with WebGPU.");
+        if (engine && engineOptions === options) return engine;
+        const record = await mlcModelRecord(options);
+        await unloadEngine();
+        signal?.throwIfAborted();
+        const {loadMLCEngine} = await import(MLC);
+        try {
+            engine = await loadMLCEngine(record, signal, setup ? setupProgress : progress);
+        } catch (error) {
+            signal?.throwIfAborted();
+            throw modelLoadError(error, options.weights ? record : null);
+        }
+        engineOptions = options;
+        return engine;
+    }
+
+    function wasmMessage(data, signal, onDelta = () => {}) {
+        const worker = wasmWorker;
+        return new Promise((resolve, reject) => {
+            signal.throwIfAborted();
+            function settle(error) {
+                signal.removeEventListener("abort", abort);
+                worker.onmessage = worker.onerror = null;
+                if (error) {
+                    worker.terminate();
+                    if (wasmWorker === worker) wasmWorker = null;
+                    reject(error);
+                } else resolve({clean: true});
+            }
+            function abort() { settle(signal.reason); }
+            signal.addEventListener("abort", abort, {once: true});
+            worker.onmessage = ({data: result}) => {
+                if (result.error) settle(new Error(result.error));
+                else if (result.done) settle();
+                else if (typeof result.text === "string") {
+                    try { onDelta(result.text, ""); }
+                    catch (error) { settle(error); }
+                }
+            };
+            worker.onerror = event => settle(new Error(event.message || "WASM model worker stopped."));
+            worker.postMessage(data);
+        });
+    }
+
+    async function wasmLoad(file, signal) {
+        if (!file?.size) throw new Error("Choose a custom WASM model file.");
+        wasmWorker = new Worker(new URL("./custom-model.mjs", import.meta.url), {type: "module"});
+        await wasmMessage({file}, signal);
+    }
+
+    return {
+        async configure(next, file, {preload = false, signal, persist} = {}) {
+            return serial(async () => {
+                signal?.throwIfAborted();
+                if (next.type === "api") completionURL(next.endpoint);
+                if (next.type === "mlc") customModelRecord(next);
+                if (preload) {
+                    await getEngine(next, signal, true);
+                } else await unloadEngine();
+                if (wasmWorker) { wasmWorker.terminate(); wasmWorker = null; }
+                if (file && next.type === "wasm") {
+                    await wasmLoad(file, AbortSignal.timeout(30000));
+                    await storage.saveModel(file);
+                }
+                if (next.type === "wasm" && !file && !await storage.model())
+                    throw new Error("Choose a custom WASM model file.");
+                try {
+                    signal?.throwIfAborted();
+                    await persist?.();
+                    config = next;
+                } catch (error) {
+                    if (preload) await unloadEngine().catch(() => {});
+                    throw error;
+                }
+            });
+        },
+        async complete(job, signal, onDelta, {dispatch, trace, cue} = {}) {
+            const options = config;
+            const max_tokens = job.maxTokens || options.maxTokens || 2048;
+            const request = {messages: job.messages, max_tokens};
+            const schema = job.schema;
+            if (options.type === "api") {
+                if (schema && options.jsonMode) request.response_format = {type: "json_schema",
+                    json_schema: {name: "muon_result", strict: true, schema}};
+                return apiComplete(options, request, signal, onDelta);
+            }
+            return serial(async () => {
+                signal.throwIfAborted();
+                if (options.type === "wasm") {
+                    if (!wasmWorker) await wasmLoad(await storage.model(), signal);
+                    return wasmMessage({request: {...request, model: options.model, role: job.role, schema}}, signal, onDelta);
+                }
+                if (options.type !== "mlc") throw new Error("Choose a model in Model settings first.");
+                const local = await getEngine(options, signal);
+                signal.throwIfAborted();
+                const abort = () => local.interruptGenerate();
+                signal.addEventListener("abort", abort, {once: true});
+                try {
+                    if (options.gemmaTools && dispatch && !schema)
+                        return await gemmaRoleplay(local, request, signal, onDelta, dispatch, trace, cue);
+                    if (schema) request.response_format = {type: "json_object", schema: JSON.stringify(schema)};
+                    const draft = /^(?:narrator-bootstrap|world-compiler)(?:\/|$)/.test(job.role);
+                    if (draft) request.temperature = 0.2;
+                    const stream = await local.chat.completions.create({...request, stream: true,
+                        stream_options: {include_usage: true}});
+                    const metrics = {clean: false};
+                    let body = "";
+                    for await (const packet of stream) {
+                        signal.throwIfAborted();
+                        responseFields(packet, draft ? text => {
+                            body += text;
+                            if (body.length > 2 * 1024 * 1024) throw new Error("The world draft exceeded 2 MiB.");
+                        } : onDelta, metrics);
+                    }
+                    if (draft) onDelta(visibleGemmaText(body));
+                    return metrics;
+                } finally {
+                    signal.removeEventListener("abort", abort);
+                }
+            });
+        }
+    };
+}

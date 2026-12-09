@@ -1,0 +1,8 @@
+/build*/
+/dist/
+/benchmarks/
+/.neutrino*
+*.obj
+*.exe
+.neutrino-providers.json*
+*.local-auth.json*

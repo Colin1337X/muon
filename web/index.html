@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111519">
+  <title>Neutrino</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/" aria-label="Neutrino home"><span aria-hidden="true">✦</span> Neutrino</a>
+    <nav class="modes" aria-label="Workspace mode">
+      <button id="manuscript-mode" type="button">Manuscript</button>
+      <button id="roleplay-mode" type="button">Roleplay</button>
+    </nav>
+    <div class="bar-tools">
+      <button class="mobile-library" id="library-toggle" type="button" aria-controls="library" aria-expanded="false">Library</button>
+      <button id="command-toggle" class="command-trigger" type="button" aria-haspopup="dialog">Commands <kbd>/</kbd></button>
+    </div>
+  </header>
+  <div class="workspace" id="workspace">
+    <aside class="library" id="library" aria-labelledby="library-title">
+      <div class="section-top"><h2 id="library-title">Library</h2><button id="create" type="button" aria-label="Create">+</button></div>
+      <div id="items" class="items"></div>
+      <details class="files" id="files">
+        <summary>Files</summary>
+        <div class="file-options">
+          <button type="button" data-upload="import">Import workspace or card</button>
+          <button type="button" data-upload="lore">Attach lorebook</button>
+          <button type="button" data-upload="preset">Attach preset</button>
+          <button type="button" data-upload="bootstrap-source">Add world draft source</button>
+          <button type="button" data-download="export">Download workspace</button>
+        </div>
+      </details>
+    </aside>
+    <main class="stage">
+      <div class="stage-heading">
+        <div><p id="section-label">Workspace</p><h1 id="title">Connecting…</h1></div>
+        <button id="tools-toggle" class="mobile-tools" type="button" aria-controls="tools" aria-expanded="false">Tools</button>
+      </div>
+      <div id="content" class="content">
+        <section id="roleplay" class="story" aria-label="Conversation" hidden>
+          <button type="button" id="earlier" hidden>Load earlier messages</button>
+          <div id="messages"></div>
+          <div id="stream" hidden></div>
+        </section>
+        <section id="manuscript" class="manuscript" hidden>
+          <label class="visually-hidden" for="editor">Manuscript text</label>
+          <textarea id="editor" spellcheck="true" placeholder="Begin writing here…"></textarea>
+          <div class="editor-tools">
+            <button id="save" type="button">Save manuscript</button>
+            <button id="select" type="button">Use selection</button>
+          </div>
+        </section>
+      </div>
+      <form id="composer" class="composer">
+        <label for="prompt" id="prompt-label">Prompt</label>
+        <div class="composer-line">
+          <textarea id="prompt" rows="2" placeholder="Write a message or enter a /command" required></textarea>
+          <button class="primary" type="submit">Send <span aria-hidden="true">↑</span></button>
+        </div>
+        <div class="composer-footer"><p id="status" role="status"></p><button type="button" id="cancel" hidden>Stop</button></div>
+      </form>
+    </main>
+    <aside class="tools" id="tools" aria-labelledby="tools-title">
+      <div class="section-top"><h2 id="tools-title">Workspace tools</h2><button id="close-panel" type="button" aria-label="Close tools">×</button></div>
+      <div id="quick-tools" class="quick-tools"></div>
+      <section id="panel" class="panel" hidden>
+        <h3 id="panel-title"></h3>
+        <div id="panel-actions" class="panel-actions"></div>
+        <div id="panel-body"></div>
+      </section>
+    </aside>
+  </div>
+  <dialog id="commands" aria-labelledby="commands-title">
+    <div class="dialog-top"><h2 id="commands-title">Commands</h2><form method="dialog"><button aria-label="Close commands">×</button></form></div>
+    <label class="visually-hidden" for="command-search">Search commands</label>
+    <input id="command-search" type="search" placeholder="Search commands">
+    <div id="command-results"></div>
+  </dialog>
+  <dialog id="model-menu" aria-labelledby="model-menu-title">
+    <div class="dialog-top"><h2 id="model-menu-title">Model settings</h2><button id="model-close" type="button" aria-label="Close model settings">×</button></div>
+    <form id="model-form">
+      <label for="model-provider">Provider</label>
+      <select id="model-provider">
+        <option value="0">Current provider</option>
+        <option value="1">Ollama</option>
+        <option value="2">llama.cpp</option>
+        <option value="3">OpenAI</option>
+        <option value="4">Custom URL</option>
+      </select>
+      <p id="model-current-endpoint"></p>
+      <label id="model-url-label" for="model-url">API URL</label>
+      <input id="model-url" type="url" maxlength="2048" autocomplete="off">
+      <label for="model-id">Model ID</label>
+      <input id="model-id" maxlength="160" autocomplete="off">
+      <label id="model-catalog-label" for="model-catalog">Available models</label>
+      <select id="model-catalog">
+        <option value="">Choose a model</option>
+        <option value="fetch">Fetch available models…</option>
+      </select>
+      <label id="model-key-label" for="model-key">Gateway key variable</label>
+      <input id="model-key" maxlength="160" autocomplete="off" placeholder="NEUTRINO_PROVIDER_KEY_NAME">
+      <label id="model-usage-label"><input id="model-usage" type="checkbox"> Request streaming token usage</label>
+      <label id="model-name-label" for="model-name">Save as</label>
+      <input id="model-name" maxlength="48" autocomplete="off" placeholder="Profile name (optional)">
+      <p id="model-feedback" role="status"></p>
+      <div class="panel-actions">
+        <button id="model-edit" type="button" hidden>Edit / rename</button>
+        <button id="model-test" type="button">Test connection</button>
+        <button id="model-delete" type="button" hidden>Delete</button>
+        <button id="model-apply" class="primary" type="submit">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="login" aria-labelledby="login-title">
+    <form id="login-form">
+      <h2 id="login-title">Connect to this host</h2>
+      <p>This workspace stores data and runs processing on the host.</p>
+      <label for="token">Host password</label>
+      <input id="token" type="password" autocomplete="off" required>
+      <p id="login-error" role="status"></p>
+      <button class="primary" type="submit">Connect</button>
+    </form>
+  </dialog>
+  <dialog id="connection" aria-labelledby="connection-title">
+    <form id="connection-form">
+      <h2 id="connection-title">Connect to Neutrino</h2>
+      <label for="connection-kind">Connection</label>
+      <select id="connection-kind">
+        <option value="host">A. Connect to a host</option>
+        <option value="local">B. Set up a local server</option>
+      </select>
+      <div id="connection-host-fields" class="connection-fields">
+        <label for="connection-host">Host URL</label>
+        <input id="connection-host" type="url" maxlength="1024" placeholder="https://neutrino.example">
+        <label for="connection-processing">Processing</label>
+        <select id="connection-processing">
+          <option value="client">Run on this client</option>
+          <option value="server">Run on the host</option>
+        </select>
+        <p>Workspace data syncs to the host. Use /admin to elevate after connecting.</p>
+      </div>
+      <label id="connection-password-label" for="connection-password">Password (optional)</label>
+      <input id="connection-password" type="password" maxlength="256" autocomplete="off">
+      <div id="connection-local-fields" class="connection-fields" hidden>
+        <label for="connection-admin">Create an admin password</label>
+        <input id="connection-admin" type="password" minlength="16" maxlength="256" autocomplete="new-password">
+        <p>Open /model after setup to configure the provider.</p>
+      </div>
+      <p id="connection-error" role="status"></p>
+      <div class="panel-actions">
+        <button id="connection-skip" type="button">Continue without connecting</button>
+        <button id="connection-submit" class="primary" type="submit">Connect</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="elevation" aria-labelledby="elevation-title">
+    <form id="elevation-form">
+      <h2 id="elevation-title">Admin access</h2>
+      <label for="elevation-password">Admin password</label>
+      <input id="elevation-password" type="password" maxlength="256" autocomplete="off" required>
+      <p id="elevation-error" role="status"></p>
+      <div class="panel-actions">
+        <button id="elevation-cancel" type="button">Cancel</button>
+        <button class="primary" type="submit">Elevate</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="passwords" aria-labelledby="passwords-title">
+    <form id="passwords-form">
+      <h2 id="passwords-title">Change local passwords</h2>
+      <p>Leave a password blank to keep it.</p>
+      <label for="new-admin">New admin password</label>
+      <input id="new-admin" type="password" minlength="16" maxlength="256" autocomplete="new-password">
+      <label for="confirm-admin">Repeat admin password</label>
+      <input id="confirm-admin" type="password" minlength="16" maxlength="256" autocomplete="new-password">
+      <div id="passwords-connection-fields" class="connection-fields">
+        <label for="new-connection">New connection password</label>
+        <input id="new-connection" type="password" minlength="16" maxlength="256" autocomplete="new-password">
+        <label for="confirm-connection">Repeat connection password</label>
+        <input id="confirm-connection" type="password" minlength="16" maxlength="256" autocomplete="new-password">
+      </div>
+      <label><input id="remove-connection" type="checkbox"> Remove the connection password</label>
+      <p id="passwords-error" role="status"></p>
+      <div class="panel-actions">
+        <button id="passwords-cancel" type="button">Cancel</button>
+        <button id="passwords-save" class="primary" type="submit">Save passwords</button>
+      </div>
+    </form>
+  </dialog>
+  <input id="upload" type="file" hidden>
+</body>
+</html>
