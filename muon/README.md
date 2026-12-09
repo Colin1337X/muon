@@ -81,11 +81,19 @@ void emit(uint32_t pointer, uint32_t length);
 // Optional model pagefile imports from module "muon".
 int32_t page_read(uint32_t offset, uint32_t pointer, uint32_t length);
 int32_t page_write(uint32_t offset, uint32_t pointer, uint32_t length);
+int32_t page_read64(int64_t offset, uint32_t pointer, uint32_t length);
+int32_t page_write64(int64_t offset, uint32_t pointer, uint32_t length);
+int64_t page_size64(void);
+int64_t page_limit64(void);
+int32_t page_resize64(int64_t size);
+int32_t page_flush(void);
 ```
 
 The input is UTF-8 JSON containing `messages` (OpenAI chat objects), `max_tokens`, and `role` (the Muon task). Requests may include a model ID and JSON `schema`. The model emits UTF-8 response chunks during `muon_infer` and returns zero on success. Bundle standalone weights into the model or use the custom MLC URL pair for separately hosted MLC weights.
 
-Pagefile imports transfer raw bytes between Muon's OPFS scratch file and a buffer in the model's memory. A model can use them during inference to spill a large table when a WASM allocation fails. The file starts empty when the model worker loads and is available across turns in that worker. Writes can overwrite or append bytes up to 4 GiB, subject to the browser quota. Each call transfers at most 1 MiB and returns the number of bytes transferred or `-1` on failure. Reads stop at EOF. Check for short transfers before using a page.
+Pagefile imports let a custom model spill data from its WASM heap during inference. The scratch file starts empty when the model worker loads and is available across turns in that worker. The 64-bit calls address up to **1 TiB** per file, subject to the browser's OPFS quota and available disk space. They take file offsets independently of WASM's 32-bit memory pointers. Each read or write transfers up to **8 MiB** and returns the byte count or `-1` on failure. Reads stop at EOF. Writes may grow the file, including at offsets beyond EOF. Writes and resize operations can fail if growing the file exceeds the available quota.
+
+`page_size64()` returns the file's current size in bytes. `page_limit64()` returns Muon's addressable ceiling. `page_resize64()` extends, shrinks, or clears the file, and `page_flush()` commits pending writes. Resize and flush return `0` on success or `-1` on failure. The original 32-bit calls still support up to 4 GiB and can overwrite or append within that range.
 
 The checkout includes an embedding paging fixture at `muon/tests/embedding-pagefile.c`. It pages an oversized table through a staging buffer and reads individual vectors for a dot product.
 
