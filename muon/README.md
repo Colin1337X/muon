@@ -16,22 +16,22 @@ Saved edits, branches, revisions, and the world state live in OPFS. The core str
 
 Use **Download user data** for a backup of the saved workspace, including personas and preferences, and the active model settings. **Restore user data** replaces the current workspace and settings after confirmation. API keys, model files, cached weights, and unsaved drafts stay outside the backup. Reattach a standalone WASM model after restoring its backup.
 
-When inactive manuscript drafts would push Muon's draft cache over its device-based RAM budget, Muon writes them to OPFS pagefiles and reads them back when you reopen the scene. One active draft and an 80-message transcript page stay available for editing and reading. WebLLM caches downloaded model artifacts in OPFS. Once E2B finishes setup, reopen Muon at the same address in the same browser profile to play offline. Keep the local launcher running while you play.
+When inactive manuscript drafts would push Muon's draft cache over its device-based RAM budget, Muon writes them to OPFS pagefiles and reads them back when you reopen the scene. One active draft and an 80-message transcript page stay available for editing and reading. Muon caches downloaded MLC model artifacts in OPFS and reuses files downloaded by earlier versions of Muon. Once E2B finishes setup, reopen Muon at the same address in the same browser profile to play offline. Keep the local launcher running while you play.
 
-OPFS paging uses explicit transfers of data the app or model can reload. The browser still enforces the limits of WASM linear memory and WebGPU buffers. Gemma's active tensors and attention cache use WebLLM's allocator. The standalone WASM ABI below lets compatible runtimes spill their own data and page it back on demand.
+OPFS paging uses explicit transfers of data the app or model can reload. The browser still enforces the limits of WASM linear memory and WebGPU buffers. Gemma's active tensors and attention cache use the compiled model's WebGPU allocator. The standalone WASM ABI below lets compatible runtimes spill their own data and page it back on demand.
 
 ## Inference
 
 | Mode | Setup |
 | --- | --- |
 | Gemma 4 E2B | In **Model**, choose **Gemma 4 E2B** and select **Validate and load model**. Muon checks WebGPU and loads the catalog model before saving. The first setup downloads about 3 GB and can be cancelled. |
-| WebLLM | Enter a catalog model ID or configure a custom MLC package. Muon includes a pinned, artifact-capable WebLLM runtime and loads it on demand. Weights download on first use. |
+| Local MLC model | Enter a WebLLM catalog ID or configure a custom MLC package. The default Qwen2.5 0.5B and supported Gemma 4 packages run in Muon's engine. Other catalog models use the legacy WebLLM compatibility path. Weights download on first use. |
 | API | Use an OpenAI-compatible chat-completions URL or a base ending in `/v1`. Enter the model ID and, if required, a bearer key. Enable streaming for SSE or disable it for a JSON completion. The endpoint must allow the app's browser origin via CORS. |
 | Custom WASM | Upload a self-contained `.wasm` model implementing the ABI below. Muon keeps the module in OPFS and runs it in a dedicated worker. |
 
-Muon keeps API keys in the current tab. The browser sends prompts to the selected API endpoint in API mode. WebLLM and standalone WASM compute locally. Research commands make separate network requests for public sources.
+Muon keeps API keys in the current tab. The browser sends prompts to the selected API endpoint in API mode. Local MLC and standalone WASM compute on your device. Research commands make separate network requests for public sources.
 
-### Custom WebLLM models
+### Custom MLC models
 
 Enter the model directory URL and the matching WASM library URL. For artifact packages, enter the manifest filename relative to the directory or its full URL. Serve the manifest, chat config, tokenizer, tensor cache, and weight shards together. Leave the manifest field blank for legacy packages. Clear the custom fields when switching to a catalog model.
 
@@ -44,7 +44,7 @@ The E2B preset also accepts a hosted copy of the HauhauCS package. In that case,
 | `gemma4-e2b-q4f16_1-MLC` | `gemma4-e2b-q4f16_1-webgpu.wasm` |
 | `gemma4-e4b-q4f16_1-MLC-audio-fix` | `gemma4-e4b-q4f16_1-audio-fix-webgpu.wasm` |
 
-See the [bundled runtime notice](vendor/webllm/NOTICE.md) for the runtime pin and attribution.
+Muon's engine owns prefill, decoding, sampling, and tool handling. C23 compiled to WASM selects tokens from the 64 strongest eligible logits. The engine uses TVM's browser host to run the package's existing compiled WebGPU kernels, and XGrammar to constrain schema-driven output. A custom package with a supported Gemma 4 artifact or legacy Qwen2 chat template can take this path. Other custom formats keep the WebLLM fallback. See the [MLC runtime notice](vendor/mlc/NOTICE.md) and [legacy runtime notice](vendor/webllm/NOTICE.md) for dependency versions and attribution.
 
 ### Gemma 4 roleplay tools
 
@@ -74,7 +74,7 @@ int32_t page_read(uint32_t offset, uint32_t pointer, uint32_t length);
 int32_t page_write(uint32_t offset, uint32_t pointer, uint32_t length);
 ```
 
-The input is UTF-8 JSON containing `messages` (OpenAI chat objects), `max_tokens`, and `role` (the Muon task). Requests may include a model ID and JSON `schema`. The model emits UTF-8 response chunks during `muon_infer` and returns zero on success. Bundle standalone weights into the model or use the custom WebLLM URL pair for separately hosted MLC weights.
+The input is UTF-8 JSON containing `messages` (OpenAI chat objects), `max_tokens`, and `role` (the Muon task). Requests may include a model ID and JSON `schema`. The model emits UTF-8 response chunks during `muon_infer` and returns zero on success. Bundle standalone weights into the model or use the custom MLC URL pair for separately hosted MLC weights.
 
 Pagefile imports transfer raw bytes between Muon's OPFS scratch file and a buffer in the model's memory. A model can use them during inference to spill a large table when a WASM allocation fails. The file starts empty when the model worker loads and is available across turns in that worker. Writes can overwrite or append bytes up to 4 GiB, subject to the browser quota. Each call transfers at most 1 MiB and returns the number of bytes transferred or `-1` on failure. Reads stop at EOF. Check for short transfers before using a page.
 

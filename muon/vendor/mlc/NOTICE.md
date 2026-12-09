@@ -1,0 +1,11 @@
+# Muon MLC compatibility dependencies
+
+Muon uses standalone packages published by MLC AI to execute compiled model artifacts. The browser distributions are copied byte for byte with an .mjs extension.
+
+| File | Package | Version |
+| --- | --- | --- |
+| tvm.mjs | @mlc-ai/web-runtime | 0.28.0-dev2 |
+| tokenizers.mjs | @mlc-ai/web-tokenizers | 0.1.6 |
+| grammar.mjs | @mlc-ai/web-xgrammar | 0.1.27 |
+
+Upstream projects are [Apache TVM](https://github.com/apache/tvm), [tokenizers-cpp](https://github.com/mlc-ai/tokenizers-cpp), and [XGrammar](https://github.com/mlc-ai/xgrammar). See the adjacent licenses and TVM notice. Muon's Gemma prompt and tool parser use the Gemma 4 protocol as implemented by the Apache-licensed [WebLLM Gemma adapter](https://github.com/mlc-ai/web-llm/blob/main/src/gemma4_tools.ts).

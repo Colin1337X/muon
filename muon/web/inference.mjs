@@ -1,9 +1,23 @@
 import {gemmaRoleplay, visibleGemmaText} from "./gemma-tools.mjs";
 
 const WEBLLM = new URL("./vendor/webllm/index.mjs", import.meta.url).href;
+const MLC = new URL("./mlc-engine.mjs", import.meta.url).href;
 export const DEFAULT_MODEL = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
 export const GEMMA_E2B = "gemma-4-E2B-it-q4f16_1-MLC";
 const MIB = 1024 ** 2;
+const MODEL_LIBRARIES = "https://raw.githubusercontent.com/mlc-ai/binary-mlc-llm-libs/main/web-llm-models/v0_2_87/base/";
+const E2B_RECORD = {
+    model: "https://huggingface.co/mlc-ai/gemma-4-E2B-it-q4f16_1-MLC",
+    model_id: GEMMA_E2B,
+    model_manifest: "mlc-model-manifest.json",
+    model_lib: MODEL_LIBRARIES + "gemma-4-E2B-it-q4f16_1_cs512-webgpu.wasm",
+    required_features: ["shader-f16"], buffer_size_required_bytes: 192 * MIB
+};
+const QWEN_RECORD = {
+    model: "https://huggingface.co/mlc-ai/" + DEFAULT_MODEL,
+    model_id: DEFAULT_MODEL, model_lib: MODEL_LIBRARIES + "Qwen2-0.5B-Instruct-q4f16_1_cs1k-webgpu.wasm",
+    required_features: ["shader-f16"], overrides: {context_window_size: 4096}
+};
 
 export function checkedURL(value) {
     const url = new URL(value);
@@ -164,12 +178,26 @@ export function createInference(storage, progress, setupProgress = progress) {
     async function getEngine(options, signal, setup = false) {
         signal?.throwIfAborted();
         if (!navigator.gpu) throw new Error("WebLLM requires a browser with WebGPU.");
+        if (engine && engineOptions === options) return engine;
+        const custom = customModelRecord(options);
+        const presetRecord = options.model === GEMMA_E2B ? E2B_RECORD :
+            options.model === DEFAULT_MODEL ? QWEN_RECORD : null;
+        const nativeRecord = custom ?? presetRecord;
+        if (nativeRecord) {
+            await unloadEngine();
+            const {loadMLCEngine, UnsupportedMLCProgram} = await import(MLC);
+            try {
+                engine = await loadMLCEngine(nativeRecord, signal, setup ? setupProgress : progress);
+                engineOptions = options;
+                return engine;
+            } catch (error) {
+                if (presetRecord || !(error instanceof UnsupportedMLCProgram)) throw modelLoadError(error, custom);
+            }
+        }
         const library = await (webllm ??= import(WEBLLM).catch(error => {
             webllm = undefined;
             throw error;
         }));
-        if (engine && engineOptions === options) return engine;
-        const custom = customModelRecord(options);
         const models = custom ? [custom] : library.prebuiltAppConfig.model_list;
         const record = models.find(model => model.model_id === options.model);
         if (!record) throw new Error("Unknown WebLLM model ID.");

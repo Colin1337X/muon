@@ -22,9 +22,15 @@ emcc -std=c23 -Oz -flto -D_POSIX_C_SOURCE=200809L -D_XOPEN_SOURCE=700 -D_GNU_SOU
   -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8 \
   src/{main,workspace,terminal,memory,facts,world,world_compile,world_catalog,world_sources,world_plan,ui,web,simulation,scenario,parameter,physics,rigid,rigid_spin,spill,runoff,physics_flow,physics_models,mass_transfer,measurements,prose,prompt,session,party}.c \
   third_party/cjson/cJSON.c muon/{inference,platform}.c -o "$out/core.mjs"
+emcc -std=c23 -O3 --no-entry -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=worker \
+  -sINITIAL_MEMORY=2097152 -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=67108864 \
+  -sDYNAMIC_EXECUTION=0 -sEXPORTED_FUNCTIONS=_malloc,_free,_muon_sample \
+  -sEXPORTED_RUNTIME_METHODS=HEAPF32,HEAP32 muon/sampling.c -o "$out/sampling.mjs"
 cp muon/web/* "$out/"
 mkdir -p "$out/vendor/webllm"
 cp muon/vendor/webllm/* "$out/vendor/webllm/"
+mkdir -p "$out/vendor/mlc"
+cp muon/vendor/mlc/* "$out/vendor/mlc/"
 cp muon/README.md "$out/README.md"
 cp muon/{serve.py,Start-Muon.cmd} "$out/"
 cp LICENSE "$out/LICENSE"

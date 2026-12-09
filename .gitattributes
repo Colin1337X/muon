@@ -1,2 +1,3 @@
 muon/build.sh text eol=lf
 muon/vendor/webllm/index.mjs -text -diff
+muon/vendor/mlc/*.mjs -text -diff
