@@ -23,6 +23,6 @@ fi
 mkdir -p "$out/vendor/mlc"
 cp muon/vendor/mlc/* "$out/vendor/mlc/"
 cp muon/README.md "$out/README.md"
-cp muon/{serve.py,Start-Muon.cmd} "$out/"
+cp muon/{serve.py,compress-weights.py,Start-Muon.cmd} "$out/"
 cp LICENSE "$out/LICENSE"
 cp third_party/cjson/LICENSE "$out/LICENSE-cJSON"

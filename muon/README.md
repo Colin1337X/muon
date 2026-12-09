@@ -20,6 +20,8 @@ When inactive manuscript drafts would push Muon's draft cache over its device-ba
 
 OPFS paging uses explicit transfers of data the app or model can reload. The browser still enforces the limits of WASM linear memory and WebGPU buffers. Gemma's active tensors and attention cache use the compiled model's WebGPU allocator. The standalone WASM ABI below lets compatible runtimes spill their own data and page it back on demand.
 
+Muon stores MLC weight shards as lossless gzip in OPFS. Existing raw cached shards are converted in the background while Muon is open. Each old shard is removed after its compressed copy is committed. Muon inflates one shard at a time as it uploads weights to WebGPU. GPU memory requirements stay tied to the original tensors.
+
 ## Inference
 
 | Mode | Setup |
@@ -35,6 +37,12 @@ Muon keeps API keys in the current tab. The browser sends prompts to the selecte
 ### Custom MLC models
 
 Enter the model directory URL and the matching WASM library URL. For artifact packages, enter the manifest filename relative to the directory or its full URL. Serve the manifest, chat config, tokenizer, tensor cache, and weight shards together. Leave the manifest field blank for legacy packages. Clear the custom fields when switching to a catalog model.
+
+Use the bundled Python script to make a smaller hosted copy of a model package:
+
+`python3 compress-weights.py /path/to/model /path/to/model-gzip`
+
+Serve the resulting directory as static files, including the .gz shards as opaque files. The script updates the tensor-cache paths and preserves the original package, tensor layout, model library, and modality weights. Muon caches precompressed shards directly.
 
 For the HauhauCS Gemma 4 E2B and E4B `q4f16_1` packages, enter `mlc-model-manifest.json`, `shader-f16`, and `384` MiB in the corresponding Model fields.
 
