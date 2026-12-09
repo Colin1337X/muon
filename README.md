@@ -403,13 +403,15 @@ Use `/import FILE` or `--import FILE` to bring data into a Neutrino workspace.
 | --- | --- |
 | Cherenkov v1 / Xenon v2 workspace JSON | Hierarchy, scene text, controls, revisions and Story Bible. A fresh workspace also takes the source configuration and scratchpad. |
 | rp-core v1 session JSONL | Cast and persona, messages, branches, active head, message edits, hidden flags and reasoning. |
-| Solo SillyTavern JSONL | Messages, selected swipes, alternate replies and hidden flags. An already imported matching card supplies character context. |
+| SillyTavern JSONL | Messages, speaker names, selected swipes, alternate replies, dates, and hidden flags. Older and current chat headers are accepted, including exports that infer names from the messages. Import the matching card first to carry its character context into the chat. |
 | Character cards | SillyTavern/Character Card v1–v3 JSON and PNG with uncompressed `chara` or `ccv3` metadata. Includes greetings, alternate greetings and embedded lore. |
 | SillyTavern World Info JSON | Use `/lore FILE` to attach a book to the current story or `/import FILE` to start a story with that book. Accepts both keyed objects and arrays of entries. |
 
 Card text, lore and enabled prompt blocks support `{{char}}` and `{{user}}`. The character resolves to the card nickname when present. Imported greetings use the default player name, and later prompts use the active persona. World Info supports literal primary and secondary keys, all four secondary matching modes, case and whole-word options, per-entry scan depth, and constant and disabled entries. `/lore-test TEXT` previews activation. Regex, timing, recursive activation, and SillyTavern-specific extensions and scripts are outside this compatibility layer. [SillyTavern World Info](https://docs.sillytavern.app/usage/core-concepts/worldinfo/)
 
 Imports leave the input file intact. Workspace imports with colliding paths or IDs are rejected. `/export FILE` creates a fresh JSON backup. Use the backup on another machine or reimport it into an empty workspace.
+
+To send a story back to SillyTavern, use the browser's **Files** menu or run `/tavern card card.json`, `/tavern chat chat.jsonl`, or `/tavern lore world.json` in the local TUI. Chat export follows the active branch and includes sibling assistant swipes. Group transcripts preserve speaker names when imported. Live group settings, embedded portrait files, and CHARX archives require separate handling.
 
 Neutrino is a C reimplementation of the combined core workflows. Upstream features outside this port include rp-core's automated Director, native Anthropic and Gemini dialects, RoleCall ZIP import, and Xenon's persistent job runner, recursive batch generation, and browser appearance features. Roleplay presets use their enabled prompt text.
 

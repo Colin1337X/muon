@@ -466,9 +466,9 @@ function render(next) {
     if (showPanel) drawer("tools", true);
 }
 
-async function download(route, name) {
+async function download(route, name, body) {
     try {
-        const blob = await (await request(route)).blob();
+        const blob = await (await request(route, body)).blob();
         const url = URL.createObjectURL(blob);
         const link = element("a");
         link.href = url;
@@ -567,6 +567,11 @@ byId("earlier").onclick = async () => {
         }
     } catch (error) { alertText(error); }
 };
+document.querySelectorAll("[data-tavern]").forEach(node => {
+    const kind = node.dataset.tavern;
+    node.onclick = () => download("tavern",
+        kind === "chat" ? "sillytavern-chat.jsonl" : "sillytavern-" + kind + ".json", {kind});
+});
 document.querySelectorAll("[data-download]").forEach(node => {
     node.onclick = () => download(node.dataset.download, "neutrino-workspace.json");
 });

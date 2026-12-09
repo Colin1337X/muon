@@ -127,6 +127,7 @@ const Command commands[] = {
     {"place", " ITEM [in|on|under|beside] PLACE", "Place an item relative to a nearby target"},
     {"preferences", " text", "Set workspace-wide writing preferences"},
     {"import", " file", "Import a workspace, chat, character card, or lorebook"},
+    {"tavern", " card|chat|lore file", "Export a SillyTavern card, chat, or World Info book"},
     {"export", " file", "Write a new workspace backup"},
     {"save", "", "Save the workspace"},
     {"login", "", "Connect to a hosted workspace or set up a local server"},
@@ -2377,6 +2378,7 @@ static void slash_command(App *a, char *line)
     if (*arg) *arg++ = 0;
     arg = trim_piece(arg);
     if ((a->ssh_session || a->browser) && (!strcmp(line, "import") || !strcmp(line, "export") ||
+        !strcmp(line, "tavern") ||
         !strcmp(line, "lore") || !strcmp(line, "preset") || !strcmp(line, "preview-save") ||
         !strcmp(line, "server") || (!strcmp(line, "trace") && *arg))) {
         status(a, a->browser ? "Use the browser file controls. The server address is set on the host." :
@@ -2626,6 +2628,14 @@ static void slash_command(App *a, char *line)
                 format(&a->info, "%s\n", js(r, "path"));
         if (!a->info.len) append(&a->info, "No matching scenes.");
     } else if (!strcmp(line, "import")) import_file(a, arg);
+    else if (!strcmp(line, "tavern")) {
+        char *path = arg;
+        while (*path && !isspace((unsigned char)*path)) path++;
+        if (*path) *path++ = 0;
+        path = trim_piece(path);
+        status(a, *path && story_save_tavern(a->story, number(a->story, "head"), arg, path) ?
+            "SillyTavern file exported." : "Open a story and use /tavern card|chat|lore with a new file path.");
+    }
     else if (!strcmp(line, "export")) {
         status(a, *arg && workspace_export(&a->ws, arg) ? "Workspace backup exported" :
             "Export failed. Use the path to a new file.");
@@ -3730,6 +3740,21 @@ static int browser_action(App *a, const Json *input, Text *error)
 
 static int browser_workspace_response(App *a, BrowserRoute route, const Text *input, Text *output)
 {
+    if (route == BROWSER_TAVERN) {
+        Json *options = memchr(str(input), 0, input->len) ? NULL : cJSON_ParseWithOpts(str(input), NULL, true);
+        const char *kind = js(options, "kind");
+        if (strcmp(kind, "card") && strcmp(kind, "chat") && strcmp(kind, "lore")) {
+            cJSON_Delete(options);
+            append(output, "Choose card, chat, or lore for the SillyTavern export.");
+            return 400;
+        }
+        const bool ok = story_export_tavern(a->story, number(a->story, "head"), kind, output);
+        cJSON_Delete(options);
+        if (ok) return 200;
+        clear(output);
+        append(output, "Open a story with data to export to SillyTavern.");
+        return 404;
+    }
     if (route == BROWSER_TRACE || route == BROWSER_CANDIDATE) {
         const Text *text = route == BROWSER_TRACE ? &a->trace :
             a->preview.open ? &a->preview.candidates[a->preview.current].body : NULL;
@@ -3990,11 +4015,12 @@ static int browser_response_with_admin(App *a, BrowserRoute route, const Text *i
             [BROWSER_STATE]="/api/state", [BROWSER_HISTORY]="/api/history", [BROWSER_ACTION]="/api/action",
             [BROWSER_IMPORT]="/api/import", [BROWSER_LORE]="/api/lore", [BROWSER_PRESET]="/api/preset",
             [BROWSER_EXPORT]="/api/export", [BROWSER_TRACE]="/api/trace", [BROWSER_CANDIDATE]="/api/candidate",
+            [BROWSER_TAVERN]="/api/tavern",
             [BROWSER_ADMIN]="/api/admin"
         };
         if (route <= BROWSER_ADMIN && paths[route]) {
             const bool post = route == BROWSER_ACTION || route == BROWSER_IMPORT || route == BROWSER_LORE ||
-                route == BROWSER_PRESET || route == BROWSER_ADMIN;
+                route == BROWSER_PRESET || route == BROWSER_ADMIN || route == BROWSER_TAVERN;
             int result = session_http(str(&a->session.host),paths[route],str(&a->session.password),
                                       a->request_admin ? a->request_admin : "",post ? input : nullptr,output);
             if (result == 200 || result == 400 || result == 403 || result == 404 ||
