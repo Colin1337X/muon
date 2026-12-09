@@ -1,6 +1,6 @@
 # Muon MLC compatibility dependencies
 
-Muon uses standalone packages published by MLC AI to execute compiled model artifacts. The TVM browser distribution is copied byte for byte with an .mjs extension. For the tokenizer and grammar packages, Muon stores the original WASM binaries as separate local files and changes the browser loaders to fetch them from the same directory.
+Muon uses standalone packages published by MLC AI to execute compiled model artifacts. The TVM browser host exposes a small cache adapter hook so Muon can store compressed weight shards. For the tokenizer and grammar packages, Muon stores the original WASM binaries as separate local files and changes the browser loaders to fetch them from the same directory.
 
 | File | Package | Version |
 | --- | --- | --- |

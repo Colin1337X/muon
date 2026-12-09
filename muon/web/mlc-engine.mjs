@@ -3,6 +3,7 @@ import "./vendor/mlc/tokenizers.mjs";
 import loadSampler from "./sampling.mjs";
 import {gemmaPrompt, gemmaReply} from "./mlc-gemma.mjs";
 import {mlcPrompt} from "./mlc-prompt.mjs";
+import {weightCache} from "./weight-cache.mjs";
 
 const tvmHost = globalThis.tvmjs;
 const {Tokenizer} = globalThis.tokenizers;
@@ -136,8 +137,11 @@ export async function loadMLCEngine(record, signal, progress) {
         tvm.registerInitProgressCallback(update => progress(update.text));
         program = openProgram(tvm, gpu, manifest, config);
         tokenizer = sentencePiece ? await Tokenizer.fromSentencePiece(tokenizerBytes) : await Tokenizer.fromJSON(tokenizerBytes);
+        const cacheScope = formerCacheScope + "model";
+        const shardCache = weightCache(tvmHost.createArtifactCache(cacheScope, cacheOptions),
+            tvmHost.createArtifactCache("muon/weights-gzip-v1", cacheOptions));
         await tvm.fetchTensorCache(new URL(".", weights).href, gpu,
-            {cacheScope: formerCacheScope + "model", ...cacheOptions, signal});
+            {cacheScope, ...cacheOptions, signal, shardCache});
         signal?.throwIfAborted();
         program.params = scope(tvm, () => tvm.detachFromCurrentScope(tvm.getParamsFromCacheByName(program.names)));
         await tvm.asyncLoadWebGPUPipelines(program.vm.getInternalModule());

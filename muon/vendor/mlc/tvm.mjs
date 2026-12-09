@@ -2435,7 +2435,9 @@ fn fragment_clear(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
                                 if (done) {
                                     break;
                                 }
-                                syncHandle.write(value, { at: offset });
+                                if (syncHandle.write(value, { at: offset }) !== value.byteLength) {
+                                    throw new Error("OPFSStore: incomplete cache write.");
+                                }
                                 offset += value.byteLength;
                             }
                         }
@@ -2445,7 +2447,9 @@ fn fragment_clear(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
                     }
                     else {
                         const payload = yield response.arrayBuffer();
-                        syncHandle.write(new Uint8Array(payload), { at: 0 });
+                        if (syncHandle.write(new Uint8Array(payload), { at: 0 }) !== payload.byteLength) {
+                            throw new Error("OPFSStore: incomplete cache write.");
+                        }
                         offset = payload.byteLength;
                     }
                     syncHandle.flush();
@@ -3136,6 +3140,9 @@ fn fragment_clear(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
             return __awaiter(this, void 0, void 0, function* () {
                 yield this.store.remove(url);
             });
+        }
+        writeResponse(url, response) {
+            return this.store.write(url, response);
         }
         responseToStoreType(response, storetype) {
             return __awaiter(this, void 0, void 0, function* () {
@@ -4403,7 +4410,7 @@ fn fragment_clear(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
                 const effectiveSignal = (_c = options.signal) !== null && _c !== void 0 ? _c : signal;
                 const jsonUrl = new URL("tensor-cache.json", tensorCacheUrl).href;
                 const list = yield artifactCache.fetchWithCache(jsonUrl, "json", effectiveSignal);
-                yield this.fetchTensorCacheInternal(tensorCacheUrl, list["records"], device, artifactCache, effectiveSignal);
+                yield this.fetchTensorCacheInternal(tensorCacheUrl, list["records"], device, options.shardCache ?? artifactCache, effectiveSignal);
                 this.cacheMetadata = Object.assign(Object.assign({}, this.cacheMetadata), list["metadata"]);
             });
         }
@@ -4486,7 +4493,7 @@ fn fragment_clear(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
                         }
                         else {
                             text = "Fetching param cache[" + iter + "/" + list.length + "]: ";
-                            text += Math.ceil(fetchedBytes / (1024 * 1024)).toString() + "MB fetched. ";
+                            text += Math.ceil(fetchedBytes / (1024 * 1024)).toString() + "MB of weights cached. ";
                             text += Math.floor(fetchedBytes * 100 / totalBytes).toString() + "% completed, ";
                             text += timeElapsed + " secs elapsed.";
                             text += " It can take a while when we first visit this page to populate the cache.";
@@ -4543,7 +4550,7 @@ fn fragment_clear(@location(0) uv : vec2<f32>) -> @location(0) vec4<f32> {
                     const dataUrl = new URL(shard.dataPath, tensorCacheUrl).href;
                     let buffer;
                     try {
-                        buffer = yield artifactCache.fetchWithCache(dataUrl, "arraybuffer");
+                        buffer = yield artifactCache.fetchWithCache(dataUrl, "arraybuffer", signal, shard.nbytes);
                     }
                     catch (err) {
                         this.env.logger("Error: Cannot fetch " + dataUrl + " err= " + err);

@@ -20,6 +20,8 @@ When inactive manuscript drafts would push Muon's draft cache over its device-ba
 
 OPFS paging uses explicit transfers of data the app or model can reload. The browser still enforces the limits of WASM linear memory and WebGPU buffers. Gemma's active tensors and attention cache use the compiled model's WebGPU allocator. The standalone WASM ABI below lets compatible runtimes spill their own data and page it back on demand.
 
+Muon stores MLC weight shards as lossless gzip in OPFS. Existing raw cached shards are converted in the background while Muon is open. Each old shard is removed after its compressed copy is committed. Muon inflates one shard at a time as it uploads weights to WebGPU. GPU memory requirements stay tied to the original tensors.
+
 ## Inference
 
 | Mode | Setup |
@@ -35,6 +37,12 @@ Muon keeps API keys in the current tab. The browser sends prompts to the selecte
 ### Custom MLC models
 
 Enter the model directory URL and the matching WASM library URL. For artifact packages, enter the manifest filename relative to the directory or its full URL. Serve the manifest, chat config, tokenizer, tensor cache, and weight shards together. Leave the manifest field blank for legacy packages. Clear the custom fields when switching to a catalog model.
+
+Use the bundled Python script to make a smaller hosted copy of a model package:
+
+`python3 compress-weights.py /path/to/model /path/to/model-gzip`
+
+Serve the resulting directory as static files, including the .gz shards as opaque files. The script updates the tensor-cache paths and preserves the original package, tensor layout, model library, and modality weights. Muon caches precompressed shards directly.
 
 For the HauhauCS Gemma 4 E2B and E4B `q4f16_1` packages, enter `mlc-model-manifest.json`, `shader-f16`, and `384` MiB in the corresponding Model fields.
 
@@ -73,11 +81,19 @@ void emit(uint32_t pointer, uint32_t length);
 // Optional model pagefile imports from module "muon".
 int32_t page_read(uint32_t offset, uint32_t pointer, uint32_t length);
 int32_t page_write(uint32_t offset, uint32_t pointer, uint32_t length);
+int32_t page_read64(int64_t offset, uint32_t pointer, uint32_t length);
+int32_t page_write64(int64_t offset, uint32_t pointer, uint32_t length);
+int64_t page_size64(void);
+int64_t page_limit64(void);
+int32_t page_resize64(int64_t size);
+int32_t page_flush(void);
 ```
 
 The input is UTF-8 JSON containing `messages` (OpenAI chat objects), `max_tokens`, and `role` (the Muon task). Requests may include a model ID and JSON `schema`. The model emits UTF-8 response chunks during `muon_infer` and returns zero on success. Bundle standalone weights into the model or use the custom MLC URL pair for separately hosted MLC weights.
 
-Pagefile imports transfer raw bytes between Muon's OPFS scratch file and a buffer in the model's memory. A model can use them during inference to spill a large table when a WASM allocation fails. The file starts empty when the model worker loads and is available across turns in that worker. Writes can overwrite or append bytes up to 4 GiB, subject to the browser quota. Each call transfers at most 1 MiB and returns the number of bytes transferred or `-1` on failure. Reads stop at EOF. Check for short transfers before using a page.
+Pagefile imports let a custom model spill data from its WASM heap during inference. The scratch file starts empty when the model worker loads and is available across turns in that worker. The 64-bit calls address up to **1 TiB** per file, subject to the browser's OPFS quota and available disk space. They take file offsets independently of WASM's 32-bit memory pointers. Each read or write transfers up to **8 MiB** and returns the byte count or `-1` on failure. Reads stop at EOF. Writes may grow the file, including at offsets beyond EOF. Writes and resize operations can fail if growing the file exceeds the available quota.
+
+`page_size64()` returns the file's current size in bytes. `page_limit64()` returns Muon's addressable ceiling. `page_resize64()` extends, shrinks, or clears the file, and `page_flush()` commits pending writes. Resize and flush return `0` on success or `-1` on failure. The original 32-bit calls still support up to 4 GiB and can overwrite or append within that range.
 
 The checkout includes an embedding paging fixture at `muon/tests/embedding-pagefile.c`. It pages an oversized table through a staging buffer and reads individual vectors for a dot product.
 
