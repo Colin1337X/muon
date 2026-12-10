@@ -39,7 +39,7 @@ static bool derive(const char *password, const unsigned char salt[PASSWORD_SALT]
                    unsigned char output[PASSWORD_HASH])
 {
     size_t length = strlen(password);
-    if (length < 16 || length > 256) return false;
+    if (!length || length > 256) return false;
 #ifdef _WIN32
     BCRYPT_ALG_HANDLE algorithm;
     if (BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,BCRYPT_ALG_HANDLE_HMAC_FLAG))

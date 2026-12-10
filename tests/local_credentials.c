@@ -25,10 +25,11 @@ int main(int argc, char **argv)
     CHECK(mkdtemp(directory));
     CHECK(snprintf(path,sizeof path,"%s/credentials.json",directory) > 0);
 #endif
-    const char admin[] = "test-admin-password-1", connection[] = "test-connection-password-2";
+    const char admin[] = "~", connection[] = "!";
     LocalCredentials created, loaded = {0}, other;
     remove(path);
     CHECK(credentials_load(&loaded,path) == CREDENTIALS_MISSING);
+    CHECK(!credentials_prepare(&other,"",connection));
     CHECK(credentials_prepare(&created,admin,connection));
     CHECK(credentials_prepare(&other,admin,""));
     CHECK(memcmp(created.admin.salt,other.admin.salt,PASSWORD_SALT));
@@ -51,7 +52,7 @@ int main(int argc, char **argv)
     CHECK(!password_verify(&loaded.connection,connection));
     clock_ms = loaded.connection.retry_at;
     CHECK(password_verify(&loaded.connection,connection));
-    const char updated_admin[] = "different-test-admin-password";
+    const char updated_admin[] = "x";
     const char updated_connection[] = "different-connection-password";
     CHECK(credentials_rotate(&loaded,path,connection,updated_connection));
     CHECK(credentials_rotate(&loaded,"",updated_admin,updated_connection));

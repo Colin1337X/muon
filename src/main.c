@@ -3224,9 +3224,8 @@ static bool start_local_session(App *a, const char *password, const char *admin,
     Session *s = &a->session;
     const bool setup = !s->auth.saved;
     if (setup) {
-        if (!session_secret(admin,false) || strlen(admin)<16 || !strcmp(admin,password) ||
-            (*password && strlen(password)<16)) {
-            append(error,"Use a separate admin password of 16–256 characters. An optional local server password also needs 16.");
+        if (!session_secret(admin,false) || !session_secret(password,true) || !strcmp(admin,password)) {
+            append(error,"Use a separate admin password. Passwords allow up to 256 printable ASCII characters without spaces.");
             return false;
         }
         if (!credentials_prepare(&s->auth,admin,password)) {
@@ -3333,7 +3332,7 @@ static bool connect_session(App *a, bool local, const char *host, bool server, c
 
 static bool verify_admin(App *a, const char *password)
 {
-    if (!session_secret(password,false) || strlen(password)<16) return false;
+    if (!session_secret(password,false)) return false;
     Session *s = &a->session;
     if (s->gateway) return password_verify(&s->auth.admin,password);
     Text response = {0};
@@ -3360,9 +3359,8 @@ static const char *apply_passwords(App *a, const char *admin, const char *admin_
     Session *s = &a->session;
     if (strcmp(admin,admin_repeat) || strcmp(connection,connection_repeat))
         return "Enter matching confirmation passwords.";
-    if (!session_secret(admin,true) || !session_secret(connection,true) ||
-        (*admin && strlen(admin)<16) || (*connection && strlen(connection)<16))
-        return "Use 16–256 printable ASCII characters without spaces.";
+    if (!session_secret(admin,true) || !session_secret(connection,true))
+        return "Use up to 256 printable ASCII characters without spaces.";
     if (remove && *connection) return "Choose a replacement or remove the connection password.";
     const char *error = credentials_rotate(&s->auth,str(&s->auth_path),*admin ? admin : nullptr,
                                            remove || *connection ? connection : nullptr);
