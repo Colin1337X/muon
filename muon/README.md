@@ -2,6 +2,8 @@
 
 Muon runs Neutrino's manuscript, branchable roleplay, Story Bible, Compendium, world drafting, and simulation workflows in a browser. The interface uses HTML, CSS, and vanilla JavaScript. The existing Neutrino engines run as WASM in a worker.
 
+When hosted by `neutrino --web`, Muon lives at `/muon/` and can switch to the classic **Tau** interface at `/tau/`. The standalone launcher keeps its own origin. Use workspace export/import to move stories between Tau, standalone Muon, and Muon on a different listener.
+
 ## Open the download
 
 1. Extract `Muon.zip`. On Windows, open `Start-Muon.cmd`. On macOS or Linux, run `python3 serve.py` inside the extracted Muon folder. The launcher needs Python 3 and serves static files on loopback.

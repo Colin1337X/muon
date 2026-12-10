@@ -1,4 +1,6 @@
 const worker = new Worker(new URL("./core-worker.mjs", import.meta.url), {type: "module"});
+window.addEventListener("pagehide", () => worker.terminate());
+window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 const pending = new Map();
 let nextId = 0;
 let eventHandler;

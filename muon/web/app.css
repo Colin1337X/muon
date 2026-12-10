@@ -50,6 +50,7 @@ h1, h2, h3, p { margin: 0; }
 }
 .brand { color: var(--text); text-decoration: none; font: 600 1.4rem Georgia, serif; letter-spacing: -.025em; }
 .brand span { color: var(--mint); margin-right: .25rem; }
+.interface-switch { color: var(--mint); padding: .45rem .3rem; }
 .modes, .bar-tools, .editor-tools, .panel-actions { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
 .modes button { border-color: transparent; color: var(--muted); }
 .modes button[aria-pressed="true"] { color: var(--mint); border-color: var(--border); }

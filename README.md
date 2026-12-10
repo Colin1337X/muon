@@ -1,10 +1,9 @@
-# Muon
+# Neutrino
 
-Muon is a browser fork of Neutrino for writing fiction and playing it out. It runs the workspace, roleplay engine, world compiler, and physics in WebAssembly behind a plain HTML, CSS, and JavaScript interface.
+Neutrino is the terminal app for writing fiction and playing it out. It shares its workspace engine, roleplay, world compiler, and physics source with two browser interfaces.
 
-See the [Muon guide](muon/README.md) for downloads and local launch, OPFS storage, inference providers, custom WASM models, and WebGPU. The Neutrino documentation below covers the inherited native source and command reference.
-
-## Neutrino upstream
+- **Tau** is the classic browser interface. The Neutrino process runs the workspace and connects to your inference provider.
+- **Muon** runs in the browser with WASM, WebGPU, and OPFS. See the [Muon guide](muon/README.md) for models and standalone setup.
 
 A native C workspace for writing fiction and playing it out in a terminal or browser. Manuscript and Roleplay share one library, one Story Bible, and one inference server. Each roleplay story also has its own branch-aware Compendium. The terminal interface takes cues from Claude Code and Codex CLI's keyboard-first workflows and uses its own layout, palette, and typography.
 
@@ -34,13 +33,17 @@ The demo opens an original manuscript and a connected roleplay story. It runs in
 
 The TUI centers a reading column and reflows when the terminal resizes. Wider terminals show the library and context beside it. On narrow or short terminals, **F3** opens the library in place of the reading pane. The composer expands to three lines when there is room and scrolls on one line in compact terminals. Use `/focus` to hide the side panes at any width.
 
-### Use Neutrino in a browser
+### Use Tau or Muon in a browser
 
-Start `neutrino --web --demo` and open [the local browser interface](http://127.0.0.1:7000). Use `neutrino --web --workspace FILE` for persistent work. The browser opens a Manuscript and Roleplay library, composer, editor, and searchable command palette. Generation streams into the same story or candidate review as in the terminal. The **Files** menu uploads cards, workspaces, lorebooks, and presets, and downloads a workspace backup. The trace and candidate panels offer their own downloads.
+Start `neutrino --web --demo` and open [Tau](http://127.0.0.1:7000/tau/). Use `neutrino --web --workspace FILE` for persistent work. The browser opens a Manuscript and Roleplay library, composer, editor, and searchable command palette. Generation streams into the same story or candidate review as in the terminal. The **Files** menu uploads cards, workspaces, lorebooks, and presets, and downloads a workspace backup. The trace and candidate panels offer their own downloads.
+
+Run `bash muon/build.sh` from the checkout with Emscripten on PATH to make Muon available on the same listener. From an existing download, set `NEUTRINO_MUON_DIR` before launching Neutrino to point to the extracted Muon folder containing `index.html` and `core.wasm`. Use **Switch to Muon** in Tau or open [Muon](http://127.0.0.1:7000/muon/), then use **Switch to Tau** to return.
+
+Tau uses Neutrino's workspace file. Muon uses browser storage at the listener's address and port. Switches reopen each interface's own workspace. To move stories between them, download the workspace JSON in **Files** and import it in the other interface. To carry over data and cached models from the default standalone launch, close its launcher and run `neutrino --web --port 7047` using the same browser profile and hostname.
 
 Start the inference gateway separately as described under **Connect the inference server**. Use `--server URL` if the gateway uses a nondefault address. The web process owns one workspace and shares its current selection and generation across tabs. Close the terminal session for that workspace before opening it in the web process.
 
-The web listener defaults to IPv4 loopback and port 7000. Use `--port PORT` to override the port. To use a phone or tablet over HTTPS, forward a private hostname to the loopback listener through a TLS reverse proxy. Preserve the public `Host` header, forward using HTTP/1.1 with a content length for uploads, and set `NEUTRINO_WEB_HOST` to the exact host (including the port if the browser sends one). Set `NEUTRINO_WEB_TOKEN` to a secret of at least 16 characters and enter it in the browser. `NEUTRINO_WEB_BIND` can change the listener's IPv4 address when a separate proxy host needs to reach it. The browser assets are embedded in the executable.
+The web listener defaults to IPv4 loopback and port 7000. Use `--port PORT` to override the port. To use a phone or tablet over HTTPS, forward a private hostname to the loopback listener through a TLS reverse proxy. Preserve the public `Host` header, forward using HTTP/1.1 with a content length for uploads, and set `NEUTRINO_WEB_HOST` to the exact host (including the port if the browser sends one). Set `NEUTRINO_WEB_TOKEN` to a secret of at least 16 characters and enter it in the browser. `NEUTRINO_WEB_BIND` can change the listener's IPv4 address when a separate proxy host needs to reach it. Tau's browser assets are embedded in the executable.
 
 ### Choose a host or start a local server
 

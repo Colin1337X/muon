@@ -52,6 +52,7 @@ void integer(Json *obj, const char *key, int value);
 const char *env(const char *name, const char *fallback);
 
 char *read_file(const char *path);
+char *read_bytes(const char *path, size_t *size, size_t limit);
 char *read_text(const char *path, size_t limit);
 typedef bool (*WorkspaceFileVisitor)(const char *path, const char *name, void *context);
 bool workspace_visit_files(const char *path, unsigned depth, size_t limit, WorkspaceFileVisitor visit, void *context);

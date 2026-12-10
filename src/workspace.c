@@ -131,7 +131,7 @@ static wchar_t *wide_path(const char *path)
 }
 #endif
 
-static char *read_bytes(const char *path, size_t *size, size_t limit)
+char *read_bytes(const char *path, size_t *size, size_t limit)
 {
 #ifdef _WIN32
     wchar_t *wide = wide_path(path);

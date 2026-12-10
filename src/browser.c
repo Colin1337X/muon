@@ -18,7 +18,7 @@ typedef struct {
     size_t admin_offset;
     uint64_t password_epoch;
     BrowserRoute route;
-    bool ready;
+    bool ready, muon_asset;
 } BrowserClient;
 
 struct Browser {
@@ -43,17 +43,22 @@ static void close_client(BrowserClient *client)
 static void reply(BrowserClient *client, int status, const char *type, const char *name,
                   const char *body, size_t length)
 {
-    const char *reason = status == 200 ? "OK" : status == 401 ? "Unauthorized" :
+    const char *reason = status == 200 ? "OK" : status == 302 ? "Found" : status == 401 ? "Unauthorized" :
         status == 403 ? "Forbidden" : status == 404 ? "Not Found" :
         status == 409 ? "Conflict" : status == 413 ? "Content Too Large" :
         status == 502 ? "Bad Gateway" : "Bad Request";
     format(&client->response, "HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Type: %s\r\n"
            "Content-Length: %zu\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
-           "Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n"
-           "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; "
-           "connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n",
+           "Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n",
            status, reason, type, length);
+    append(&client->response, client->muon_asset ?
+        "Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
+        "worker-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*; "
+        "img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n" :
+        "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; "
+        "connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n");
     if (name) format(&client->response, "Content-Disposition: attachment; filename=\"%s\"\r\n", name);
+    if (status == 302) append(&client->response, "Location: /muon/\r\n");
     append(&client->response, "\r\n");
     client->body = body;
     client->body_length = length;
@@ -65,6 +70,47 @@ static void reply(BrowserClient *client, int status, const char *type, const cha
 static void web_error(BrowserClient *client, int status, const char *message)
 {
     reply(client, status, "text/plain; charset=utf-8", NULL, message, strlen(message));
+}
+
+static bool serve_muon(BrowserClient *client, char *path)
+{
+    if (strncmp(path, "/muon", 5) || (path[5] && path[5] != '/' && path[5] != '?')) return false;
+    char *query = strchr(path, '?');
+    if (query) *query = 0;
+    if (!path[5]) {
+        reply(client, 302, "text/plain; charset=utf-8", NULL, "", 0);
+        return true;
+    }
+    const char *name = path[6] ? path + 6 : "index.html";
+    for (size_t i = 0; i < sizeof muon_assets / sizeof *muon_assets; i++) {
+        if (strcmp(name, muon_assets[i])) continue;
+        Text filename = {0};
+        format(&filename, "%s/%s", env("NEUTRINO_MUON_DIR", "dist/muon"), name);
+        size_t size = 0;
+        char *body = read_bytes(str(&filename), &size, FILE_LIMIT);
+        release(&filename);
+        if (!body) {
+            if (!strcmp(name, "index.html")) {
+                static const char help[] = "<!doctype html><title>Muon setup</title>"
+                    "<h1>Muon needs a build</h1><p>Build with <code>bash muon/build.sh</code> "
+                    "or set <code>NEUTRINO_MUON_DIR</code> to an extracted Muon folder.</p>"
+                    "<p><a href=\"/tau/\">Open Tau</a></p>";
+                reply(client, 404, "text/html; charset=utf-8", NULL, help, sizeof help - 1);
+            } else web_error(client, 404, "Muon asset is missing. Check your build directory.");
+            return true;
+        }
+        const char *suffix = strrchr(name, '.');
+        const char *type = !strcmp(suffix, ".wasm") ? "application/wasm" :
+            !strcmp(suffix, ".mjs") ? "text/javascript; charset=utf-8" :
+            !strcmp(suffix, ".html") ? "text/html; charset=utf-8" :
+            !strcmp(suffix, ".css") ? "text/css; charset=utf-8" : "text/plain; charset=utf-8";
+        client->muon_asset = true;
+        reply(client, 200, type, NULL, body, size);
+        client->response_body = (Text){.data = body, .len = size};
+        return true;
+    }
+    web_error(client, 404, "Unknown Muon asset.");
+    return true;
 }
 
 static bool equal_field(const char *left, const char *right)
@@ -148,8 +194,11 @@ static void parse_headers(const Browser *web, BrowserClient *client)
         }
     }
     if ((!post && size) || (post && !length)) { web_error(client, 400, "Invalid request body."); return; }
+    if (!post && serve_muon(client, path)) return;
     static const struct { const char *path, *type; const unsigned char *data; size_t size; } assets[] = {
         {"/", "text/html; charset=utf-8", index_html, sizeof index_html - 1},
+        {"/tau", "text/html; charset=utf-8", index_html, sizeof index_html - 1},
+        {"/tau/", "text/html; charset=utf-8", index_html, sizeof index_html - 1},
         {"/app.css", "text/css; charset=utf-8", app_css, sizeof app_css - 1},
         {"/app.js", "text/javascript; charset=utf-8", app_js, sizeof app_js - 1}
     };
