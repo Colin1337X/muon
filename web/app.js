@@ -670,8 +670,8 @@ elevation.addEventListener("close",() => { byId("elevation-password").value = ""
 byId("elevation-form").addEventListener("submit",async event => {
     event.preventDefault();
     const password = byId("elevation-password").value;
-    if (!/^[!-~]{16,256}$/.test(password)) {
-        byId("elevation-error").textContent = "Use 16–256 printable ASCII characters without spaces.";
+    if (!/^[!-~]{1,256}$/.test(password)) {
+        byId("elevation-error").textContent = "Enter a password of up to 256 printable ASCII characters without spaces.";
         return;
     }
     try {
