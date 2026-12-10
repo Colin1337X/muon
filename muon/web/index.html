@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111519">
+  <title>Muon</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./app.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="./" aria-label="Muon home"><span aria-hidden="true">✦</span> Muon</a>
+    <nav class="modes" aria-label="Workspace mode">
+      <button id="manuscript-mode" type="button">Manuscript</button>
+      <button id="roleplay-mode" type="button">Roleplay</button>
+    </nav>
+    <div class="bar-tools">
+      <a class="interface-switch" id="tau-switch" href="/tau/" hidden>Switch to Tau</a>
+      <button id="models" type="button">Model</button>
+      <button class="mobile-library" id="library-toggle" type="button" aria-controls="library" aria-expanded="false">Library</button>
+      <button id="command-toggle" class="command-trigger" type="button" aria-haspopup="dialog">Commands <kbd>/</kbd></button>
+    </div>
+  </header>
+  <div class="workspace" id="workspace">
+    <aside class="library" id="library" aria-labelledby="library-title">
+      <div class="section-top"><h2 id="library-title">Library</h2><button id="create" type="button" aria-label="Create">+</button></div>
+      <div id="items" class="items"></div>
+      <details class="files" id="files">
+        <summary>Files</summary>
+        <div class="file-options">
+          <button type="button" data-upload="import">Import workspace, card, or chat</button>
+          <button type="button" data-upload="lore">Attach lorebook</button>
+          <button type="button" data-upload="preset">Attach preset</button>
+          <button type="button" data-upload="bootstrap-source">Add world draft source</button>
+          <button type="button" data-download="export">Download workspace</button>
+          <button type="button" data-tavern="card">Export SillyTavern card</button>
+          <button type="button" data-tavern="chat">Export SillyTavern chat</button>
+          <button type="button" data-tavern="lore">Export SillyTavern World Info</button>
+          <button type="button" data-download="export-user">Download user data</button>
+          <button type="button" data-upload="import-user">Restore user data</button>
+          <a href="./README.md">Muon guide</a>
+        </div>
+      </details>
+    </aside>
+    <main class="stage">
+      <div class="stage-heading">
+        <div><p id="section-label">Workspace</p><h1 id="title">Opening workspace…</h1></div>
+        <button id="tools-toggle" class="mobile-tools" type="button" aria-controls="tools" aria-expanded="false">Tools</button>
+      </div>
+      <div id="content" class="content">
+        <section id="roleplay" class="story" aria-label="Conversation" hidden>
+          <button type="button" id="earlier" hidden>Load earlier messages</button>
+          <button type="button" id="latest" hidden>Back to latest messages</button>
+          <div id="messages"></div>
+          <div id="stream" hidden></div>
+        </section>
+        <section id="manuscript" class="manuscript" hidden>
+          <label class="visually-hidden" for="editor">Manuscript text</label>
+          <textarea id="editor" spellcheck="true" placeholder="Begin writing here…"></textarea>
+          <div class="editor-tools">
+            <button id="save" type="button">Save manuscript</button>
+            <button id="select" type="button">Use selection</button>
+          </div>
+        </section>
+      </div>
+      <form id="composer" class="composer">
+        <label for="prompt" id="prompt-label">Prompt</label>
+        <div class="composer-line">
+          <textarea id="prompt" rows="2" placeholder="Write a message or enter a /command" required></textarea>
+          <button class="primary" type="submit">Send <span aria-hidden="true">↑</span></button>
+        </div>
+        <div class="composer-footer"><p id="status" role="status"></p><button type="button" id="cancel" hidden>Stop</button></div>
+      </form>
+    </main>
+    <aside class="tools" id="tools" aria-labelledby="tools-title">
+      <div class="section-top"><h2 id="tools-title">Workspace tools</h2><button id="close-panel" type="button" aria-label="Close tools">×</button></div>
+      <div id="quick-tools" class="quick-tools"></div>
+      <section id="panel" class="panel" hidden>
+        <h3 id="panel-title"></h3>
+        <div id="panel-actions" class="panel-actions"></div>
+        <div id="panel-body"></div>
+      </section>
+    </aside>
+  </div>
+  <dialog id="commands" aria-labelledby="commands-title">
+    <div class="dialog-top"><h2 id="commands-title">Commands</h2><form method="dialog"><button aria-label="Close commands">×</button></form></div>
+    <label class="visually-hidden" for="command-search">Search commands</label>
+    <input id="command-search" type="search" placeholder="Search commands">
+    <div id="command-results"></div>
+  </dialog>
+  <dialog id="model-menu" aria-labelledby="model-title">
+    <div class="dialog-top"><h2 id="model-title">Model settings</h2><button id="model-close" type="button" aria-label="Close model settings">×</button></div>
+    <form id="model-form">
+      <label for="provider">Inference</label>
+      <select id="provider">
+        <option value="none">Off</option>
+        <option value="gemma-e2b">Gemma 4 E2B · recommended for Roleplay</option>
+        <option value="gemma-e4b">Gemma 4 E4B · hosted MLC package</option>
+        <option value="mlc">Local MLC model · WebGPU</option>
+        <option value="api">OpenAI-compatible API</option>
+        <option value="wasm">Custom WASM file</option>
+      </select>
+      <fieldset data-provider="gemma-e2b">
+        <p>Downloads about 3 GB on first setup. Requires WebGPU with shader-f16.</p>
+        <label for="e2b-source">Hosted HauhauCS E2B directory (optional)</label>
+        <input id="e2b-source" type="url" placeholder="Use the catalog download by default">
+      </fieldset>
+      <fieldset data-provider="gemma-e4b">
+        <p>Requires WebGPU with shader-f16. The hosted E4B package is about 5 GB.</p>
+        <label for="e4b-source">Hosted HauhauCS E4B directory</label>
+        <input id="e4b-source" type="url" placeholder="Use the folder served by --e4b-dir">
+      </fieldset>
+      <fieldset data-provider="mlc api gemma-e2b gemma-e4b">
+        <div id="model-id-fields">
+        <label for="model-id">Model ID</label>
+        <input id="model-id" autocomplete="off">
+        </div>
+        <label for="max-tokens">Maximum output tokens</label>
+        <input id="max-tokens" type="number" min="16" max="32768" value="2048">
+      </fieldset>
+      <fieldset data-provider="api">
+        <label for="endpoint">Chat completions URL or /v1 base</label>
+        <input id="endpoint" type="url" placeholder="http://localhost:11434/v1">
+        <label for="api-key">Bearer key · this tab</label>
+        <input id="api-key" type="password" autocomplete="off">
+        <label><input id="streaming" type="checkbox" checked> Stream responses</label>
+        <label><input id="json-mode" type="checkbox"> Enable structured outputs</label>
+      </fieldset>
+      <fieldset data-provider="mlc">
+        <label for="weights">Custom MLC model directory URL</label>
+        <input id="weights" type="url" placeholder="Optional">
+        <label for="model-lib">Custom MLC .wasm library URL</label>
+        <input id="model-lib" type="url" placeholder="Optional">
+        <label for="model-manifest">Artifact manifest filename or URL</label>
+        <input id="model-manifest" placeholder="mlc-model-manifest.json">
+        <label for="gpu-features">Required WebGPU features</label>
+        <input id="gpu-features" placeholder="shader-f16">
+        <label for="gpu-buffer">Required storage buffer size (MiB)</label>
+        <input id="gpu-buffer" type="number" min="1" step="1" placeholder="384">
+        <label><input id="gemma-tools" type="checkbox"> Gemma 4 roleplay tools</label>
+      </fieldset>
+      <fieldset data-provider="wasm">
+        <label for="wasm-model">Muon-compatible WASM model</label>
+        <input id="wasm-model" type="file" accept=".wasm,application/wasm">
+        <p id="wasm-name"></p>
+      </fieldset>
+      <p id="model-feedback" role="status"></p>
+      <div class="panel-actions">
+        <button id="apply-model" type="submit" class="primary">Save model settings</button>
+        <button id="cancel-model" type="button" hidden>Cancel loading</button>
+      </div>
+    </form>
+  </dialog>
+  <input id="upload" type="file" hidden>
+</body>
+</html>

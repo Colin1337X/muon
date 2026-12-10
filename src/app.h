@@ -102,6 +102,9 @@ typedef struct {
     Inference *recall_job;
     Inference *auto_research_job;
     bool planning_research, inline_research, searched_web, definition_research;
+#ifdef MUON_BROWSER
+    Text gemma_receipts;
+#endif
 } Preview;
 
 enum { NEOFETCH_SAMPLES = 32 };

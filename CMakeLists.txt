@@ -29,6 +29,16 @@ foreach(asset IN ITEMS index.html app.css app.js)
     string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," data "${data}")
     string(APPEND browser_assets "static const unsigned char ${identifier}[] = {${data}0};\n")
 endforeach()
+file(GLOB muon_web_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/muon/web"
+    "${CMAKE_CURRENT_SOURCE_DIR}/muon/web/*.mjs" "${CMAKE_CURRENT_SOURCE_DIR}/muon/web/*.css"
+    "${CMAKE_CURRENT_SOURCE_DIR}/muon/web/index.html")
+file(GLOB muon_vendor_assets CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/muon"
+    "${CMAKE_CURRENT_SOURCE_DIR}/muon/vendor/mlc/*.mjs" "${CMAKE_CURRENT_SOURCE_DIR}/muon/vendor/mlc/*.wasm")
+string(APPEND browser_assets "static const char *const muon_assets[] = {\n")
+foreach(asset IN ITEMS core.mjs core.wasm sampling.mjs sampling.wasm README.md ${muon_web_assets} ${muon_vendor_assets})
+    string(APPEND browser_assets "    \"${asset}\",\n")
+endforeach()
+string(APPEND browser_assets "};\n")
 file(GENERATE OUTPUT "${browser_header}" CONTENT "${browser_assets}")
 add_executable(neutrino src/main.c src/workspace.c src/terminal.c src/inference.c src/gateway.c src/memory.c src/facts.c src/world.c src/world_compile.c src/world_catalog.c src/world_sources.c src/world_plan.c src/ui.c src/web.c
     src/simulation.c src/scenario.c src/parameter.c src/physics.c src/rigid.c src/rigid_spin.c src/spill.c src/runoff.c

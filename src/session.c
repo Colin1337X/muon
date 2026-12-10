@@ -1,5 +1,7 @@
 #include "app.h"
+#ifndef MUON_BROWSER
 #include <curl/curl.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +30,7 @@ bool session_secret_matches(const char *actual, const char *expected)
     return !diff;
 }
 
+#ifndef MUON_BROWSER
 bool session_host(const char *url)
 {
     if (strlen(url) > 1024 || strpbrk(url," \\?#@\t\r\n")) return false;
@@ -47,6 +50,7 @@ bool session_host(const char *url)
     curl_url_cleanup(parsed);
     return valid;
 }
+#endif
 
 bool session_frame_safe(const char *frame)
 {
@@ -79,6 +83,7 @@ bool session_frame_safe(const char *frame)
     return true;
 }
 
+#ifndef MUON_BROWSER
 static size_t receive_session(char *data, size_t size, size_t count, void *context)
 {
     Text *output = context;
@@ -140,3 +145,4 @@ int session_http(const char *url, const char *path, const char *password, const 
     forget_secret(&elevation);
     return (int)status;
 }
+#endif

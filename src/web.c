@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef MUON_BROWSER
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -14,9 +15,11 @@
 #include <sys/socket.h>
 #endif
 #include <curl/curl.h>
+#endif
 
 enum { WEB_BODY_LIMIT = 2 * 1024 * 1024, WEB_MAX_RESULTS = 12, WEB_EXCERPT = 1800, WEB_QUERY_MAX = 400 };
 
+#ifndef MUON_BROWSER
 typedef struct {
     Text body;
     const atomic_bool *cancel;
@@ -158,6 +161,7 @@ static bool download(const char *url, bool trusted, const atomic_bool *cancel, D
     release(&hop);
     return ok;
 }
+#endif
 
 static size_t utf8_width(const unsigned char *s)
 {
@@ -328,6 +332,7 @@ void web_readable_html(const char *html, Text *out, size_t limit)
     release(&fallback);
 }
 
+#ifndef MUON_BROWSER
 static void encode(Text *out, const char *input)
 {
     for (const unsigned char *p = (const unsigned char *)input; *p; ++p)
@@ -437,6 +442,8 @@ static void json_results(const char *body, const char *engine, Json *results)
     cJSON_Delete(root);
 }
 
+#endif
+
 static bool word_byte(unsigned char c) { return c >= 128 || isalnum(c); }
 
 static bool term_in_line(const char *line, const char *end, const char *term, size_t length)
@@ -450,6 +457,7 @@ static bool term_in_line(const char *line, const char *end, const char *term, si
     return false;
 }
 
+#ifndef MUON_BROWSER
 static void relevant_excerpt(Text *out, const Text *page, const char *query)
 {
     const char *terms[12];
@@ -717,6 +725,8 @@ void web_research(const char *mode, const Json *request, const atomic_bool *canc
     cJSON_free(json);
     cJSON_Delete(report);
 }
+
+#endif
 
 static bool citation_url(const char *url)
 {

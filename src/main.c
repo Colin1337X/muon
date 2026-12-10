@@ -10,6 +10,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef MUON_BROWSER
+#include <emscripten.h>
+EM_JS(int, muon_local_play, (const char *cue), {
+    return Number(Module.muonLocalPlay(UTF8ToString(cue)));
+});
+#endif
 
 const char *const operation_names[OP_COUNT] = {
     "Continue", "Rewrite", "Expand", "Describe", "Draft", "Brainstorm",
@@ -693,6 +699,15 @@ static void messages_for_story(App *a, Json *messages)
     simulation_prompt(p, &system);
     add_research(p, &system);
     messages_add(messages, "system", str(&system));
+#ifdef MUON_BROWSER
+    if (!simulation_enabled(p->story) && !p->tool_prose_only && !p->inline_research) {
+        Json *scene = cJSON_AddObjectToObject(messages->child, "muonScene");
+        set(scene, "story", js(p->story, "id"));
+        integer(scene, "head", p->parent);
+        const Json *player = story_pick(p->story, p->parent);
+        if (!strcmp(js(player, "role"), "user")) set(scene, "cue", js(player, "content"));
+    }
+#endif
     if (p->research_data.len) messages_add(messages, "user", str(&p->research_data));
     release(&system);
     int insertion = cJSON_GetArraySize(messages);
@@ -847,6 +862,9 @@ static void release_preview(Preview *p)
     cJSON_Delete(p->memory_picks);
     cJSON_Delete(p->tool_pending);
     cJSON_Delete(p->tool_requests);
+#ifdef MUON_BROWSER
+    release(&p->gemma_receipts);
+#endif
     *p = (Preview){0};
 }
 static void start_candidate(App *a, int index)
@@ -855,6 +873,9 @@ static void start_candidate(App *a, int index)
     Candidate *c = &p->candidates[index];
     Json *messages = request_messages(a, c->label);
     clear(&a->trace);
+#ifdef MUON_BROWSER
+    clear(&p->gemma_receipts);
+#endif
     format(&a->trace, "%s · %s · %s\n", operation_names[p->op], c->label, ui_model(a));
     if (!p->story && p->count > 1) format(&a->trace, "Last dispatched candidate %d/%d\n", index + 1, p->count);
     if (p->story) {
@@ -1027,6 +1048,9 @@ static bool begin_auto_research(App *a)
     const Json *player = story_pick(p->story, p->parent);
     if (strcmp(js(player, "role"), "user")) return false;
     const char *cue = js(player, "content");
+#ifdef MUON_BROWSER
+    if (!simulation_enabled(p->story) && muon_local_play(cue)) return false;
+#endif
     bool consider;
     Json *request = web_auto_request(cue, &consider);
     if (request) {
@@ -1150,6 +1174,9 @@ static bool finish_narrator_prose(App *a, Preview *p, Candidate *c)
     size_t end = c->body.len;
     const char *body = str(&c->body);
     while (end && isspace((unsigned char)body[end - 1])) --end;
+#ifdef MUON_BROWSER
+    if (end && c->metrics.clean_stop && p->gemma_receipts.len) return true;
+#endif
     size_t complete = narrator_complete_prefix(body);
     if (end && complete == end) {
         if (p->completion_retry) append(&a->trace, "\nReply completion · shorter draft ended cleanly.\n");
@@ -1331,6 +1358,9 @@ static bool update_generation(App *a)
             simulation_commit(a, p, id);
             Json *reply = story_pick(p->story, id);
             if (c->thinking.len) set(reply, "reasoning", str(&c->thinking));
+#ifdef MUON_BROWSER
+            if (p->gemma_receipts.len) set(reply, "gemmaToolResults", str(&p->gemma_receipts));
+#endif
             if (p->speaker.len) {
                 set(reply, "speaker", str(&p->speaker));
                 set(reply, "characterScope", str(&p->speaker));
@@ -3548,14 +3578,18 @@ static void restore_terminal(void)
     terminal_close();
 }
 
-static Json *browser_messages(const App *a, int limit)
+static Json *browser_path(const App *a, int head, int limit)
 {
     Json *result = cJSON_CreateArray();
     if (!a->roleplay) return result;
-    Json *path = story_path_tail(a->story, number(a->story, "head"), limit), *node;
+    Json *path = story_path_tail(a->story, head, limit), *node;
     cJSON_ArrayForEach(node, path) {
         Json *entry = cJSON_CreateObject();
         integer(entry, "id", number(node, "id"));
+#ifdef MUON_BROWSER
+        integer(entry, "parent", number(node, "parent"));
+        if (*js(node, "gemmaToolResults")) set(entry, "toolResults", js(node, "gemmaToolResults"));
+#endif
         set(entry, "role", js(node, "role"));
         set(entry, "speaker", js(node, "speaker"));
         put(entry, "text", cJSON_CreateStringReference(js(node,"content")));
@@ -3563,6 +3597,11 @@ static Json *browser_messages(const App *a, int limit)
     }
     cJSON_Delete(path);
     return result;
+}
+
+static Json *browser_messages(const App *a, int limit)
+{
+    return browser_path(a, number(a->story, "head"), limit);
 }
 
 static Json *browser_library(const App *a)
@@ -3667,9 +3706,34 @@ static Json *browser_state(const App *a)
 static int browser_action(App *a, const Json *input, Text *error)
 {
     const char *action = js(input, "action");
+#ifdef MUON_BROWSER
+    if (!strcmp(action, "restore-user-workspace")) {
+        if (session_busy(a) || a->phase.task_run) {
+            append(error, "Finish generation and close any candidate review before restoring user data.");
+            return 409;
+        }
+        Json *source = at(input, "workspace");
+        if (!cJSON_IsArray(at(source, "records")) || !workspace_replace(&a->ws, cJSON_Duplicate(source, true))) {
+            append(error, "The saved workspace could not be validated or written.");
+            return 400;
+        }
+        rebind_workspace(a);
+        status(a, "User data restored.");
+        return 200;
+    }
+#endif
     if (!strcmp(action, "submit") && cJSON_IsString(at(input, "text"))) {
         const char *text = js(input, "text");
         if (strlen(text) > EDIT_LIMIT) { append(error, "Input exceeds the 2 MiB limit."); return 413; }
+#ifdef MUON_BROWSER
+        char name[32];
+        const char *start = trim_left(text);
+        if (*start == '/' && sscanf(start + 1, "%31s", name) == 1) {
+            const char *local[] = {"login", "admin", "sync", "server", "quit", "model"};
+            for (size_t i = 0; i < sizeof local / sizeof *local; ++i)
+                if (!strcmp(name, local[i])) { status(a, "Use Muon's browser controls."); return 200; }
+        }
+#endif
         prompt_set(a, text);
         submit(a);
     } else if (!strcmp(action,"bootstrap-source") &&
@@ -3788,7 +3852,12 @@ static int browser_workspace_response(App *a, BrowserRoute route, const Text *in
         attach_story_data(a, route == BROWSER_LORE ? "lore" : "preset", str(input));
         save(a);
     }
-    Json *value = route == BROWSER_EXPORT ? workspace_snapshot(&a->ws) : route == BROWSER_HISTORY ? browser_messages(a, INT_MAX) :
+    Json *value = route == BROWSER_EXPORT ? workspace_snapshot(&a->ws) : route == BROWSER_HISTORY ?
+#ifdef MUON_BROWSER
+        browser_path(a, number(story_pick(a->story, atoi(str(input))), "parent"), 80) :
+#else
+        browser_messages(a, INT_MAX) :
+#endif
         browser_state(a);
     if (route == BROWSER_STATE) {
         Json *list = cJSON_CreateArray();
@@ -4061,6 +4130,80 @@ int app_browser_response(App *a, BrowserRoute route, const Text *input, const ch
     return result;
 }
 
+#ifdef MUON_BROWSER
+static App muon;
+static Text muon_output;
+static int muon_status;
+
+EMSCRIPTEN_KEEPALIVE int muon_init(const char *data, int demo)
+{
+    muon.browser = true;
+    if (!workspace_open(&muon.ws, nullptr, false)) return 0;
+    if (data && *data) {
+        Json *root = cJSON_ParseWithOpts(data, nullptr, true);
+        if (!root || !workspace_replace(&muon.ws, root)) return 0;
+    } else if (demo) {
+        workspace_demo(&muon.ws);
+    }
+    muon.ws.path = "/muon-workspace.json";
+    initial_selection(&muon);
+    if ((!data || !*data) && demo) {
+        muon.ws.dirty = true;
+        save(&muon);
+    }
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int muon_tick(void)
+{
+    bool changed = update_generation(&muon);
+    if (phase_tick(&muon)) { save(&muon); changed = true; }
+    if (tick_research(&muon)) changed = true;
+    if (tick_neofetch(&muon)) changed = true;
+    if (memory_tick(&muon)) { save(&muon); changed = true; }
+    return changed;
+}
+
+EMSCRIPTEN_KEEPALIVE const char *muon_route(int route, const char *data, size_t length)
+{
+    release(&muon_output);
+    Text input = {.data = (char *)data, .len = length};
+    muon_status = route >= BROWSER_STATE && route <= BROWSER_TAVERN ?
+        browser_workspace_response(&muon, (BrowserRoute)route, &input, &muon_output) : 404;
+    return str(&muon_output);
+}
+
+EMSCRIPTEN_KEEPALIVE int muon_route_status(void) { return muon_status; }
+EMSCRIPTEN_KEEPALIVE void muon_release_output(void) { release(&muon_output); }
+
+EMSCRIPTEN_KEEPALIVE const char *muon_world_tool(const char *story_id, int head, const char *arguments)
+{
+    release(&muon_output);
+    const Json *story = story_find(&muon.ws, story_id);
+    if (!story || head < 0 || (head && !story_pick(story, head))) return nullptr;
+    Json *args = cJSON_ParseWithOpts(arguments, nullptr, true);
+    const bool ok = cJSON_IsObject(args) && world_inspect(story, head, args, &muon_output);
+    cJSON_Delete(args);
+    return ok ? str(&muon_output) : nullptr;
+}
+
+EMSCRIPTEN_KEEPALIVE void muon_tool_trace(const char *line, const char *receipt)
+{
+    format(&muon.trace, "\nGemma tool %s\n", line);
+    if (*receipt) {
+        Text *receipts = &muon.preview.gemma_receipts;
+        if (receipts->len) append(receipts, "\n");
+        append(receipts, receipt);
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE const char *muon_web_text(const char *html)
+{
+    release(&muon_output);
+    web_readable_html(html, &muon_output, 1800);
+    return str(&muon_output);
+}
+#else
 static int run(int argc, char **argv)
 {
     App a = {0};
@@ -4320,4 +4463,5 @@ int wmain(int argc, wchar_t **argv)
 }
 #else
 int main(int argc, char **argv) { return run(argc, argv); }
+#endif
 #endif

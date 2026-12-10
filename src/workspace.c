@@ -131,7 +131,7 @@ static wchar_t *wide_path(const char *path)
 }
 #endif
 
-static char *read_bytes(const char *path, size_t *size, size_t limit)
+char *read_bytes(const char *path, size_t *size, size_t limit)
 {
 #ifdef _WIN32
     wchar_t *wide = wide_path(path);
@@ -250,8 +250,15 @@ bool workspace_visit_files(const char *path, unsigned depth, size_t limit, Works
     return visit_directory(path,depth,&limit,visit,context);
 }
 
+#ifdef MUON_BROWSER
+bool muon_workspace_write(bool (*write)(FILE *, const void *), const void *value);
+#endif
+
 static bool write_atomically(const char *path, bool replace, bool (*write)(FILE *, const void *), const void *value)
 {
+#ifdef MUON_BROWSER
+    if (!strcmp(path, "/muon-workspace.json")) return muon_workspace_write(write, value);
+#endif
     Text temp = {0};
 #ifdef _WIN32
     format(&temp, "%s.tmp.%lu", path, (unsigned long)GetCurrentProcessId());

@@ -674,6 +674,8 @@ static void bootstrap_menu(App *a)
     format(&a->info,"%s · %zu valid %s\nPremise: %s\nReference: %s\n",
         progress,p->draft_batches,p->draft_batches==1 ? "batch" : "batches",str(&p->premise),str(&p->references));
     if (*p->draft_name) format(&a->info,"Named draft: %s\n",p->draft_name);
+    if (p->draft_failures && p->draft_issue.len)
+        format(&a->info,"Previous draft: %s\n",str(&p->draft_issue));
     const bool busy=p->job || p->draft_state==DRAFT_FILLING || p->task_run || draft_workers_active(p);
     if (p->draft_tasks) option(a,"Review generation tasks","/bootstrap tasks",false);
     if (p->task_run) option(a,"Pause generation tasks","/bootstrap task pause",false);
@@ -1233,6 +1235,13 @@ static void generate_draft(App *a, const char *direction)
     if (p->draft_failures) append(&details,"\nThe previous batch could not be added. Check for duplicate names, "
         "unknown rooms, and additions that exceed the requested counts.");
     if (p->draft_failures && p->draft_issue.len) format(&details,"\nValidation feedback: %s",str(&p->draft_issue));
+    if (p->draft_failures && !p->hierarchical_job && !exact_targets(p)) {
+        append(&details,p->draft ?
+            "\nFor this retry, add at most two rooms and one character. Use the existing draft's exact names in links." :
+            "\nFor this retry, make a compact playable start with two connected rooms and one character. "
+            "Limit each description to one short sentence. Copy the room names exactly into the link and character. "
+            "Return the JSON object only, with no commentary.");
+    }
     if (*direction) format(&details,"\nExtend in this direction: %s",direction);
     if (p->hierarchical_job) hierarchy_choices(a,nullptr,nullptr,&details);
     message(messages,"user",str(&details));
@@ -3479,7 +3488,9 @@ static void bootstrap_command(App *a, const char *arg)
         if (at(p->draft,"wir")) { app_status(a,"Load or generate a new WIR document to revise this hierarchy."); return; }
         const char *direction=spaces(arg+6);
         if (strlen(direction)>2000) { app_status(a,"Use at most 2,000 bytes of direction."); return; }
-        generate_draft(a,direction);
+        clear(&p->draft_direction);
+        append(&p->draft_direction,direction);
+        generate_draft(a,str(&p->draft_direction));
     } else if (!strcmp(arg,"accept") && p->draft) {
         if (!target_met(p)) { app_status(a,"Reach the requested counts before accepting the draft."); return; }
         if (!tasks_complete(p)) { app_status(a,"Complete the generation tasks before accepting the draft."); return; }
@@ -3955,6 +3966,9 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
     if (hierarchy) {
         if (within_tier_max(a->story,at(result,"entities"),&error)) combined=wir_compile(result,&error);
     } else if (draft_shape(result)) combined=merge_drafts(p->draft,result);
+    else if (!failed) append(&error,result ?
+        "Use only the rooms, links, and characters arrays with the fields shown in the example." :
+        "The reply was not a complete draft JSON object.");
     const bool advances=(!p->draft && !p->room_count && draft_count(result,"rooms")>0) ||
                         (p->room_count>0 && draft_count(result,"rooms")>0) ||
                         (p->party_size>0 && draft_count(result,"characters")>0);
@@ -3999,13 +4013,28 @@ static bool tick_bootstrap(App *a, PartyRevision revision, bool available)
         append(&p->draft_issue,error.len ? str(&error) : "Return a complete WIR JSON object matching the example.");
         p->hierarchical_job=true;
         generate_draft(a,"");
+    } else if (!hierarchy && !failed && p->draft_state==DRAFT_IDLE && !exact_targets(p) && p->draft_failures<2) {
+        ++p->draft_failures;
+        clear(&p->draft_issue);
+        append(&p->draft_issue,error.len ? str(&error) : "The draft did not add usable world entries.");
+        generate_draft(a,str(&p->draft_direction));
+        if (p->job) {
+            Text retry={0};
+            format(&retry,"Draft invalid · retrying %d of 2",p->draft_failures);
+            app_status(a,str(&retry));
+            release(&retry);
+        }
     } else if (p->draft_state==DRAFT_FILLING && ++p->draft_failures<2) {
         clear(&p->draft_issue);
         append(&p->draft_issue,error.len ? str(&error) : "The batch was incomplete or did not advance the requested counts.");
         app_status(a,"Draft batch made no progress. Retrying.");
     } else {
         if (p->draft_state==DRAFT_FILLING) p->draft_state=DRAFT_PAUSED;
-        if (error.len && !failed) {
+        if (!hierarchy && !failed && !exact_targets(p) && p->draft_failures>=2) {
+            clear(&p->draft_issue);
+            append(&p->draft_issue,error.len ? str(&error) : "The draft did not add usable world entries.");
+            app_status(a,"No valid world draft after three attempts. Shorten the premise and choose Generate a draft again.");
+        } else if (error.len && !failed) {
             Text detail={0};
             format(&detail,"The provider returned an invalid world draft. %s",str(&error));
             app_status(a,str(&detail)); release(&detail);

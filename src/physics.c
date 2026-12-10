@@ -106,6 +106,9 @@ static Backend backend(const Json *args)
     if (!at(args, "backend") || !strcmp(name, "auto")) return BACKEND_AUTO;
     if (!strcmp(name, "cpu")) return BACKEND_CPU;
     if (!strcmp(name, "gpu")) return BACKEND_GPU;
+#ifdef MUON_BROWSER
+    if (!strcmp(name, "webgpu") || !strcmp(name, "vulkan") || !strcmp(name, "rt")) return BACKEND_GPU;
+#endif
     if (!strcmp(name, "vulkan")) return BACKEND_VULKAN;
     if (!strcmp(name, "rt")) return BACKEND_RT;
     return BACKEND_INVALID;
@@ -705,10 +708,19 @@ static const char *trace_batch(Backend selected, const float *rays, size_t count
 #endif
     if (selected == BACKEND_VULKAN || selected == BACKEND_RT) return nullptr;
     if ((selected == BACKEND_GPU || (selected == BACKEND_AUTO && count >= 32)) &&
-        ray_gpu(rays, count, hits)) return "OpenCL GPU";
+        ray_gpu(rays, count, hits))
+#ifdef MUON_BROWSER
+        return "WebGPU";
+#else
+        return "OpenCL GPU";
     if (selected == BACKEND_GPU && count) return nullptr;
+#endif
     for (size_t i = 0; i < count; ++i) hits[i] = trace_cpu(rays + i * RAY_VALUES);
+#ifdef MUON_BROWSER
+    return selected == BACKEND_GPU ? "WASM CPU fallback" : "CPU";
+#else
     return "CPU";
+#endif
 }
 
 static const char *backend_unavailable(Backend selected)
