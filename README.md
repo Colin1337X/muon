@@ -48,7 +48,7 @@ The connection menu opens when you run `neutrino` or `neutrino --web` without ot
 
 - **A. Connect to a host.** Enter the workspace host URL and its password if required. **Run on this client** is the default. Your Neutrino process runs the workspace, narrator orchestration, and simulation, and uses its configured inference gateway. The host saves workspace changes and clients refresh when idle. Use `/sync` to refresh on demand. If the host has changed while you were editing, Neutrino keeps your changes in memory and reports a conflict. Export a backup before closing.
 - **Run on the host** sends workspace actions to the host's Neutrino process. The host uses its gateway and runs the tools. You can also open the host URL directly in a browser for host processing.
-- **B. Set up a local server.** Create an admin password of at least 16 characters. The optional connection password must also have at least 16 characters and differ from the admin password. Neutrino starts a loopback workspace listener and inference gateway. In the TUI, the connection address appears after setup. Open `/model` to configure the provider. Saved provider profiles use the workspace path with `.providers.json` appended, unless `NEUTRINO_PROVIDERS_FILE` is set.
+- **B. Set up a local server.** Create an admin password. The optional connection password must differ from the admin password. Neutrino starts a loopback workspace listener and inference gateway. In the TUI, the connection address appears after setup. Open `/model` to configure the provider. Saved provider profiles use the workspace path with `.providers.json` appended, unless `NEUTRINO_PROVIDERS_FILE` is set.
 
 After restarting with the same workspace, choose **B. Start saved local server**. The existing connection password still protects browser and hosted-client access. Use the existing admin password with `/admin` when you need to elevate. Neutrino stores salted PBKDF2-HMAC-SHA256 password verifiers with 600,000 iterations in `<workspace>.local-auth.json`. Keep the workspace directory private. The embedded inference gateway uses separate random tokens generated at each start.
 
@@ -314,7 +314,7 @@ An explicitly chosen endpoint uses the named key variable or the preset's defaul
 
 ### Switch providers with /model
 
-For a standalone gateway, set `NEUTRINO_PROVIDER_ADMIN_TOKEN` on the gateway to an admin password of at least 16 characters. Choose a different value from `NEUTRINO_SERVER_TOKEN`. Elevate with `/admin`, then open `/model`. A gateway started with an admin password can accept its first provider through `/model`. Trusted legacy clients can also receive the token through their process environment.
+For a standalone gateway, set `NEUTRINO_PROVIDER_ADMIN_TOKEN` on the gateway to an admin password. Choose a different value from `NEUTRINO_SERVER_TOKEN`. Elevate with `/admin`, then open `/model`. A gateway started with an admin password can accept its first provider through `/model`. Trusted legacy clients can also receive the token through their process environment.
 
 Open `/model` in the terminal or web composer to choose a provider and edit its model ID, key variable, and streaming usage setting. Choosing **Current provider** keeps its endpoint and gateway credential. Without gateway admin access, the menu can select the workspace narrator model.
 

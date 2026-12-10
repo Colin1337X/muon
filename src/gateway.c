@@ -946,8 +946,8 @@ static Gateway *gateway_open(const ProviderSetup *setup, const char *token, cons
 {
     Provider provider;
     *code = 2;
-    if (*admin && (strlen(admin) < 16 || strpbrk(admin," \t\r\n") || !strcmp(admin,token))) {
-        fputs("Use a separate provider admin password of at least 16 characters without whitespace.\n", stderr);
+    if (*admin && (strpbrk(admin," \t\r\n") || !strcmp(admin,token))) {
+        fputs("Use a separate provider admin password without whitespace.\n", stderr);
         return nullptr;
     }
     const char *error = provider_setup(&provider,setup,*admin && !setup->model);
