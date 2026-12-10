@@ -10,6 +10,12 @@ Muon runs Neutrino's manuscript, branchable roleplay, Story Bible, Compendium, w
 
 The same files can be served on an HTTPS static host. Use the same browser profile, hostname, and port to reopen the same data. Keep one workspace tab open per origin.
 
+## SillyTavern
+
+In **Files**, use **Import workspace, card, or chat** for SillyTavern character card JSON or PNG, chat JSONL, or World Info JSON. Import the character card before its chat so Muon can match the character and reuse the card's prompts and lore. **Attach lorebook** adds a World Info file to the current story.
+
+Use **Export SillyTavern card**, **Export SillyTavern chat**, or **Export SillyTavern World Info** in the same menu. Chat export uses the active branch and includes its assistant swipes. Group transcripts preserve speaker names. Cards export as JSON. Use **Download user data** for full Muon workspace backups and branches. [SillyTavern World Info](https://docs.sillytavern.app/usage/core-concepts/worldinfo/)
+
 ## Storage and memory
 
 Saved edits, branches, revisions, and the world state live in OPFS. The core streams saves into alternating OPFS slots and commits the new slot after the write completes. **Files → Download workspace** makes a portable JSON backup without model credentials.
